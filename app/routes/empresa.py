@@ -43,6 +43,7 @@ def _dados_publicos(empresa: EmpresaDB):
         "id": empresa.id, "nome": empresa.nome, "nome_fantasia": empresa.nome_fantasia,
         "documento": empresa.documento, "logo_url": empresa.logo_url,
         "perfil_publico": perfil,
+        "padrao_pagamento_smarttec": empresa.slug == "smart-tec-persianas",
     }
 
 

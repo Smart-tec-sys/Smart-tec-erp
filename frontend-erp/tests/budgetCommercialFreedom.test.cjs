@@ -122,16 +122,16 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   let loadClients=async()=>[{id:1,nome:'Cliente',tipo:'Pessoa Física',documento:'52998224725',email:'cliente@example.test',telefone_celular:'11999998888',cep:'01001000',logradouro:'Rua A',numero:'1',bairro:'Centro',cidade:'São Paulo',estado:'SP'}]
   globalThis.budgetApi={
     getAllProducts:async()=>catalog,getClients:()=>loadClients(),
-    getBudget:async()=>sourceBudget,getProductGroups:async()=>[],getProductUnits:async()=>['UN','M2'],getCommercialPartners:async()=>[],getRepresentatives:async()=>[],getFuncionariosCadastro:async()=>[],
-    async createBudget(payload){return saveApi(null,payload)},async updateBudget(id,payload){return saveApi(id,payload)},
+    getBudget:async()=>sourceBudget,getProductGroups:async()=>[],getProductUnits:async()=>['UN','M2'],getCommercialPartners:async()=>[],getRepresentatives:async()=>[],getFuncionariosCadastro:async()=>[],getCurrentCompany:async()=>({id:1,padrao_pagamento_smarttec:true}),
+    async createBudget(payload,empresaId){return saveApi(null,payload,empresaId)},async updateBudget(id,payload){return saveApi(id,payload)},
   }
-  function saveApi(id,payload){apiCalls.push({id,payload});if(saveMode==='pending')return new Promise((resolve,reject)=>{resolveSave=resolve;rejectSave=reject});return Promise.resolve({...payload,id:id??99,numero:'SINTETICO',itens:payload.itens.map((item,index)=>({...item,id:item.id??100+index}))})}
-  await compile('components/BudgetPaymentSection.tsx',source=>source.replace("import { listFinanceRecords, type FinanceRecord } from '../services/api'",'const listFinanceRecords=async()=>[];type FinanceRecord=any'))
+  function saveApi(id,payload,empresaId){apiCalls.push({id,payload,empresaId});if(saveMode==='pending')return new Promise((resolve,reject)=>{resolveSave=resolve;rejectSave=reject});return Promise.resolve({...payload,id:id??99,numero:'SINTETICO',itens:payload.itens.map((item,index)=>({...item,id:item.id??100+index}))})}
+  await compile('components/BudgetPaymentSection.tsx',source=>source.replace("import { listFinanceRecords, type FinanceRecord } from '../services/api'",'const listFinanceRecords=async()=>[];type FinanceRecord=any').replace("import { ZeroNumberInput } from './ZeroNumberInput'",'function ZeroNumberInput(){}'))
   const {NewBudgetPage}=await compile('pages/NewBudgetPage.tsx',source=>source
     .replace("import { useCallback, useEffect, useMemo, useRef, useState } from 'react'",'const {useCallback,useEffect,useMemo,useRef,useState}=globalThis.budgetHooks')
     .replace("import { CadastroClienteDialog } from './CadastrosPage'",'function CadastroClienteDialog(){}')
     .replace("import { RoloAccessoriesPanel } from '../components/RoloAccessoriesPanel'",'function RoloAccessoriesPanel(){}')
-    .replace(/^import \{.*\} from '..\/services\/api'$/m,'const {createBudget,getAllProducts,getBudget,getClients,updateBudget,createClient,createProduct,getProductGroups,getProductUnits,convertBudgetToOrder,getCommercialPartners,getRepresentatives,getFuncionariosCadastro}=globalThis.budgetApi')
+    .replace(/^import \{.*\} from '..\/services\/api'$/m,'const {createBudget,getAllProducts,getBudget,getClients,updateBudget,createClient,createProduct,getProductGroups,getProductUnits,convertBudgetToOrder,getCommercialPartners,getRepresentatives,getFuncionariosCadastro,getCurrentCompany}=globalThis.budgetApi')
     .replace(/^import \{ (BudgetProductRow|BudgetClientPicker|BudgetServiceRow|BudgetSummary|ZeroNumberInput) \} from '[^']+'$/gm,'function $1(){return null}')
     .replace(/^import \{ CommercialRegistrationDialog,.*$/m,"function CommercialRegistrationDialog(){return null};const CREATE_COMMERCIAL_VALUE='__CREATE__'"))
   let page
@@ -141,6 +141,10 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   const findComponent=name=>nodes(page).find(n=>n.type?.name===name)
   function chooseProfile(value){const section=nodes(page).find(n=>n.props?.title==='Perfil comercial');nodes(section).find(n=>n.type==='select').props.onChange({target:{value}})}
   const existing={id:5,numero:'5',cliente_id:1,perfil_comercial:'VAREJO',status:'EM_ABERTO',desconto:0,itens:[{id:100,tipo_item:'PRODUTO',produto_id:10,descricao:'Acessório',unidade:'UN',quantidade:1,largura:0,altura:0,preco_unitario:77.5,preco_unitario_manual:true,desconto:0,subtotal:77.5}]}
+  await mount(existing)
+  assert.equal(findComponent('BudgetPaymentSection').props.alternative,null)
+  await mount({...existing,pagamento_alternativo:{desconto_avista_percentual:8,parcelas_cartao:6}})
+  assert.deepEqual(findComponent('BudgetPaymentSection').props.alternative,{desconto_avista_percentual:8,parcelas_cartao:6})
   await mount(existing)
   assert.equal(findComponent('BudgetClientPicker').props.value,1,'cliente salvo reaparece pelo ID real')
   assert.equal(findComponent('BudgetProductRow').props.product.price,77.5)
@@ -188,6 +192,9 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   assert.equal(findComponent('BudgetSummary').props.products,232.5)
 
   await mount(null)
+  assert.deepEqual(findComponent('BudgetPaymentSection').props.alternative,{desconto_avista_percentual:5,parcelas_cartao:3})
+  findComponent('BudgetPaymentSection').props.onAlternativeChange({desconto_avista_percentual:7,parcelas_cartao:4})
+  await settle()
   assert.equal(findComponent('BudgetSummary').props.saveLabel,'Salvar orçamento')
   chooseProfile('VAREJO')
   const clientField=nodes(page).find(n=>n.props?.label==='Cliente')
@@ -208,6 +215,8 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   resolveSave({id:99,numero:'99',...apiCalls.at(-1).payload,itens:apiCalls.at(-1).payload.itens.map((item,index)=>({...item,id:item.id??100+index}))});await attempt;await settle()
   assert.deepEqual(savedEvents,[[99,'created']])
   assert.equal(apiCalls.at(-1).payload.itens[0].preco_unitario_manual,true)
+  assert.equal(apiCalls.at(-1).empresaId,1)
+  assert.deepEqual(apiCalls.at(-1).payload.pagamento_alternativo,{desconto_avista_percentual:7,parcelas_cartao:4})
   saveMode='ok'
 
   await mount({...existing,itens:[{...existing.itens[0],preco_unitario:100}],pagamento_modalidade:'PARCELADO',pagamento_numero_parcelas:2,pagamento_intervalo_dias:30,pagamento_primeiro_vencimento:'2026-11-10',pagamento_parcelas:[{numero:1,tipo:'PARCELA',valor:50,vencimento:'2026-11-10',forma_pagamento_id:1},{numero:2,tipo:'PARCELA',valor:50,vencimento:'2026-12-10',forma_pagamento_id:1}]})

@@ -90,8 +90,8 @@ export function externalBudgetNotes(budget: ApiBudget, reseller: boolean) {
   lines.push('', 'REPASSES COMERCIAIS — projeção, não é recibo:',
    `Sem desconto: Smart-tec ${brl(base)}; revenda ${brl(partner)}.`,
    `Pix ou entrada/saldo: Smart-tec ${brl(value(repasse[4]))}; revenda ${brl(value(repasse[5]))}.`,
-   `Cartão: Smart-tec ${brl(base)}; revenda ${brl(partner)}; reserva financeira separada ${brl(card - price)}.`,
-   'Os repasses de entrada/saldo referem-se ao pagamento completo. A reserva financeira será conciliada no recebimento.')
+   `Cartão: Smart-tec ${brl(base)}; revenda ${brl(partner)}.`,
+   'Os repasses de entrada/saldo referem-se ao pagamento completo.')
  }
  return { notes: lines.join('\n'), warnings }
 }

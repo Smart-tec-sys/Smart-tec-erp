@@ -41,6 +41,12 @@ registerHooks({
 
  const item={tipo_item:'PRODUTO',descricao:'Persiana Screen 1% ECO IMPORTADA',material:'Screen sintético',observacao_item:'Sala de estar',largura:2.5,altura:1.7,quantidade:2,unidade:'M²',preco_unitario:321.45,desconto:12.34,subtotal:987.65,cor:'Cinza',dados_tecnicos:{secret:'NAO EXPOR SIMULACAO'}}
  const budget={id:1004,numero:'1004',cliente_id:null,parceiro_id:1,vendedor_id:10,representante_id:3,cliente_final_nome:'Cliente Final Teste',cliente_final_documento:'Documento de teste',cliente_final_telefone:'Telefone de teste',cliente_final_email:'cliente@example.invalid',cliente_final_endereco:'Endereço de teste',criado_em:'2026-10-07T12:00:00',validade:'2026-10-20',total:1234.56,desconto:23.45,total_final:1211.11,valor_parceiro:234.56,percentual_parceiro:19.87,incluir_rt:true,tipo_rt:'PERCENTUAL',percentual_rt:4.56,valor_rt:67.89,incluir_taxa_bancaria:true,taxa_bancaria_percentual:3.21,valor_taxa_bancaria:45.67,total_cliente_final:1559.23,observacao:'Condições comerciais de teste. Instalação mediante agendamento.',observacao_interna:'SEGREDO INTERNO NÃO ENVIAR',itens:[item,{...item,tipo_item:'SERVICO',descricao:'Instalação',observacao_item:'Agendamento prévio',largura:0,altura:0,quantidade:1,unidade:'UN'}]}
+ const tetoBudget={...budget,cliente_id:1,parceiro_id:null,total:7000,desconto:0,total_final:7000,total_cliente_final:7000,observacao:'',itens:[{...item,produto_id:4175,descricao:'ROMANA TETO SCREEN 0,8%',modelo_tecnico:'ROMANA_TETO',material:null,observacao_item:null,largura:.7,altura:5,quantidade:16,unidade:'M²',preco_unitario:125,desconto:0,subtotal:7000,cor:'BRANCO'}]}
+ const tetoPdf=prepareBudgetPdfData(tetoBudget,'direct')
+ assert.equal(tetoPdf.products[0].quantity,16)
+ assert.equal(tetoPdf.products[0].unitPrice,125)
+ assert.equal(tetoPdf.products[0].subtotal,7000)
+ assert.equal(tetoPdf.products[0].color,'BRANCO')
  const logo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII='
  const context={companyName:'Razão Social Teste',companyTradeName:'Empresa de teste',companyDocument:'Documento sintético da empresa',companyLogo:logo,companyAddress:'Rua Sintética, 123, Centro, Cidade Teste, SP, 01000-000',companyPhones:['(11) 3333-4444','(11) 99999-8888'],companyEmail:'vendas@example.invalid',companySite:'https://example.invalid',resellerName:'Revenda Teste',sellerName:'André',representativeName:'Representante Teste'}
  const text=node=>{if(node==null||typeof node==='boolean')return '';if(typeof node==='string'||typeof node==='number')return String(node);if(Array.isArray(node))return node.map(text).join(' ');if(typeof node.type==='function')return text(node.type(node.props));return text(node.props?.children)}
@@ -66,6 +72,95 @@ registerHooks({
  assert.equal(JSON.stringify(mixedCaseBudget),mixedCaseSource)
  const unchangedLong=prepareBudgetPdfData({...mixedCaseBudget,itens:[{...item,descricao:longDescription}]},'reseller_client',mixedCaseContext)
  assert.ok(text(BudgetPdfDocument({data:unchangedLong})).includes(longDescription))
+ // Validacao das novas alternativas comerciais
+ const paymentFixture={
+  ...budget,
+  total_final:1000,
+  valor_parceiro:500,
+  percentual_parceiro:50,
+  incluir_rt:true,
+  tipo_rt:'PERCENTUAL',
+  percentual_rt:10,
+  valor_rt:100,
+  base_protegida:1600,
+  incluir_taxa_bancaria:true,
+  taxa_bancaria_percentual:7.2,
+  valor_taxa_bancaria:124.14,
+  total_cliente_final:1724.14,
+  observacao:'',
+  pagamento_alternativo:{desconto_avista_percentual:5,parcelas_cartao:3},
+  pagamento_modalidade:'PARCELADO',
+  pagamento_parcelas:[574.71,574.71,574.72].map((valor,i)=>({
+   numero:i+1,
+   tipo:'PARCELA',
+   valor,
+   vencimento:'2026-12-03',
+   forma_pagamento_nome:'Cartao'
+  }))
+ }
+
+ for(const mode of [
+  'reseller_client',
+  'reseller_commercial',
+  'reseller_internal'
+ ]){
+  const data=prepareBudgetPdfData(paymentFixture,mode,context)
+  assert.match(data.paymentConditions,/1.520,00/)
+  assert.match(data.paymentConditions,/1.724,14/)
+  assert.match(data.paymentConditions,/574,72/)
+  assert.doesNotMatch(data.notes,/1.520,00/)
+  if(mode==='reseller_client'){
+   assert.ok(!('rt' in data.finance))
+   assert.ok(!('bankFee' in data.finance))
+  }
+  if(mode==='reseller_commercial'){
+   assert.equal(data.finance.rt,100)
+   assert.equal(data.finance.rtPercent,10)
+   assert.ok(!('bankFee' in data.finance))
+  }
+ }
+
+ const saleProjection=prepareBudgetPdfData(
+  paymentFixture,'reseller_client',
+  {...context,documentKind:'sale'}
+ )
+ assert.ok(!saleProjection.notes.includes('1.520,00'))
+ assert.equal(saleProjection.paymentConditions,'')
+ assert.match(saleProjection.notes,/03\/12\/2026/)
+ const historical=prepareBudgetPdfData({...paymentFixture,pagamento_alternativo:null},'reseller_client',context)
+ assert.equal(historical.paymentConditions,'')
+ assert.match(historical.notes,/03\/12\/2026/)
+ assert.doesNotMatch(historical.notes,/1\.520,00/)
+
+ const regression1025={
+  ...tetoBudget,numero:'1025-TESTE',total:2659.71,desconto:0,total_final:2659.71,
+  total_cliente_final:2659.71,incluir_taxa_bancaria:false,valor_taxa_bancaria:0,
+  pagamento_alternativo:{desconto_avista_percentual:5,parcelas_cartao:3},
+  observacao:'',pagamento_modalidade:'PARCELADO',
+  pagamento_parcelas:[886.57,886.57,886.57].map((valor,i)=>({
+   numero:i+1,tipo:'PARCELA',valor,vencimento:'2026-12-03',forma_pagamento_nome:'Cartao'
+  })),
+ }
+ const projection1025=prepareBudgetPdfData(regression1025,'direct',context)
+ assert.match(projection1025.paymentConditions,/132,99/)
+ assert.match(projection1025.paymentConditions,/2\.526,72/)
+ assert.match(projection1025.paymentConditions,/2\.659,71/)
+ assert.equal((projection1025.paymentConditions.match(/886,57/g)||[]).length,3)
+ assert.doesNotMatch(projection1025.paymentConditions,/03\/12\/2026/)
+ assert.doesNotMatch(projection1025.notes,/2\.526,72/)
+ const rendered1025=text(React.createElement(BudgetPdfDocument,{data:projection1025}))
+ assert.match(rendered1025,/CONDIÇÕES DE PAGAMENTO/)
+ assert.doesNotMatch(rendered1025,/OBSERVAÇÕES/)
+ assert.ok((await generateBudgetPdf(regression1025,'direct',context)).size>0)
+ const editedAlternative=prepareBudgetPdfData({...regression1025,pagamento_alternativo:{desconto_avista_percentual:10,parcelas_cartao:4}},'direct',context)
+ assert.match(editedAlternative.paymentConditions,/10%/)
+ assert.match(editedAlternative.paymentConditions,/4x/)
+ assert.match(editedAlternative.paymentConditions,/2\.393,74/)
+ assert.throws(()=>prepareBudgetPdfData({...regression1025,pagamento_alternativo:{desconto_avista_percentual:101,parcelas_cartao:3}},'direct',context),/inválidas/)
+ assert.throws(()=>prepareBudgetPdfData({...regression1025,observacao:'CONDICOES DE PAGAMENTO (alternativas, nao cumulativas):\nnegociado'},'direct',context),/Revise as condições alternativas antigas/)
+
+ console.log('NOVOS TESTES: PIX, CARTAO, RT E SIGILO APROVADOS.')
+
  const frozen=JSON.stringify(budget)
  const customer=prepareBudgetPdfData(budget,'reseller_client',context),serialized=JSON.stringify(customer)
  for(const field of ['valor_parceiro','valor_rt','valor_taxa_bancaria','percentual_parceiro','percentual_rt','taxa_bancaria_percentual','smartTotal','representative','seller','base_protegida','dados_tecnicos','observacao_interna','internalNotes','technicalNotes'])assert.ok(!serialized.includes(`"${field}":`),field)
@@ -116,7 +211,8 @@ registerHooks({
  for(const expected of ['50%','7,2%','1.427,11','2.854,21','308,26','2.711,50','1.355,75','nao lucro'])assert.ok(correctedInternalText.includes(expected),expected)
  const reseller=prepareBudgetPdfData(corrected,'reseller_commercial',context)
  const resellerText=text(React.createElement(BudgetPdfDocument,{data:reseller}))
- for(const expected of ['REVENDA TESTE','50%','2.854,21','1.427,11','4.281,32','2.711,50','1.355,75','4.589,58','308,26'])assert.ok(resellerText.includes(expected),expected)
+ for(const expected of ['REVENDA TESTE','50%','2.854,21','1.427,11','4.281,32','2.711,50','1.355,75','4.589,58'])assert.ok(resellerText.includes(expected),expected)
+ assert.ok(!resellerText.includes('308,26'))
  for(const mode of ['reseller_client','reseller_commercial']){
   const projection=prepareBudgetPdfData(corrected,mode,context)
   const rendered=text(React.createElement(BudgetPdfDocument,{data:projection}))
@@ -206,7 +302,7 @@ registerHooks({
  assert.throws(()=>prepareBudgetPdfData(budget,'direct'));assert.throws(()=>prepareBudgetPdfData(direct,'reseller_client'))
  assert.throws(()=>prepareBudgetPdfData({...budget,total_cliente_final:undefined},'reseller_client'),/insuficientes/)
  assert.equal(budgetPdfFilename('1004','direct'),'Orcamento-1004.pdf');assert.equal(budgetPdfFilename('1004','reseller_internal'),'Orcamento-1004-Interno-Smart-tec.pdf');assert.equal(budgetPdfFilename('1004','reseller_commercial'),'Orcamento-1004-Revenda.pdf');assert.equal(budgetPdfFilename('1004','reseller_client'),'Orcamento-1004-Cliente-Final.pdf')
- const samples=[['direct',direct,'direct'],['reseller-internal',budget,'reseller_internal'],['reseller-client',budget,'reseller_client'],['corrected-reseller-internal',corrected,'reseller_internal'],['corrected-reseller-client',corrected,'reseller_client'],['corrected-reseller-commercial',corrected,'reseller_commercial'],['many-items',{...direct,itens:Array.from({length:90},(_,index)=>({...item,descricao:`Item ${index+1} - Persiana comercial`,observacao_item:`Ambiente ${index+1}`}))},'direct'],['long-text',{...direct,observacao:'Condição comercial longa. '.repeat(180),itens:[{...item,descricao:'Descrição comercial extensa e legível. '.repeat(160),observacao_item:'Observação do ambiente. '.repeat(40)}]},'direct']]
+ const samples=[['romana-teto-16',tetoBudget,'direct'],['direct',direct,'direct'],['reseller-internal',budget,'reseller_internal'],['reseller-client',budget,'reseller_client'],['corrected-reseller-internal',corrected,'reseller_internal'],['corrected-reseller-client',corrected,'reseller_client'],['corrected-reseller-commercial',corrected,'reseller_commercial'],['many-items',{...direct,itens:Array.from({length:90},(_,index)=>({...item,descricao:`Item ${index+1} - Persiana comercial`,observacao_item:`Ambiente ${index+1}`}))},'direct'],['long-text',{...direct,observacao:'Condição comercial longa. '.repeat(180),itens:[{...item,descricao:'Descrição comercial extensa e legível. '.repeat(160),observacao_item:'Observação do ambiente. '.repeat(40)}]},'direct']]
  for(const [name,value,mode] of samples){
   const sampleContext=name==='long-text'?{...context,companyName:'Empresa Sintética de Persianas e Cortinas Sob Medida Ltda',companyAddress:'Avenida Sintética de Testes de Layout, 12345, Sala 123, Bairro Industrial, Cidade de Nome Extenso, SP, 01000-000',companyEmail:'atendimento.comercial@example.invalid',companySite:'https://empresa-sintetica.example.invalid'}:name==='many-items'?{companyName:'Empresa sem opcionais'}:context
   const blob=await generateBudgetPdf(value,mode,sampleContext)

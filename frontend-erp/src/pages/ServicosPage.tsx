@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Pencil, Plus, Search } from 'lucide-react'
 import { atualizarServico, criarServico, listarServicos, type FaixaAlturaServico, type Servico, type ServicoPayload, type TipoCalculoServico, type UnidadeServico } from '../services/servicos'
+import { validDecimalText, ZeroNumberInput } from '../components/ZeroNumberInput'
 
 type FaixaForm = { altura_max_cm: string; preco_unitario: string }
 type Formulario = {
@@ -88,6 +89,14 @@ export function ServicosPage() {
   async function salvar(event: React.FormEvent) {
     event.preventDefault()
     setErro('')
+    if (!validDecimalText(form.custo, 0, Infinity, 4, true) ||
+        !validDecimalText(form.preco_venda, 0, Infinity, 4, true) ||
+        !validDecimalText(form.comissao, 0, 100, 4, true) ||
+        (form.tipo_calculo === 'FAIXA_ALTURA' && form.faixas_altura.some(faixa =>
+          !validDecimalText(faixa.altura_max_cm, 0.01, Infinity, 2) ||
+          !validDecimalText(faixa.preco_unitario, 0, Infinity, 2, true)))) {
+      setErro('Informe valores válidos dentro dos limites e da precisão de cada campo.'); return
+    }
     const faixas: FaixaAlturaServico[] = form.faixas_altura.map(faixa => ({
       altura_max_cm: numero(faixa.altura_max_cm), preco_unitario: numero(faixa.preco_unitario),
     }))
@@ -164,15 +173,15 @@ export function ServicosPage() {
             <label className="field"><span>Categoria *</span><select value={form.categoria} onChange={event => atualizarCampo('categoria', event.target.value)}>{categorias.map(item => <option key={item}>{item}</option>)}</select></label>
             <label className="field"><span>Unidade de cobrança *</span><select value={form.unidade} onChange={event => atualizarCampo('unidade', event.target.value as UnidadeServico)}>{unidades.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
             <label className="field"><span>Tipo de cálculo *</span><select value={form.tipo_calculo} onChange={event => atualizarCampo('tipo_calculo', event.target.value as TipoCalculoServico)}><option value="POR_UNIDADE">Por unidade de cobrança</option>{form.categoria === 'Lavagem' && <option value="FAIXA_ALTURA">Lavagem por faixa de altura</option>}</select></label>
-            <label className="field"><span>Custo</span><input type="number" min="0" step="0.0001" value={form.custo} onChange={event => atualizarCampo('custo', event.target.value)} /></label>
-            <label className="field"><span>Preço de venda</span><input type="number" min="0" step="0.0001" value={form.preco_venda} onChange={event => atualizarCampo('preco_venda', event.target.value)} /></label>
-            <label className="field"><span>Comissão (%)</span><input type="number" min="0" max="100" step="0.0001" value={form.comissao} onChange={event => atualizarCampo('comissao', event.target.value)} /></label>
+            <label className="field"><span>Custo</span><ZeroNumberInput min="0" step="0.0001" value={form.custo} onTextChange={value => atualizarCampo('custo', value)} /></label>
+            <label className="field"><span>Preço de venda</span><ZeroNumberInput min="0" step="0.0001" value={form.preco_venda} onTextChange={value => atualizarCampo('preco_venda', value)} /></label>
+            <label className="field"><span>Comissão (%)</span><ZeroNumberInput min="0" max="100" step="0.0001" value={form.comissao} onTextChange={value => atualizarCampo('comissao', value)} /></label>
             <label className="field"><span>Situação</span><select value={form.situacao} onChange={event => atualizarCampo('situacao', event.target.value as Formulario['situacao'])}><option value="ATIVO">Ativo</option><option value="INATIVO">Inativo</option></select></label>
           </div>
           {form.tipo_calculo === 'FAIXA_ALTURA' && <section><h3>Faixas de lavagem</h3><p>Informe os limites em cm e o preço por peça. Não há faixas nem preços predefinidos.</p>
             {form.faixas_altura.map((faixa, index) => <div className="form-grid" key={index}>
-              <label className="field"><span>Altura máxima (cm)</span><input type="number" min="0.01" step="0.01" value={faixa.altura_max_cm} onChange={event => atualizarFaixa(index, 'altura_max_cm', event.target.value)} /></label>
-              <label className="field"><span>Preço por peça</span><input type="number" min="0" step="0.01" value={faixa.preco_unitario} onChange={event => atualizarFaixa(index, 'preco_unitario', event.target.value)} /></label>
+              <label className="field"><span>Altura máxima (cm)</span><ZeroNumberInput min="0.01" step="0.01" value={faixa.altura_max_cm} onTextChange={value => atualizarFaixa(index, 'altura_max_cm', value)} /></label>
+              <label className="field"><span>Preço por peça</span><ZeroNumberInput min="0" step="0.01" value={faixa.preco_unitario} onTextChange={value => atualizarFaixa(index, 'preco_unitario', value)} /></label>
               <button type="button" className="secondary-button" onClick={() => setForm(atual => ({ ...atual, faixas_altura: atual.faixas_altura.filter((_, i) => i !== index) }))}>Remover faixa</button>
             </div>)}
             <button type="button" className="secondary-button" onClick={() => setForm(atual => ({ ...atual, faixas_altura: [...atual.faixas_altura, { altura_max_cm: '', preco_unitario: '' }] }))}><Plus size={14}/> Adicionar faixa</button>

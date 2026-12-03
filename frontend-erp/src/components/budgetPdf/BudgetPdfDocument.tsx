@@ -44,7 +44,7 @@ function Summary({ data }: { data: BudgetPdfData }) {
     ? [['VALOR TOTAL', f.customerTotal]]
     : f.kind === 'direct'
       ? [['Subtotal', f.total], ...(f.discount != null && f.discount > 0 ? [['Desconto', f.discount] as [string, number | null]] : []), ['Total', f.finalTotal]]
-      : [['Valor-base Smart-tec', f.smartTotal], [`Acréscimo parceiro / revenda${f.resellerPercent != null ? ` (${f.resellerPercent.toLocaleString('pt-BR')}%)` : ''}`, f.resellerValue], ...(f.kind==='internal'&&f.rt !== null ? [['RT', f.rt] as [string, number | null]] : []), ...(f.kind==='internal'&&f.bankFee !== null ? [['Taxa bancária', f.bankFee] as [string, number | null]] : []), ['Total cliente final', f.customerTotal]]
+      : [['Valor-base Smart-tec', f.smartTotal], [`Acréscimo parceiro / revenda${f.resellerPercent != null ? ` (${f.resellerPercent.toLocaleString('pt-BR')}%)` : ''}`, f.resellerValue], ...(f.rt != null ? [[f.kind==='reseller' && f.rtPercent!=null ? 'RT do representante ('+f.rtPercent.toLocaleString('pt-BR')+'%)' : 'RT', f.rt] as [string, number | null]] : []), ...(f.kind==='internal'&&f.bankFee !== null ? [['Taxa bancária', f.bankFee] as [string, number | null]] : []), ['Total cliente final', f.customerTotal]]
   return <View style={s.summary} wrap={false}>
     {rows.map(([label, value], index) => <View key={label} style={index === rows.length - 1 ? [s.summaryRow, s.final] : s.summaryRow}>
       <Text style={s.summaryLabel}>{display(label)}</Text>
@@ -105,6 +105,10 @@ export function BudgetPdfDocument({ data }: DocumentProps & { data: BudgetPdfDat
         <ItemTable items={data.services} prices={visibility.itemPrices} services finalPrices={data.mode==='reseller_client'||data.mode==='reseller_commercial'} />
       </>}
       <Summary data={data} />
+      {data.paymentConditions && <>
+        <Text style={s.section} minPresenceAhead={35}>CONDIÇÕES DE PAGAMENTO</Text>
+        <Text style={s.notes}>{data.paymentConditions}</Text>
+      </>}
       {data.notes && <>
         <Text style={s.section} minPresenceAhead={35}>OBSERVAÇÕES</Text>
         {data.mode==='reseller_client'||data.mode==='reseller_commercial'

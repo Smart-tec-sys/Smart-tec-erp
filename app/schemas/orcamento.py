@@ -69,6 +69,10 @@ class OrcamentoParcelaInput(BaseModel):
     vencimento: date
     forma_pagamento_id: int = Field(gt=0)
 
+class OrcamentoPagamentoAlternativoInput(BaseModel):
+    desconto_avista_percentual: float = Field(ge=0, lt=100, allow_inf_nan=False)
+    parcelas_cartao: conint(strict=True, ge=1, le=24)
+
 class OrcamentoInput(BaseModel):
     itens_removidos_ids: list[int] = Field(default_factory=list)
     cliente_final_nome: Optional[str] = None
@@ -122,6 +126,7 @@ class OrcamentoInput(BaseModel):
     pagamento_intervalo_dias: Optional[conint(strict=True, ge=0, le=365)] = None
     pagamento_primeiro_vencimento: Optional[date] = None
     pagamento_parcelas: Optional[List[OrcamentoParcelaInput]] = None
+    pagamento_alternativo: Optional[OrcamentoPagamentoAlternativoInput] = None
 
     itens: List[OrcamentoItemInput] = Field(default_factory=list)
 

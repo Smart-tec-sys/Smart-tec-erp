@@ -1,13 +1,14 @@
+import { moneyToCents, commercialPercentage } from '../utils/commercialDecimal'
 import type { ApiBudget,ApiBudgetItem,ApiClient } from '../types/budget'
 import { externalBudgetNotes, externalItemObservation, finalItemPrices, structuredPaymentNotes, assertCustomerTextSafe } from './budgetPdfVisibility'
 export type BudgetPdfMode='direct'|'reseller_internal'|'reseller_client'|'reseller_commercial'
 export type BudgetPdfContext={documentKind?:'budget'|'sale';companyName?:string;companyTradeName?:string;companyDocument?:string;companyLogo?:string;companyAddress?:string;companyPhones?:string[];companyEmail?:string;companySite?:string;warnings?:string[];client?:ApiClient;resellerName?:string;sellerName?:string;representativeName?:string}
 type Item={description:string;internalCode:string;material:string;observation:string;measure:string;quantity:number;unit:string;color:string}
 type PricedItem=Item&{unitPrice:number|null;discount:number|null;subtotal:number|null}
-type Common={documentKind?:'budget'|'sale';number:string;date:string;validity:string;commercialTable:string;company:string;companyDocument:string;companyLegalName:string;companyLogo?:string;companyAddress:string;companyPhones:string[];companyEmail:string;companySite:string;companySeller:string;customer:{name:string;document:string;phone:string;email:string;address:string};notes:string;warnings:string[]}
+type Common={documentKind?:'budget'|'sale';number:string;date:string;validity:string;commercialTable:string;company:string;companyDocument:string;companyLegalName:string;companyLogo?:string;companyAddress:string;companyPhones:string[];companyEmail:string;companySite:string;companySeller:string;customer:{name:string;document:string;phone:string;email:string;address:string};notes:string;paymentConditions:string;warnings:string[]}
 export type BudgetPdfData=Common&(
  |{mode:'reseller_client';products:PricedItem[];services:PricedItem[];finance:{kind:'customer';customerTotal:number|null}}
- |{mode:'reseller_commercial';products:PricedItem[];services:PricedItem[];reseller:string;finance:{kind:'reseller';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;customerTotal:number|null}}
+ |{mode:'reseller_commercial';products:PricedItem[];services:PricedItem[];reseller:string;finance:{kind:'reseller';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;rt:number|null;rtPercent:number|null;customerTotal:number|null}}
  |{mode:'direct';products:PricedItem[];services:PricedItem[];finance:{kind:'direct';total:number|null;discount:number|null;finalTotal:number|null}}
  |{mode:'reseller_internal';products:PricedItem[];services:PricedItem[];reseller:string;seller:string;representative:string;internalNotes:string;technicalNotes:string;finance:{kind:'internal';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;rt:number|null;bankFee:number|null;customerTotal:number|null}}
 )
@@ -27,10 +28,57 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
  const external=mode==='reseller_client'||mode==='reseller_commercial'
  if(mode==='direct')assertCustomerTextSafe([budget.observacao,...budget.itens.map(item=>item.observacao_item)])
  const paymentNotes=structuredPaymentNotes(budget)
- const directNotes=[budget.observacao||'',paymentNotes].filter(Boolean).join('\n\n')
+ const alternative=(context.documentKind??'budget')==='budget'?budget.pagamento_alternativo:null
+ if(alternative && (budget.observacao||'').includes('CONDICOES DE PAGAMENTO (alternativas, nao cumulativas):'))
+  throw new Error('Revise as condições alternativas antigas nas observações antes de gerar o PDF.')
+ if(alternative && (
+  !Number.isFinite(alternative.desconto_avista_percentual) ||
+  alternative.desconto_avista_percentual<0 || alternative.desconto_avista_percentual>=100 ||
+  !Number.isInteger(alternative.parcelas_cartao) || alternative.parcelas_cartao<1 ||
+  alternative.parcelas_cartao>24
+ )) throw new Error('Condições alternativas de pagamento inválidas.')
+
+ const cardTotal=numeric(
+  budget.total_cliente_final??budget.total_final
+ )
+ const bankFee=budget.incluir_taxa_bancaria===true
+  ? numeric(budget.valor_taxa_bancaria)
+  : 0
+ const base=cardTotal==null||bankFee==null
+  ? null
+  : moneyToCents(cardTotal)-moneyToCents(bankFee)
+
+ const cashTotal=base==null||base<0||!alternative
+  ? null
+  : commercialPercentage(base/100,100-alternative.desconto_avista_percentual)
+ const cashDiscount=base==null||cashTotal==null
+  ? null
+  : (base-moneyToCents(cashTotal))/100
+
+ if(alternative&&(cardTotal==null||cardTotal<0||cashTotal==null||cashDiscount==null))
+  throw new Error('Base das condições alternativas de pagamento inválida.')
+ const cardCents=cardTotal==null?0:moneyToCents(cardTotal)
+ const installmentCount=alternative?.parcelas_cartao??1
+ const installmentBase=Math.floor(cardCents/installmentCount)
+ const alternativeNotes=alternative&&cardTotal!=null&&cashTotal!=null&&cashDiscount!=null
+  ? [
+     `À vista via Pix (${alternative.desconto_avista_percentual.toLocaleString('pt-BR')}% de desconto: ${money(cashDiscount)}): ${money(cashTotal)}.`,
+     `Cartão de crédito em ${installmentCount}x: ${Array.from({length:installmentCount},(_,index)=>money((index===installmentCount-1?cardCents-installmentBase*(installmentCount-1):installmentBase)/100)).join(' + ')}.`,
+     `Total no cartão: ${money(cardTotal)}.`,
+     'Condições alternativas, não cumulativas.'
+    ].join('\n')
+  : paymentNotes
+ const directNotes=[budget.observacao||'',alternativeNotes].filter(Boolean).join('\n\n')
  const projection=external?externalBudgetNotes(budget,mode==='reseller_commercial'):{notes:directNotes,warnings:[]}
+ if(external && alternative && paymentNotes){
+  projection.notes=projection.notes.replace(
+   paymentNotes,alternativeNotes
+  )
+ }
+ const paymentConditions=alternative&&alternativeNotes!==paymentNotes?alternativeNotes:''
+ if(paymentConditions)projection.notes=projection.notes.replace(paymentConditions,'').trim()
  if(external&&budget.itens.some(item=>item.observacao_item&&item.tipo_item!=='SERVICO'&&!externalItemObservation(item)))projection.warnings.push('Observações de itens sem ambiente reconhecido foram omitidas do PDF externo. Confira os ambientes antes de enviar.')
- const common:Common={documentKind:context.documentKind??'budget',number:String(budget.numero||budget.id),date:date(budget.criado_em),validity:date(budget.validade),commercialTable:external?'':commercialTable,company:context.companyTradeName?.trim()||context.companyName?.trim()||'',companyLegalName:context.companyName?.trim()||context.companyTradeName?.trim()||'',companyDocument:context.companyDocument?.trim()||'',companyLogo:context.companyLogo,companyAddress:context.companyAddress?.trim()||'',companyPhones:(context.companyPhones??[]).map(phone=>phone.trim()).filter(Boolean),companyEmail:context.companyEmail?.trim()||'',companySite:context.companySite?.trim()||'',companySeller:context.sellerName?.trim()||'',customer,notes:projection.notes,warnings:projection.warnings}
+ const common:Common={documentKind:context.documentKind??'budget',number:String(budget.numero||budget.id),date:date(budget.criado_em),validity:date(budget.validade),commercialTable:external?'':commercialTable,company:context.companyTradeName?.trim()||context.companyName?.trim()||'',companyLegalName:context.companyName?.trim()||context.companyTradeName?.trim()||'',companyDocument:context.companyDocument?.trim()||'',companyLogo:context.companyLogo,companyAddress:context.companyAddress?.trim()||'',companyPhones:(context.companyPhones??[]).map(phone=>phone.trim()).filter(Boolean),companyEmail:context.companyEmail?.trim()||'',companySite:context.companySite?.trim()||'',companySeller:context.sellerName?.trim()||'',customer,notes:projection.notes,paymentConditions,warnings:projection.warnings}
  const itemData=(item:ApiBudgetItem):Item=>{
   const curtain=item.modelo_tecnico?.trim().toUpperCase()==='CORTINA'?item.dados_tecnicos?.cortina:undefined
   const models:Record<string,string>={WAVE:'Wave',FRANZIDO:'Franzido',PREGA_MACHO:'Prega macho',PREGA_FEMEA:'Prega fêmea'}
@@ -47,7 +95,7 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
   const externalProducts=projected.filter((_,index)=>budget.itens[index].tipo_item!=='SERVICO')
   const externalServices=projected.filter((_,index)=>budget.itens[index].tipo_item==='SERVICO')
   if(mode==='reseller_client')return {...common,mode,products:externalProducts,services:externalServices,finance:{kind:'customer',customerTotal:numeric(budget.total_cliente_final)}}
-  return {...common,mode,products:externalProducts,services:externalServices,reseller:context.resellerName||`Revenda #${budget.parceiro_id}`,finance:{kind:'reseller',smartTotal:numeric(budget.total_final),resellerValue:numeric(budget.valor_parceiro),resellerPercent:numeric(budget.percentual_parceiro),customerTotal:numeric(budget.total_cliente_final)}}
+  return {...common,mode,products:externalProducts,services:externalServices,reseller:context.resellerName||`Revenda #${budget.parceiro_id}`,finance:{kind:'reseller',smartTotal:numeric(budget.total_final),resellerValue:numeric(budget.valor_parceiro),resellerPercent:numeric(budget.percentual_parceiro),rt:budget.incluir_rt===true?numeric(budget.valor_rt):null,rtPercent:budget.incluir_rt===true&&budget.tipo_rt==='PERCENTUAL'?numeric(budget.percentual_rt):null,customerTotal:numeric(budget.total_cliente_final)}}
  }
  const priced=(item:ApiBudgetItem):PricedItem=>({...itemData(item),unitPrice:numeric(item.preco_unitario),discount:numeric(item.desconto),subtotal:numeric(item.subtotal)})
  if(mode==='direct')return {...common,mode,products:products.map(priced),services:services.map(priced),finance:{kind:'direct',total:numeric(budget.total),discount:numeric(budget.desconto),finalTotal:numeric(budget.total_final)}}

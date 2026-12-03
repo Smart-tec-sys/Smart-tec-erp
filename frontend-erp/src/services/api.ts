@@ -114,6 +114,7 @@ export type CompanyPublicProfile = Partial<Record<
   'telefone_comercial' | 'telefone_celular' | 'email' | 'site' | 'cnae_principal', string | null>>
 export type CurrentCompany = {
   id: number; nome: string; nome_fantasia?: string | null; documento?: string | null;
+  padrao_pagamento_smarttec?: boolean;
   logo_url?: string | null; perfil_publico: CompanyPublicProfile
 }
 export type CompanyProfileUpdate = Pick<CurrentCompany, 'nome' | 'nome_fantasia' | 'documento' | 'perfil_publico'>
@@ -167,7 +168,10 @@ export const updateBudgetStatus = (
 
 export const getBudgets = () => request<ApiBudget[]>('/orcamentos/')
 export const getBudget = (id: number) => request<ApiBudget>(`/orcamentos/${id}`)
-export const createBudget = (payload: BudgetPayload) => request<ApiBudget>('/orcamentos/', { method: 'POST', body: JSON.stringify(payload) })
+export const createBudget = (payload: BudgetPayload, empresaId?: number) => request<ApiBudget>('/orcamentos/', {
+  method: 'POST', body: JSON.stringify(payload),
+  ...(empresaId == null ? {} : { headers: { 'X-Empresa-ID': String(empresaId) } }),
+})
 export const updateBudget = (id: number, payload: BudgetPayload) => request<ApiBudget>(`/orcamentos/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
 export const duplicateBudget = (id: number) => request<ApiBudget>(`/orcamentos/${id}/duplicar`, { method: 'POST' })
 

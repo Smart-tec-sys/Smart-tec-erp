@@ -150,6 +150,7 @@ export type ApiBudget = {
   pagamento_primeiro_vencimento?:string|null
   pagamento_total?:number
   pagamento_parcelas?:BudgetPaymentInstallment[]
+  pagamento_alternativo?:{desconto_avista_percentual:number;parcelas_cartao:number}|null
 
   criado_em?:string|null
   atualizado_em?:string|null

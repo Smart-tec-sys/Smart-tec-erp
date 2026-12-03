@@ -11,6 +11,7 @@ from copy import deepcopy
 from sqlalchemy import Integer, cast, func, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.models.orcamento import OrcamentoDB, OrcamentoItemDB, OrcamentoParcelaDB
+from app.models.empresa import EmpresaDB
 from app.schemas.orcamento import OrcamentoItemInput
 from app.models.financeiro_cadastros import FormaPagamentoDB
 from app.models.produto import ProdutoDB
@@ -127,6 +128,7 @@ def _dict(o):
         "pagamento_numero_parcelas": o.pagamento_numero_parcelas,
         "pagamento_intervalo_dias": o.pagamento_intervalo_dias,
         "pagamento_primeiro_vencimento": o.pagamento_primeiro_vencimento,
+        "pagamento_alternativo": o.pagamento_alternativo,
         "pagamento_total": float(sum((parcela.valor for parcela in parcelas), Decimal("0"))),
         "pagamento_parcelas": [
             {
@@ -311,6 +313,10 @@ def _fill(db, o, data, tenant_id):
     o.validade = data.validade
     o.observacao = data.observacao
     o.observacao_interna = data.observacao_interna
+    if "pagamento_alternativo" in data.model_fields_set:
+        o.pagamento_alternativo = (
+            data.pagamento_alternativo.model_dump() if data.pagamento_alternativo else None
+        )
     o.desconto = data.desconto
     calcular_itens(db, o, data, tenant_id, OrcamentoItemDB)
     if itens_inalterados:
@@ -435,7 +441,16 @@ def _fill(db, o, data, tenant_id):
 
 def criar(db,data,tenant:TenantContext):
     try:
-        tenant_id=require_tenant(tenant); o=OrcamentoDB(numero=_numero(db),empresa_id=tenant_id); _fill(db,o,data,tenant_id); db.add(o); db.commit(); return obter(db,o.id,tenant)
+        tenant_id = require_tenant(tenant)
+        o = OrcamentoDB(numero=_numero(db), empresa_id=tenant_id)
+        if "pagamento_alternativo" not in data.model_fields_set:
+            empresa = db.query(EmpresaDB).filter(EmpresaDB.id == tenant_id).one()
+            if empresa.slug == "smart-tec-persianas":
+                o.pagamento_alternativo = {"desconto_avista_percentual": 5.0, "parcelas_cartao": 3}
+        _fill(db, o, data, tenant_id)
+        db.add(o)
+        db.commit()
+        return obter(db, o.id, tenant)
     except Exception: db.rollback(); raise
 
 def duplicar(db: Session, oid: int, tenant: TenantContext):

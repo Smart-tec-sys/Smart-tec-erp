@@ -1,5 +1,6 @@
 import { commercialSubtotal } from '../types/budget'
 import { commercialNet } from '../utils/commercialDecimal'
+import { localToday } from '../utils/civilDate'
 import { decimalSum, commercialPercentage, commercialBankTotal, commercialDifference } from '../utils/commercialDecimal'
 import { roundHalfUp } from '../types/budget'
 import { commercialDisplayText } from '../utils/commercialDisplay'
@@ -22,17 +23,17 @@ import { createRoloAccessoryProduct } from '../utils/roloAccessory'
 import { BudgetServiceRow } from '../components/BudgetServiceRow'
 import { BudgetSummary } from '../components/BudgetSummary'
 import { BudgetPaymentSection, paymentPlanIsConsistent, type BudgetPaymentState } from '../components/BudgetPaymentSection'
-import { createBudget, getAllProducts, getBudget, getClients, updateBudget, createProduct, getProductGroups, getProductUnits, convertBudgetToOrder, getCommercialPartners, getRepresentatives, getFuncionariosCadastro, type ApiOrder, type ApiCommercialPartner, type ApiRepresentative, type CadastroRecord } from '../services/api'
+import { createBudget, getAllProducts, getBudget, getClients, updateBudget, createProduct, getProductGroups, getProductUnits, convertBudgetToOrder, getCommercialPartners, getRepresentatives, getFuncionariosCadastro, getCurrentCompany, type ApiOrder, type ApiCommercialPartner, type ApiRepresentative, type CadastroRecord } from '../services/api'
 import { listarServicos, precoServicoParaAltura, type Servico } from '../services/servicos'
 import { applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, formatClientCompletenessMessage, getClientCompleteness, formatProductCompletenessMessage, getProductCompleteness, type ApiBudget, type ApiClient, type ApiProduct, type BudgetPayload, type BudgetProduct, type BudgetService, type CommercialProfile } from '../types/budget'
 import type { CurtainState } from '../types/budget'
 
 type Props={onBack:()=>void; budgetId?:number|null; onSaved:(id:number,mode:'created'|'updated')=>void; onConverted?:()=>void}
-const today=new Date().toISOString().slice(0,10)
 const CREATE_CLIENT_VALUE = '__CREATE_CLIENT__'
 const CREATE_PRODUCT_VALUE = '__CREATE_PRODUCT__'
 
 export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
+  const [today] = useState(localToday())
   const [catalog,setCatalog]=useState<ApiProduct[]>([]),[clients,setClients]=useState<ApiClient[]>([])
   const [serviceCatalog,setServiceCatalog]=useState<Servico[]>([]),[serviceCatalogError,setServiceCatalogError]=useState('')
   const [productGroups,setProductGroups]=useState<string[]>([]),[productUnits,setProductUnits]=useState<string[]>([])
@@ -107,9 +108,27 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
   const [includeBankFee,setIncludeBankFee]=useState(false)
   const [bankFeePercent,setBankFeePercent]=useState(0)
   const [payment,setPayment]=useState<BudgetPaymentState>({mode:'',count:2,intervalDays:30,firstDueDate:today,defaultPaymentMethodId:0,installments:[]})
+  const [paymentAlternative,setPaymentAlternative]=useState<NonNullable<ApiBudget['pagamento_alternativo']>|null>(null)
+  const paymentAlternativeTouched=useRef(false)
+  const paymentCompanyId=useRef<number|null>(null)
+  const [companyDefaultsReady,setCompanyDefaultsReady]=useState(Boolean(budgetId))
 
   const selectedClient = clients.find(c => c.id === clientId)
   const completeness = selectedClient ? getClientCompleteness(selectedClient) : null
+  useEffect(()=>{
+    if(budgetId)return
+    let active=true
+    void getCurrentCompany().then(company=>{
+      if(active){
+        paymentCompanyId.current=company.id
+        if(!paymentAlternativeTouched.current && company.padrao_pagamento_smarttec) setPaymentAlternative({desconto_avista_percentual:5,parcelas_cartao:3})
+        setCompanyDefaultsReady(true)
+      }
+    }).catch(error=>{
+      if(active)setError(`Não foi possível carregar os padrões de pagamento da empresa: ${error instanceof Error?error.message:String(error)}`)
+    })
+    return ()=>{active=false}
+  },[budgetId])
 
   useEffect(()=>{
     void (async()=>{
@@ -217,6 +236,7 @@ setValidity(b.validade||today);
 setObservation(b.observacao||'');
 setDiscount(Number(b.desconto));
 setPayment({mode:b.pagamento_modalidade??'',count:b.pagamento_numero_parcelas??2,intervalDays:b.pagamento_intervalo_dias??30,firstDueDate:b.pagamento_primeiro_vencimento??today,defaultPaymentMethodId:b.pagamento_parcelas?.[0]?.forma_pagamento_id??0,installments:b.pagamento_parcelas??[]});
+setPaymentAlternative(b.pagamento_alternativo??null);
 carregarItens(b,p);
 setSaved(b)}}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setLoading(false)}})()},[budgetId])
   useEffect(()=>{
@@ -481,6 +501,7 @@ const payload=useMemo<BudgetPayload>(()=>({
   pagamento_intervalo_dias:payment.mode?payment.intervalDays:null,
   pagamento_primeiro_vencimento:payment.mode?payment.firstDueDate:null,
   pagamento_parcelas:payment.mode?payment.installments.map(({numero,tipo,valor,vencimento,forma_pagamento_id})=>({numero,tipo,valor,vencimento,forma_pagamento_id})):[],
+  pagamento_alternativo:paymentAlternative,
 
   itens:[
     ...products
@@ -537,6 +558,7 @@ const payload=useMemo<BudgetPayload>(()=>({
   includeBankFee,
   bankFeePercent,
   payment,
+  paymentAlternative,
 ])
 const internalValuePreviewRaw=Math.max(
   0,
@@ -662,6 +684,18 @@ const doubleVisionPending = products.some(p => (!p.historico || p.recalcular) &&
     error
   ])
 const save=async()=>{
+  if(!budgetId&&!companyDefaultsReady){setError('Aguarde ou recarregue os padrões de pagamento da empresa antes de salvar.');return}
+  if(!budgetId){
+    try{
+      if((await getCurrentCompany()).id!==paymentCompanyId.current){
+        setError('A empresa ativa mudou. Reabra o orçamento antes de salvar.')
+        return
+      }
+    }catch(error){
+      setError(`Não foi possível confirmar a empresa ativa: ${error instanceof Error?error.message:String(error)}`)
+      return
+    }
+  }
 if(budgetId && !saved){setError('Não foi possível carregar o orçamento existente; reabra antes de salvar.');return}
   setValidationAttempted(true)
   if(!profileConfirmed){
@@ -713,7 +747,7 @@ if(!paymentPlanIsConsistent(roundHalfUp(clientTotalPreviewRaw),payment)){
   setError('Gere ou ajuste as parcelas para que a soma corresponda exatamente ao total comercial.')
   return
 }
-setSaving(true);setError('');try{const editing=budgetId!=null;const result=editing?await updateBudget(budgetId,serverPayload):await createBudget(serverPayload);carregarItens(result,catalog);setSaved(result);onSaved(result.id,editing?'updated':'created')}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setSaving(false)}}
+setSaving(true);setError('');try{const editing=budgetId!=null;const result=editing?await updateBudget(budgetId,serverPayload):await createBudget(serverPayload,paymentCompanyId.current??undefined);carregarItens(result,catalog);setSaved(result);onSaved(result.id,editing?'updated':'created')}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setSaving(false)}}
  const convertToSale=async()=>{
    const sourceBudgetId=budgetId||saved?.id
 
@@ -1444,7 +1478,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
 
       <BudgetSection icon={<ReceiptText size={17}/>} title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." count={`${services.length} itens`}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s=><div key={s.id}>{s.historico && !s.recalcular && <div><span>Serviço salvo: valores preservados.</span><button type="button" className="secondary-button" onClick={()=>recalcularServico(s)}>Recalcular este serviço</button><button type="button" className="secondary-button" onClick={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}>Remover serviço</button></div>}<fieldset disabled={Boolean(s.historico && !s.recalcular)} style={{border:0,padding:0,margin:0,minWidth:0}}><BudgetServiceRow service={s} catalogServices={serviceCatalog} onChange={n=>setServices(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}/></fieldset></div>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setServices(rows=>[...rows,{id:nextId(rows),service:'',details:'',quantity:1,value:0,discount:0,unit:'UN',priceManual:true}])}><Plus size={16}/> Adicionar serviço</button></BudgetSection>
       <BudgetSection icon={<Truck size={17}/>} title="Transporte" subtitle="Ainda sem campos próprios no contrato."><div className="form-grid relationship-grid"><Field label="Frete"><input type="number" value={freight} disabled/><small>Não persistido nesta fase</small></Field><Field label="Transportadora"><input disabled placeholder="Não persistida nesta fase"/></Field></div></BudgetSection>
-      <BudgetSection icon={<WalletCards size={17}/>} title="Pagamento" subtitle="Condição estruturada e parcelas do orçamento."><BudgetPaymentSection total={roundHalfUp(clientTotalPreviewRaw)} value={payment} onChange={setPayment}/></BudgetSection>
+      <BudgetSection icon={<WalletCards size={17}/>} title="Pagamento" subtitle="Condição estruturada e parcelas do orçamento."><BudgetPaymentSection total={roundHalfUp(clientTotalPreviewRaw)} value={payment} onChange={setPayment} alternative={paymentAlternative} onAlternativeChange={value=>{paymentAlternativeTouched.current=true;setPaymentAlternative(value)}}/></BudgetSection>
       <BudgetSection icon={<FileText size={17}/>} title="Observações" subtitle="Informações para o cliente e anotações internas da equipe."><div className="budget-observations-grid"><Field label="Observações para o cliente"><textarea value={observation} onChange={e=>setObservation(e.target.value)}/></Field><Field label="Observações internas"><textarea value={internalObservation} onChange={e=>setInternalObservation(e.target.value)}/></Field></div></BudgetSection>
       </div><BudgetSummary
         products={productTotal}
