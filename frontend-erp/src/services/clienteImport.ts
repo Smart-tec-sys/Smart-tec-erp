@@ -34,6 +34,9 @@ export type ImportTable = {
   amostra: string[][]
   vinculados?: number
   sem_vinculo?: number
+  configuracao_detectada?: ImportConfig | null
+  campos_obrigatorios_pendentes?: string[]
+  avisos_identificacao?: string[]
 }
 
 export type ImportRow = {

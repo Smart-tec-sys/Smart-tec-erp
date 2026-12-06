@@ -1,7 +1,7 @@
 import { technicalSimulationError } from '../utils/technicalSimulation'
 import { useEffect } from 'react'
 import { simulateRomanaTeto } from '../services/api'
-import { formatCurrency, parseDecimal, type BudgetProduct, type CommercialType } from '../types/budget'
+import { formatCurrency, parseDecimal, productLineSubtotal, type BudgetProduct, type CommercialType } from '../types/budget'
 import { romanaTetoKey, type RomanaTetoState } from '../types/romana_teto'
 
 const ACIONAMENTO_OPCOES = [
@@ -73,6 +73,8 @@ export function RomanaTetoSimulation({ product, profile, onResult, onChange }: P
   }
 
   const fab = r?.fabricacao_por_modulo as Record<string, unknown> | undefined
+  const composicao = r?.receita_romana_teto?.composicao
+  const custoIndustrial = composicao?.custo_industrial ?? r?.custo_tecnico
 
   return (
     <section className="api-message" aria-live="polite">
@@ -120,7 +122,10 @@ export function RomanaTetoSimulation({ product, profile, onResult, onChange }: P
       </div>
 
       <strong>Romana de teto — simulação técnica</strong>
-      <p>Custo técnico: indisponível nesta fase. Resultado recalculado; não é histórico de fabricação.</p>
+      {product.productId === 4175 && <p>Preço comercial manual disponível; fabricação bloqueada até homologação industrial.</p>}
+      <p>Custo industrial total: {custoIndustrial == null ? 'indisponível' : formatCurrency(Number(custoIndustrial))}. Resultado recalculado; não é histórico de fabricação.</p>
+      {composicao?.custo_materiais != null && <p>Custo de materiais: {formatCurrency(Number(composicao.custo_materiais))}{composicao.custo_complementar != null ? ` · Custos complementares: ${formatCurrency(Number(composicao.custo_complementar))}` : ''}.</p>}
+      {r?.receita_romana_teto?.pendencias.length ? <p role="status">Pendências da receita: {r.receita_romana_teto.pendencias.map(p => p.replaceAll('_', ' ')).join('; ')}.</p> : null}
       {!current && <p>Calculando… Totais ainda não confirmados; aguarde antes de salvar.</p>}
       {current && state?.error && (
         <p role="alert">Não foi possível simular. Revise as medidas ou a conexão. Dados preservados; salvamento bloqueado. {state.error}</p>
@@ -128,7 +133,7 @@ export function RomanaTetoSimulation({ product, profile, onResult, onChange }: P
       {r && (
         <>
           <p>{r.quantidade_modulos} módulo(s) · Área real: {Number(r.area_real_m2).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m² · Área faturável: {Number(r.area_faturavel_m2).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m² · Mínimo faturável aplicado: {r.minimo_faturavel_aplicado ? 'Sim' : 'Não'}</p>
-          <p>Custo cadastrado do produto: {r.custo_cadastrado === null ? 'indisponível' : formatCurrency(Number(r.custo_cadastrado))}. Preço comercial unitário: {r.preco_disponivel ? formatCurrency(Number(r.preco_unitario)) : 'indisponível'} · Subtotal: {formatCurrency(Number(r.subtotal))}</p>
+          <p>{r.receita_romana_teto ? '' : <>Custo cadastrado do produto: {r.custo_cadastrado === null ? 'indisponível' : formatCurrency(Number(r.custo_cadastrado))}. </>}Preço comercial unitário: {product.priceManual ? `${formatCurrency(product.price)} (manual)` : r.preco_disponivel ? formatCurrency(Number(r.preco_unitario)) : 'indisponível'} · Subtotal: {formatCurrency(productLineSubtotal(product, profile))}</p>
           <p>Origem do preço: {r.origem_preco}. {r.aviso}</p>
 
           <dl>

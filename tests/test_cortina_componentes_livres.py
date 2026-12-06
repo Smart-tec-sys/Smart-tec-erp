@@ -30,16 +30,17 @@ def test_persiana_and_inactive_never_enter(extra):
 def test_explicit_components_quantity_remove_no_automatic_links(model):
     fabric=product(1,'Tecido',grupo_tecnico='TECIDOS_CORTINA')
     rail=product(2,cost=20);accessory=product(3,'Ponteira',cost=3)
+    custo_base = 188 if model == 'WAVE' else 118
     empty=simular_cortina(fabric,input(modelo_prega=model))
-    assert empty['custo_total']==118 and empty['custo_completo']
+    assert empty['custo_total']==custo_base and empty['custo_completo']
     data=input(modelo_prega=model,componentes=[dict(produto_id=2,quantidade=2.5),dict(produto_id=3,quantidade=4)])
     selected=simular_cortina(fabric,data,{'livres':[rail,accessory]})
-    assert selected['custo_total']==180
+    assert selected['custo_total']==custo_base + 62
     assert [r['produto_id'] for r in selected['composicao']]==[1,2,3,None]
     data.componentes[0].quantidade=3
-    assert simular_cortina(fabric,data,{'livres':[rail,accessory]})['custo_total']==190
+    assert simular_cortina(fabric,data,{'livres':[rail,accessory]})['custo_total']==custo_base + 72
     data.componentes.pop(0)
-    assert simular_cortina(fabric,data,{'livres':[accessory]})['custo_total']==130
+    assert simular_cortina(fabric,data,{'livres':[accessory]})['custo_total']==custo_base + 12
     assert data.modelo_prega==model
 
 

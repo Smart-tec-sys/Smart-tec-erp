@@ -73,6 +73,7 @@ class ConsultaCadastroResponse(BaseModel):
     class Dados(BaseModel):
         razao_social: Optional[StrictStr] = None
         nome_fantasia: Optional[StrictStr] = None
+        cnae_principal: Optional[StrictStr] = None
         situacao_cadastral: Optional[StrictStr] = None
         email: Optional[StrictStr] = None
         telefone_comercial: Optional[StrictStr] = None
@@ -103,6 +104,13 @@ class ConsultaCadastroResponse(BaseModel):
         def validar_cep(cls, value):
             if value is not None and not re.fullmatch(r"\d{8}", value):
                 raise ValueError("CEP retornado pelo provedor é inválido.")
+            return value
+
+        @field_validator("cnae_principal")
+        @classmethod
+        def validar_cnae(cls, value):
+            if value is not None and not re.fullmatch(r"\d{7}", value):
+                raise ValueError("CNAE retornado pelo provedor é inválido.")
             return value
 
         @field_validator("estado")

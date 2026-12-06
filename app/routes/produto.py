@@ -119,11 +119,41 @@ def _catalogo_rolo_comercial(db, tenant, produtos):
     return resultado
 
 
+def _catalogo_romana_teto_comercial(db, tenant, produtos):
+    """Expõe cores configuradas, sem criar variantes ou alterar os produtos."""
+    empresa = db.get(EmpresaDB, tenant.empresa_id)
+    cfg = (empresa.configuracoes or {}) if empresa else {}
+    receitas = cfg.get("receitas_romana_teto_v1", {})
+    if not isinstance(receitas, dict) or not receitas:
+        return produtos
+
+    cores_por_produto = {}
+    for chave, receita in receitas.items():
+        partes = str(chave).split(":", 2)
+        if (len(partes) != 3 or not partes[0].isdigit()
+                or not partes[1].strip() or not partes[2].strip()
+                or not isinstance(receita, dict) or not receita):
+            continue
+        cores_por_produto.setdefault(int(partes[0]), set()).add(
+            partes[2].strip().upper()
+        )
+
+    resultado = jsonable_encoder(produtos)
+    for produto in resultado:
+        if produto.get("empresa_id", tenant.empresa_id) != tenant.empresa_id:
+            continue
+        cores = cores_por_produto.get(produto["id"])
+        if cores:
+            produto["romana_teto_cores_disponiveis"] = sorted(cores)
+    return resultado
+
+
 @router.get("/")
 def listar(skip: int=0, limit: int=100, db: Session=Depends(get_db), tenant: TenantContext=Depends(get_current_tenant)):
     try:
         produtos = get_all(db, tenant, skip=skip, limit=limit)
-        return _catalogo_rolo_comercial(db, tenant, produtos)
+        from app.services.catalogo_fornecedor import enriquecer_catalogo_fornecedores
+        return enriquecer_catalogo_fornecedores(db, tenant.empresa_id, _catalogo_romana_teto_comercial(db, tenant, _catalogo_rolo_comercial(db, tenant, produtos)))
     except Exception as e:
         raise HTTPException(
             status_code=500,
@@ -139,7 +169,8 @@ def buscar_por_id(produto_id: int, db: Session=Depends(get_db), tenant: TenantCo
         if not produto:
             raise HTTPException(status_code=404, detail="Produto não encontrado")
 
-        return produto
+        from app.services.catalogo_fornecedor import enriquecer_catalogo_fornecedores
+        return enriquecer_catalogo_fornecedores(db, tenant.empresa_id, _catalogo_romana_teto_comercial(db, tenant, [produto]))[0]
 
     except HTTPException:
         raise

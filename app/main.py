@@ -27,6 +27,7 @@ from app.routes.produto import router as router_produto
 from app.routes.servico import router as router_servico
 from app.routes.orcamento import router as router_orcamento
 from app.routes.pedido import router as router_pedido
+from app.routes.fiscal import router as router_fiscal
 from app.routes.producao import router as router_producao
 from app.routes.contabilidade import router as router_contabilidade
 from app.routes.representante import router as router_representante
@@ -137,11 +138,42 @@ app.include_router(router_produto, prefix="/produtos", tags=["Produtos"])
 app.include_router(router_servico, prefix="/servicos", tags=["Serviços"])
 app.include_router(router_orcamento, prefix="/orcamentos", tags=["Orçamentos"])
 app.include_router(router_pedido, prefix="/pedidos", tags=["Vendas / Pedidos"])
+app.include_router(router_fiscal, prefix="/fiscal", tags=["Fiscal dos assinantes"])
 app.include_router(router_producao, prefix="/producao", tags=["Produção"])
 app.include_router(router_contabilidade, prefix="/contabilidade", tags=["Contabilidade"])
 app.include_router(router_representante, prefix="/representantes", tags=["Representantes e RT"])
 app.include_router(router_consultas_cadastro, prefix="/consultas", tags=["Consultas cadastrais"])
 app.include_router(router_diagnostico)
+
+# Classificacao comercial: habilitacao exclusiva no ambiente local.
+import os as _classificacao_os
+
+if (
+    _classificacao_os.getenv("SMARTTEC_ENV", "").strip().lower() == "dev"
+    and _classificacao_os.getenv("SMARTTEC_AUTH_MODE", "").strip().lower() == "dev"
+    and _classificacao_os.getenv(
+        "SMARTTEC_CLASSIFICACAO_MULTIPLA_ENABLED", ""
+    ).strip().lower() == "true"
+):
+    from app.database import engine as _classificacao_engine
+
+    _u = _classificacao_engine.url
+
+    if not (
+        _u.database == "smarttec_erp_dev"
+        and _u.username == "smarttec_dev"
+        and _u.host in ("localhost", "127.0.0.1", "::1")
+        and (_u.port or 5432) == 5432
+    ):
+        raise RuntimeError(
+            "Classificacao comercial bloqueada: banco nao local."
+        )
+
+    from app.routes.classificacao_comercial import (
+        router as router_classificacao_comercial,
+    )
+
+    app.include_router(router_classificacao_comercial)
 app.include_router(router_auth, prefix="/auth", tags=["Autenticação"])
 app.include_router(router_admin, prefix="/admin", tags=["Administração Smart-tec"])
 app.include_router(router_empresa, prefix="/empresa", tags=["Empresa"])

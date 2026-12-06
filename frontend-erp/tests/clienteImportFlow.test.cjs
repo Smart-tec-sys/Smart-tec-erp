@@ -3,165 +3,135 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { registerHooks } = require('node:module')
-const file = path.join(__dirname,'../src/components/ClienteImportPanel.tsx')
+const file = path.join(__dirname, '../src/components/ClienteImportPanel.tsx')
 let compiled
 registerHooks({
-  resolve(spec,context,next){try{return next(spec,context)}catch(error){if(spec.startsWith('.')&&!path.extname(spec))return next(spec+'.ts',context);throw error}},
-  load(url,context,next){return url===pathToFileURL(file).href?{format:'module',source:compiled,shortCircuit:true}:next(url,context)},
+  resolve(spec, context, next) {
+    try { return next(spec, context) } catch (error) {
+      if (spec.startsWith('.') && !path.extname(spec)) return next(spec + '.ts', context)
+      throw error
+    }
+  },
+  load(url, context, next) {
+    return url === pathToFileURL(file).href ? { format: 'module', source: compiled, shortCircuit: true } : next(url, context)
+  },
 })
-const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)]
-const text=tree=>tree==null||typeof tree==='boolean'?'':Array.isArray(tree)?tree.map(text).join(' '):typeof tree==='object'?text(tree.props?.children):String(tree)
-;(async()=>{
-  let exportedBlob
-  global.document={createElement:()=>({click(){}})}
-  URL.createObjectURL=blob=>{exportedBlob=blob;return 'blob:local-test'}
-  URL.revokeObjectURL=()=>{}
-  const {transformWithOxc}=await import('vite')
-  let cells=[],slot=0,company=1,apiCalls=[],completed=0,busyEvents=[],deferred=null
-  let preview={colunas:['Código','Nome','Documento'],abas:[],aba:null,separador:';',total:2,amostra:[],previa_hash:'snapshot-seguro',inserir:1,complementar:1,ignorados:0,inconsistencias:0,erros:0,
-    fontes:{clientes:{total:670},enderecos:{total:541,vinculados:541,sem_vinculo:0},contatos:{total:7,vinculados:7,sem_vinculo:0}},
-    ocorrencias:[],
-    linhas:[{linha:2,codigo_cliente:'GC-1',dados:{nome:'Fátima Zanetti',email:'Fatima@Example.test',logradouro:'Rua das Flores'},status:'complementar',cliente_existente_id:7,campos_complementar:{logradouro:'Rua das Flores'},conflitos:[],motivos:['Documento coincide'],avisos:[]},
-      {linha:3,codigo_cliente:'GC-2',dados:{nome:'Novo cliente'},status:'inserir',campos_complementar:{},conflitos:[],motivos:[],avisos:[]}]}
-  globalThis.importFlow={
-    useState(initial){const index=slot++;if(!(index in cells))cells[index]=typeof initial==='function'?initial():initial;return[cells[index],value=>cells[index]=typeof value==='function'?value(cells[index]):value]},
-    useRef(initial){const index=slot++;return cells[index]??(cells[index]={current:initial})},
-    getEmpresaId:()=>company,
-    async inspectClientImport(file,config){apiCalls.push({action:'inspect',file,config});return{colunas:file.name==='clientes.csv'?['Código','Nome','Documento']:file.name==='enderecos.xlsx'?['Código','Rua','Cidade','UF']:['Código','Contato','Tipo'],abas:file.name.endsWith('.xlsx')?['Dados']:[],aba:file.name.endsWith('.xlsx')?'Dados':null,separador:';',total:file.name==='clientes.csv'?670:file.name==='enderecos.xlsx'?541:7,amostra:[]}},
-    async previewClientImport(file,config,related){apiCalls.push({action:'preview',file,config,related});return deferred?deferred:preview},
-    async confirmClientImport(file,config,hash,related){apiCalls.push({action:'confirm',file,config,hash,related});return{concluido:true,mensagem:'Lote confirmado',total:2,inseridos:1,complementados:1,ignorados:0,inconsistencias:0,erros:0,nao_importados:0,linhas:preview.linhas.map(row=>({...row,status:row.status==='complementar'?'complementado':'inserido'}))}},
+const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tree) ? tree.flatMap(nodes) : [tree, ...nodes(tree.props?.children)]
+const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isArray(tree) ? tree.map(text).join(' ') : typeof tree === 'object' ? text(tree.props?.children) : String(tree)
+
+;(async () => {
+  const { transformWithOxc } = await import('vite')
+  let cells = [], slot = 0, company = 1, calls = [], completed = 0, tree, busyEvents = []
+  let ambiguous = false, inspectWait = null, confirmWait = null, failInspect = false, unexpectedComplement = false
+  const effects = []
+  const baseConfig = { mapeamento: {}, codigo_cliente: null, linha_cabecalho: 1, aba: null, separador: 'auto', encoding: 'auto', tipo_padrao: 'Física', complementar_vazios: false, ignorar_inconsistencias: true }
+  const sample = [
+    { linha: 2, dados: { nome: 'Rubens', documento: '52998224725' }, status: 'ignorado', cliente_existente_id: 101, motivos: ['Documento existente.'], avisos: [] },
+    { linha: 3, dados: { nome: 'Rosy', email: 'rosy@example.test' }, status: 'ignorado', cliente_existente_id: 202, motivos: ['Contato existente.'], avisos: [] },
+    { linha: 4, dados: { nome: 'Cliente novo', email: 'novo@example.test' }, status: 'inserir', motivos: [], avisos: [] },
+    { linha: 5, dados: { nome: 'Documento inválido' }, status: 'erro', motivos: ['Documento inválido.'], avisos: [] },
+    { linha: 6, dados: { nome: 'Homônimo' }, status: 'revisar', motivos: ['Sem correspondência segura.'], avisos: [] },
+  ]
+  const table = options => ({ colunas: ['Identificação', 'Documento', 'E-mail'], abas: [], aba: null, separador: ';', total: 5, amostra: [['Rubens', '52998224725', 'rubens@example.test']],
+    configuracao_detectada: { ...baseConfig, ...options, mapeamento: { documento: 1, email: 2, ...(!ambiguous || options.mapeamento.nome != null ? { nome: options.mapeamento.nome ?? 0 } : {}) } },
+    campos_obrigatorios_pendentes: ambiguous && options.mapeamento.nome == null ? ['nome'] : [], avisos_identificacao: [],
+  })
+  globalThis.importFlow = {
+    useState(initial) { const index = slot++; if (!(index in cells)) cells[index] = typeof initial === 'function' ? initial() : initial; return [cells[index], value => { cells[index] = typeof value === 'function' ? value(cells[index]) : value }] },
+    useRef(initial) { const index = slot++; return cells[index] ?? (cells[index] = { current: initial }) },
+    useEffect(fn) { const index = slot++; if (!(index in cells)) { cells[index] = true; effects.push(fn()) } },
+    getEmpresaId: () => company,
+    async inspectClientImport(file, config) { calls.push({ action: 'inspect', file, config }); if (failInspect) throw Error('Falha de leitura sintética'); return inspectWait ?? table(config) },
+    async previewClientImport(file, config) { calls.push({ action: 'preview', file, config }); return { ...table(config), previa_hash: 'hash-do-plano', inserir: 1, complementar: unexpectedComplement ? 1 : 0, ignorados: 2, erros: 1, inconsistencias: 2, linhas: sample, ocorrencias: [] } },
+    async confirmClientImport(file, config, hash) { calls.push({ action: 'confirm', file, config, hash }); return confirmWait ?? { concluido: true, mensagem: 'Clientes existentes preservados.', total: 5, inseridos: 1, complementados: 0, ignorados: 2, erros: 1, inconsistencias: 2, nao_importados: 2, linhas: sample, ocorrencias: [] } },
   }
-  const source=fs.readFileSync(file,'utf8')
-    .replace("import { useRef, useState } from 'react'",'const {useRef,useState}=globalThis.importFlow')
-    .replace(/import \{\r?\n[\s\S]*?\} from '\.\.\/services\/clienteImport'/,'const {inspectClientImport,previewClientImport,confirmClientImport}=globalThis.importFlow')
-    .replace("import { getEmpresaId } from '../services/auth'",'const {getEmpresaId}=globalThis.importFlow')
-    .replace("import './clienteImport.css'",'')
-  compiled=(await transformWithOxc(source,file,{jsx:{runtime:'automatic'}})).code
-  const {ClienteImportPanel}=await import(pathToFileURL(file))
-  let tree
-  const render=()=>{slot=0;return tree=ClienteImportPanel({onComplete:async()=>{completed++},onClose(){},onBusyChange:value=>busyEvents.push(value)})}
-  const findLabel=(tree,start)=>nodes(tree).find(node=>node.type==='label'&&text(node).trim().startsWith(start))
-  function select(start,value,scope=tree){nodes(findLabel(scope,start)).find(node=>node.type==='select').props.onChange({target:{value:String(value)}});render()}
-  function check(start,value){const input=nodes(findLabel(tree,start)).find(node=>node.type==='input');input.props.onChange({target:{checked:value}});render()}
-  async function click(label){const node=nodes(tree).find(node=>node.type==='button'&&text(node).trim()===label);assert.ok(node,label);assert.ok(!node.props.disabled,label+' habilitado');node.props.onClick();await new Promise(setImmediate);render()}
-  function auxiliary(name){return nodes(tree).find(node=>node.type?.name==='RelatedSource'&&node.props.source===name)}
-  const clients=new File(['Código;Nome;Documento\nGC-1;Fátima Zanetti;52998224725'],'clientes.csv',{type:'text/csv'})
-  const addresses=new File(['xlsx sintético'],'enderecos.xlsx')
-  const contacts=new File(['Código;Contato;Tipo\nGC-1;Fatima@Example.test;E-mail'],'contatos.csv')
-  render()
-  assert.ok(text(tree).includes('sem classificação comercial obrigatória'))
-  await click('Importação manual CSV/XLSX')
-  nodes(tree).find(node=>node.type==='input'&&node.props.type==='file').props.onChange({target:{files:[clients]}});render()
-  await click('Ler colunas')
-  select('Código do cliente no backup',0)
-  select('Nome *',1)
-  select('CPF / CNPJ',2)
-  for(const [name,file,mapping] of [['enderecos',addresses,{logradouro:1,cidade:2,estado:3}],['contatos',contacts,{contato:1,tipo_contato:2}]]){
-    auxiliary(name).props.onFile(file);render()
-    auxiliary(name).props.onInspect();await new Promise(setImmediate);render()
-    const component=auxiliary(name),view=component.type(component.props)
-    assert.ok(text(view).includes(name==='enderecos'?'541':'7'))
-    component.props.onConfig({...component.props.config,codigo_cliente:0,mapeamento:mapping});render()
+  global.fetch = () => { throw Error('Rede real proibida neste teste') }
+  const source = fs.readFileSync(file, 'utf8')
+    .replace("import { useEffect, useRef, useState } from 'react'", 'const {useEffect,useRef,useState}=globalThis.importFlow')
+    .replace(/import \{\r?\n[\s\S]*?\} from '\.\.\/services\/clienteImport'/, 'const {inspectClientImport,previewClientImport,confirmClientImport}=globalThis.importFlow')
+    .replace("import { getEmpresaId } from '../services/auth'", 'const {getEmpresaId}=globalThis.importFlow')
+    .replace("import './clienteImport.css'", '')
+  compiled = (await transformWithOxc(source, file, { jsx: { runtime: 'automatic' } })).code
+  const { ClienteImportPanel } = await import(pathToFileURL(file))
+  const render = () => { slot = 0; return tree = ClienteImportPanel({ onComplete: async () => { completed++ }, onClose() {}, onBusyChange(value) { busyEvents.push(value) } }) }
+  const flush = async () => { await new Promise(setImmediate); render() }
+  const button = match => nodes(tree).find(node => node.type === 'button' && (typeof match === 'string' ? text(node).trim() === match : match.test(text(node))))
+  const input = () => nodes(tree).find(node => node.type === 'input' && node.props.type === 'file')
+  const reset = () => { effects.splice(0).forEach(cleanup => cleanup?.()); cells = []; calls = []; completed = 0; company = 1; ambiguous = false; failInspect = false; inspectWait = null; confirmWait = null; unexpectedComplement = false; busyEvents = []; render() }
+  const choose = async selected => { input().props.onChange({ target: { files: [selected] } }); await flush() }
+
+  for (const name of ['backup.zip', 'clientes.xlsx', 'clientes.csv']) {
+    reset()
+    assert.equal(nodes(tree).filter(node => node.type === 'input' && node.props.type === 'file').length, 1)
+    assert.equal(input().props.accept, '.zip,.xlsx,.csv')
+    const selected = new File(['arquivo sintético'], name)
+    await choose(selected)
+    assert.deepEqual(calls.map(call => call.action), ['inspect', 'preview'])
+    assert.equal(calls[1].file, selected)
+    assert.deepEqual(calls[1].config.mapeamento, { documento: 1, email: 2, nome: 0 })
+    assert.equal(calls[1].config.complementar_vazios, false)
+    assert.equal(calls[1].config.ignorar_inconsistencias, true)
+    assert.equal(nodes(tree).filter(node => node.type === 'select').length, 0, 'nenhum mapeamento manual normal')
+    assert.equal(nodes(tree).filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 0)
+    assert.equal(nodes(tree).filter(node => node.type === 'button' && /Confirmar importação/.test(text(node))).length, 1)
+    assert.match(text(tree), /2\s+registro\(s\) pendente\(s\), que não serão importados/)
+    assert.match(text(tree), /IDs e vínculos com orçamentos serão preservados/)
+    assert.match(text(tree), /ID ERP preservado:\s*101/)
+    assert.match(text(tree), /ID ERP preservado:\s*202/)
+    assert.equal(calls.filter(call => call.action === 'confirm').length, 0, 'análise não confirma')
+    let finish
+    confirmWait = new Promise(resolve => { finish = resolve })
+    const confirm = button(/Confirmar importação de 1 cliente/)
+    confirm.props.onClick(); confirm.props.onClick()
+    assert.equal(calls.filter(call => call.action === 'confirm').length, 1, 'duplo clique não duplica lote')
+    assert.equal(calls.at(-1).hash, 'hash-do-plano')
+    finish({ concluido: true, mensagem: 'Lote sintético confirmado', total: 5, inseridos: 1, ignorados: 2, nao_importados: 2, erros: 1, linhas: sample })
+    await flush()
+    assert.equal(completed, 1)
+    assert.ok(!button(/Confirmar importação/))
+    assert.deepEqual(busyEvents.slice(-2), [true, false])
   }
-  check('Permitir complementar somente campos vazios',true)
-  assert.equal(cells[1].ignorar_inconsistencias,false)
-  await click('Gerar prévia sem gravar')
-  const request=apiCalls.find(call=>call.action==='preview')
-  assert.equal(request.file,clients);assert.equal(request.related.enderecos,addresses);assert.equal(request.related.contatos,contacts)
-  assert.equal(request.config.codigo_cliente,0)
-  assert.deepEqual(request.config.enderecos.mapeamento,{logradouro:1,cidade:2,estado:3})
-  assert.equal(apiCalls.filter(call=>call.action==='confirm').length,0,'prévia não grava')
-  assert.ok(text(tree).includes('FÁTIMA ZANETTI'))
-  assert.match(text(tree),/541\s+linha\(s\)/)
-  assert.match(text(tree),/7 vinculada\(s\)/)
-  assert.ok(text(tree).includes('Fatima@Example.test'),'e-mail mantém grafia')
-  assert.ok(text(tree).includes('ID ERP:  7')||text(tree).includes('ID ERP: 7'))
-  assert.ok(nodes(tree).find(node=>node.type==='button'&&text(node).includes('Confirmar 2')).props.disabled)
-  check('Conferi a prévia',true)
-  await click('Confirmar 2 cliente(s)')
-  assert.equal(completed,1)
-  const confirmed=apiCalls.find(call=>call.action==='confirm')
-  assert.equal(confirmed.hash,'snapshot-seguro');assert.equal(confirmed.related.contatos,contacts)
-  assert.deepEqual(busyEvents.slice(-2),[true,false])
-  assert.match(text(tree),/1\s+complementado\(s\)/)
 
-  // Alterações de configuração invalidam a prévia e exigem nova confirmação.
-  await click('Gerar prévia sem gravar')
-  check('Conferi a prévia',true)
-  select('Código do cliente no backup',0)
-  assert.ok(!nodes(tree).some(node=>node.type==='button'&&text(node).includes('Confirmar 2')))
+  reset(); ambiguous = true
+  await choose(new File(['sintético'], 'ambiguo.csv'))
+  assert.deepEqual(calls.map(call => call.action), ['inspect'])
+  const selects = nodes(tree).filter(node => node.type === 'select')
+  assert.equal(selects.length, 1, 'somente Nome obrigatório inseguro pede intervenção')
+  assert.match(text(tree), /Não foi possível identificar com segurança/)
+  selects[0].props.onChange({ target: { value: '0' } }); await flush()
+  assert.deepEqual(calls.map(call => call.action), ['inspect', 'inspect', 'preview'])
+  assert.equal(calls.at(-1).config.mapeamento.email, 2, 'campos automáticos preservados')
 
-  preview={...preview,inconsistencias:1,ocorrencias:['enderecos, linha 7: código sem correspondência no arquivo principal.'],linhas:[...preview.linhas,{linha:4,dados:{nome:'Fátima Zaneti'},status:'revisar',motivos:['Nome semelhante não é correspondência segura.'],avisos:[],conflitos:[]}]}
-  await click('Gerar prévia sem gravar')
-  assert.ok(nodes(findLabel(tree,'Conferi a prévia')).find(node=>node.type==='input').props.disabled,'revisão bloqueia por padrão')
-  assert.ok(text(tree).includes('enderecos, linha 7: código sem correspondência'))
-  check('Processar somente as linhas validadas',true)
-  await click('Gerar prévia sem gravar')
-  assert.ok(!nodes(findLabel(tree,'Conferi a prévia')).find(node=>node.type==='input').props.disabled,'ignorar exige opção explícita')
-  assert.ok(text(tree).includes('As linhas inconsistentes serão ignoradas por sua escolha'))
+  reset(); await choose(new File(['sintético'], 'clientes.csv'))
+  company = 2; button(/Confirmar importação/).props.onClick(); await flush()
+  assert.equal(calls.filter(call => call.action === 'confirm').length, 0)
+  assert.match(text(tree), /empresa ativa mudou/)
 
-  await click('Importar backup do GestãoClick')
-  assert.ok(!text(tree).includes('Separador CSV'))
-  assert.ok(!text(tree).includes('Mapeamento de colunas'))
-  const backup = new File(['zip sintético'], 'backup_gestaoclick_original.zip')
-  const callsBeforeZip = apiCalls.length
-  const zipInput=nodes(tree).find(node=>node.type==='input'&&node.props.accept==='.zip')
-  zipInput.props.onChange({target:{files:[new File(['xlsx'], 'clientes.xlsx')]}})
-  render();assert.equal(apiCalls.length,callsBeforeZip)
-  const oversized=new File(['x'], 'grande.zip')
-  Object.defineProperty(oversized,'size',{value:10*1024*1024+1})
-  zipInput.props.onChange({target:{files:[oversized]}})
-  render();assert.equal(apiCalls.length,callsBeforeZip)
-  const enabledPreview=preview
-  preview={...preview,complementar:0,ignorados:1,linhas:preview.linhas.map(row=>row.status==='complementar'
-    ? {...row,status:'ignorado',campos_disponiveis:row.campos_complementar,campos_complementar:{}}
-    : row)}
-  nodes(tree).find(node=>node.type==='input'&&node.props.accept==='.zip')
-    .props.onChange({target:{files:[backup]}})
-  await new Promise(setImmediate);render()
-  const automatic = apiCalls.at(-1)
-  assert.equal(automatic.action,'preview')
-  assert.equal(automatic.file,backup)
-  assert.equal(automatic.related,undefined)
-  assert.equal(apiCalls.length,callsBeforeZip+1)
-  assert.equal(automatic.config.complementar_vazios,false)
-  assert.equal(automatic.config.ignorar_inconsistencias,false)
-  assert.match(text(tree), /1\s+existente\(s\) com complementação possível, ainda não autorizada/)
-  assert.ok(nodes(findLabel(tree,'Conferi a prévia')).find(node=>node.type==='input').props.disabled)
-  preview=enabledPreview
-  check('Permitir complementar somente campos vazios',true)
-  assert.ok(!text(tree).includes('Confira a prévia'))
-  check('Processar somente os aptos',true)
-  await click('Analisar backup automaticamente')
-  assert.equal(apiCalls.at(-1).config.complementar_vazios,true)
-  assert.equal(apiCalls.at(-1).config.ignorar_inconsistencias,true)
-  assert.ok(text(tree).includes('Baixar prévia sem gravar'))
-  await click('Baixar prévia sem gravar')
-  const exported=JSON.parse(await exportedBlob.text())
-  assert.ok(exported.linhas.some(row=>row.status==='revisar'))
-  assert.deepEqual(exported.ocorrencias,preview.ocorrencias)
-  nodes(findLabel(tree,'Visualizar registros')).find(node=>node.type==='select')
-    .props.onChange({target:{value:'pendentes'}})
-  render()
-  assert.ok(text(tree).includes('FÁTIMA ZANETI'))
-  assert.ok(!text(tree).includes('ID ERP:'))
-  check('Conferi a prévia',true)
-  const beforeZipConfirm=apiCalls.filter(call=>call.action==='confirm').length
-  await click('Confirmar 2 cliente(s)')
-  assert.equal(apiCalls.filter(call=>call.action==='confirm').length,beforeZipConfirm+1)
-  assert.equal(apiCalls.at(-1).file,backup)
-  assert.equal(apiCalls.at(-1).related,undefined)
-  await click('Importação manual CSV/XLSX')
-  nodes(tree).find(node=>node.type==='input'&&node.props.accept==='.csv,.xlsx')
-    .props.onChange({target:{files:[clients]}})
-  render();await click('Ler colunas');select('Nome *',1)
+  reset(); let finishInspect
+  inspectWait = new Promise(resolve => { finishInspect = resolve })
+  input().props.onChange({ target: { files: [new File(['sintético'], 'clientes.csv')] } })
+  company = 2; finishInspect(table(baseConfig)); await flush()
+  assert.equal(calls.filter(call => call.action === 'preview').length, 0)
+  assert.match(text(tree), /empresa ativa mudou/)
 
-  let resolvePreview
-  deferred=new Promise(resolve=>resolvePreview=resolve)
-  const previousConfirmCalls=apiCalls.filter(call=>call.action==='confirm').length
-  const button=nodes(tree).find(node=>node.type==='button'&&text(node).trim()==='Gerar prévia sem gravar')
-  button.props.onClick();company=2;resolvePreview(preview);await new Promise(setImmediate);render()
-  assert.ok(nodes(tree).some(node=>node.props?.role==='alert'&&text(node).includes('empresa ativa mudou')))
-  assert.equal(apiCalls.filter(call=>call.action==='confirm').length,previousConfirmCalls)
-  console.log('Importação frontend aprovada: três arquivos, código de vínculo, complementação explícita, IDs visíveis, revisão/skip, prévia sem gravação, invalidação e troca de tenant.')
-})().catch(error=>{console.error(error);process.exitCode=1})
+  reset(); failInspect = true
+  await choose(new File(['sintético'], 'clientes.csv'))
+  assert.match(text(tree), /Falha de leitura sintética/)
+  failInspect = false; button('Analisar novamente').props.onClick(); await flush()
+  assert.ok(button(/Confirmar importação/))
+
+  reset(); unexpectedComplement = true
+  await choose(new File(['sintético'], 'clientes.csv'))
+  assert.ok(!button(/Confirmar importação/))
+  assert.match(text(tree), /propôs alterar clientes existentes/)
+
+  reset()
+  for (const invalid of [new File(['x'], 'clientes.xls'), new File([], 'vazio.csv')]) {
+    await choose(invalid); assert.equal(calls.length, 0)
+  }
+  for (const [name, limit] of [['grande.zip', 10], ['grande.csv', 5], ['grande.xlsx', 5]]) {
+    const oversized = new File(['x'], name); Object.defineProperty(oversized, 'size', { value: limit * 1024 * 1024 + 1 })
+    await choose(oversized); assert.equal(calls.length, 0)
+  }
+  console.log('Importação: seletor único ZIP/XLSX/CSV, detecção→prévia, intervenção só Nome, confirmação única explícita, IDs preservados, tenant, limites e duplo clique aprovados.')
+})().catch(error => { console.error(error); process.exitCode = 1 })

@@ -9,6 +9,51 @@ registerHooks({
 })
 ;(async()=>{
  const {transformWithOxc}=await import('vite')
+
+  const testEnv = JSON.stringify({
+    VITE_AUTH_MODE: 'dev',
+    VITE_API_URL: 'http://127.0.0.1:1',
+    DEV: true,
+    PROD: false,
+    MODE: 'test',
+    BASE_URL: '/'
+  })
+
+  globalThis.fetch = async () => {
+    throw new Error('HTTP externo bloqueado neste teste')
+  }
+
+  async function prepareModules(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const filename = path.join(directory, entry.name)
+
+      if (entry.isDirectory()) {
+        await prepareModules(filename)
+        continue
+      }
+
+      if (!/\.tsx?$/.test(filename) || filename.endsWith('.d.ts')) continue
+
+      const moduleUrl = pathToFileURL(filename).href
+
+      if (compiled.has(moduleUrl)) continue
+
+      const source = fs.readFileSync(filename, 'utf8')
+        .replaceAll('import.meta.env', '(' + testEnv + ')')
+
+      const result = await transformWithOxc(
+        source,
+        filename,
+        { jsx: { runtime: 'automatic' } }
+      )
+
+      compiled.set(moduleUrl, result.code)
+    }
+  }
+
+
+  await prepareModules(path.join(__dirname, '../src'))
+
  const root=path.join(__dirname,'..')
  async function compile(file,change){const p=path.join(root,file);compiled.set(pathToFileURL(p).href,(await transformWithOxc(change(fs.readFileSync(p,'utf8')),p,{jsx:{runtime:'automatic'}})).code);return p}
  let states=[],cursor=0,effects=[],mounted=false,mode='ok',calls=[]

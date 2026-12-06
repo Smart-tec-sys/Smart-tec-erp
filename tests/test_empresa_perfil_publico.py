@@ -11,6 +11,10 @@ from app.models.empresa import EmpresaDB
 from app.routes.empresa import obter_empresa_atual, atualizar_empresa_atual
 from app.schemas.empresa_perfil import EmpresaPerfilUpdate
 from app.tenant.context import TenantContext
+from app.schemas.fiscal_cadastros import FiscalEmpresaDados
+from app.services.fiscal_cadastros import dados_fiscais_efetivos, ler_empresa
+from app.services.fiscal_nfe_cadastros import conferir_cadastros_fiscais
+from app.services.fiscal_nfe_mapa_pre_xml import montar_mapa_pre_xml
 
 
 def entrada(**updates):
@@ -82,3 +86,51 @@ def test_falha_de_gravacao_e_visivel_com_rollback(db):
             atualizar_empresa_atual(entrada(), TenantContext(empresa_id=1), db)
     assert exc.value.status_code == 500
     assert obter_empresa_atual(TenantContext(empresa_id=1), db) == original
+
+
+def test_cnae_preservado_para_cliente_antigo_e_limpeza_explicita(db):
+    empresa = db.get(EmpresaDB, 1)
+    empresa.configuracoes = {"perfil_publico": {"cnae_principal": "4751201"}}
+    db.commit()
+    tenant = TenantContext(empresa_id=1)
+    assert atualizar_empresa_atual(entrada(perfil_publico={}), tenant, db)["perfil_publico"]["cnae_principal"] == "4751201"
+    assert atualizar_empresa_atual(entrada(perfil_publico={"cnae_principal": ""}), tenant, db)["perfil_publico"] == {}
+    with pytest.raises(ValidationError):
+        entrada(perfil_publico={"cnae_principal": "123"})
+
+
+def test_fiscal_herda_apenas_campos_ausentes_da_empresa_ativa(db):
+    empresa = db.get(EmpresaDB, 1)
+    empresa.configuracoes = {
+        "perfil_publico": {"cnae_principal": "4751201", "estado": "SP", "cidade": "Cidade central",
+                           "cep": "01001-000", "logradouro": "Rua central", "numero": "10", "bairro": "Centro"},
+        "fiscal_nfe": {"cidade": "Cidade fiscal", "uf": "RJ"},
+    }
+    db.commit()
+    fiscal = ler_empresa(db, TenantContext(empresa_id=1))["dados"]
+    assert fiscal["cidade"] == "Cidade fiscal" and fiscal["uf"] == "RJ"
+    assert fiscal["cnae_principal"] == "4751201" and fiscal["cep"] == "01001000"
+    assert fiscal["logradouro"] == "Rua central"
+    assert ler_empresa(db, TenantContext(empresa_id=2))["dados"]["cnae_principal"] is None
+    assert empresa.configuracoes["fiscal_nfe"] == {"cidade": "Cidade fiscal", "uf": "RJ"}
+    empresa.configuracoes = {"perfil_publico": {"cnae_principal": "invalido", "cep": "invalido"}}
+    efetivo = dados_fiscais_efetivos(empresa, FiscalEmpresaDados())
+    assert efetivo.cnae_principal is None and efetivo.cep is None
+
+
+def test_conferencia_nfe_usa_cadastro_central_sem_criar_dados(db):
+    empresa = db.get(EmpresaDB, 1)
+    empresa.configuracoes = {
+        "perfil_publico": {"estado": "SP", "cidade": "Cidade", "cep": "01001-000",
+                           "logradouro": "Rua", "numero": "10", "bairro": "Centro"},
+        "fiscal_nfe": {"municipio_codigo_ibge": "3550308", "serie_nfe": 1},
+    }
+    pendencias, _ = conferir_cadastros_fiscais(db, {"itens": []}, empresa, 1)
+    codigos = {item["codigo"] for item in pendencias}
+    assert "EMITENTE_CEP" not in codigos and "EMITENTE_LOGRADOURO" not in codigos
+    efetivo = dados_fiscais_efetivos(empresa, FiscalEmpresaDados.model_validate(empresa.configuracoes["fiscal_nfe"]))
+    mapa = montar_mapa_pre_xml({}, {"itens": []}, {"nome": "Teste"}, None, efetivo.model_dump())
+    emitente = next(grupo for grupo in mapa["grupos"] if grupo["grupo"] == "emit")
+    endereco = next(campo for campo in emitente["campos"] if campo["campo_xml"] == "enderEmit")
+    assert endereco["situacao"] == "INFORMADO"
+    assert "cep" not in empresa.configuracoes["fiscal_nfe"]

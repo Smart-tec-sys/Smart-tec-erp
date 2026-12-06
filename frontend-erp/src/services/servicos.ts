@@ -23,8 +23,32 @@ export type Servico = {
 }
 export type ServicoPayload = Omit<Servico, 'id' | 'empresa_id' | 'criado_em' | 'atualizado_em'>
 
+export function ordenarServicos(servicos: Servico[]): Servico[] {
+  const normalizar = (texto: string) =>
+    texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+
+  const ordem = (item: Servico) => {
+    const categoria = normalizar(item.categoria || '')
+    const descricao = normalizar(item.descricao || '')
+
+    if (categoria.includes('INSTALAC')) return 1
+    if (categoria.includes('LAVAGEM')) return 2
+    if (descricao.includes('TROCA DE TECIDO') ||
+        descricao.includes('SUBSTITUICAO DE TECIDO')) return 3
+    if (categoria.includes('REDUC') ||
+        /REDUC|AUMENTO|AJUSTE/.test(descricao)) return 4
+    if (categoria.includes('MANUTENC')) return 5
+    return 6
+  }
+
+  return [...servicos].sort((a, b) =>
+    ordem(a) - ordem(b) ||
+    a.descricao.localeCompare(b.descricao, 'pt-BR', { sensitivity: 'base' })
+  )
+}
+
 export const listarServicos = (busca = '', incluirInativos = true) =>
-  request<Servico[]>(`/servicos/?incluir_inativos=${incluirInativos}${busca.trim() ? `&busca=${encodeURIComponent(busca.trim())}` : ''}`)
+  request<Servico[]>(`/servicos/?incluir_inativos=${incluirInativos}${busca.trim() ? `&busca=${encodeURIComponent(busca.trim())}` : ''}`).then(ordenarServicos)
 export const criarServico = (payload: ServicoPayload) =>
   request<Servico>('/servicos/', { method: 'POST', body: JSON.stringify(payload) })
 export const atualizarServico = (id: number, payload: ServicoPayload) =>

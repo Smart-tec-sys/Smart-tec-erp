@@ -7,7 +7,11 @@ const compiled = new Map()
 registerHooks({
   resolve(spec, context, next) {
     try { return next(spec, context) } catch (error) {
-      if (spec.startsWith('.') && !path.extname(spec)) return next(spec + '.ts', context)
+      if (spec.startsWith('.') && !path.extname(spec)) {
+        for (const ext of ['.ts', '.tsx']) {
+          try { return next(spec + ext, context) } catch {}
+        }
+      }
       throw error
     }
   },
@@ -18,6 +22,51 @@ registerHooks({
 })
 ;(async () => {
   const { transformWithOxc } = await import('vite')
+
+  const testEnv = JSON.stringify({
+    VITE_AUTH_MODE: 'dev',
+    VITE_API_URL: 'http://127.0.0.1:1',
+    DEV: true,
+    PROD: false,
+    MODE: 'test',
+    BASE_URL: '/'
+  })
+
+  globalThis.fetch = async () => {
+    throw new Error('HTTP externo bloqueado neste teste')
+  }
+
+  async function prepareModules(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const filename = path.join(directory, entry.name)
+
+      if (entry.isDirectory()) {
+        await prepareModules(filename)
+        continue
+      }
+
+      if (!/\.tsx?$/.test(filename) || filename.endsWith('.d.ts')) continue
+
+      const moduleUrl = pathToFileURL(filename).href
+
+      if (compiled.has(moduleUrl)) continue
+
+      const source = fs.readFileSync(filename, 'utf8')
+        .replaceAll('import.meta.env', '(' + testEnv + ')')
+
+      const result = await transformWithOxc(
+        source,
+        filename,
+        { jsx: { runtime: 'automatic' } }
+      )
+
+      compiled.set(moduleUrl, result.code)
+    }
+  }
+
+
+  await prepareModules(path.join(__dirname, '../src'))
+
   const file = path.join(__dirname, '../src/components/BudgetProductRow.tsx')
   let source = fs.readFileSync(file, 'utf8')
     .replace("import { CurtainColorField } from './CurtainColorField'", 'const CurtainColorField = () => null')

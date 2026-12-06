@@ -1,3 +1,4 @@
+import { montarItemTroca, trocaTecidoValida } from '../utils/technicalSimulation'
 import { BudgetPaymentSection, paymentPlanIsConsistent, type BudgetPaymentState } from '../components/BudgetPaymentSection'
 import { decimalSum, commercialPercentage, commercialNet, commercialBankTotal, commercialDifference } from '../utils/commercialDecimal'
 import { commercialSubtotal } from '../types/budget'
@@ -17,10 +18,10 @@ import { BudgetSummary } from '../components/BudgetSummary'
 import { createClient, createOrder, getAllProducts, getClients, getCommercialPartners, getFuncionariosCadastro, getRepresentatives,
   type ApiCommercialPartner, type ApiRepresentative, type ApiOrder, type OrderCreate } from '../services/api'
 import { listarServicos, type Servico } from '../services/servicos'
-import { applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
+import { precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
   type ApiClient, type ApiProduct, type BudgetProduct, type BudgetService, type CommercialProfile, type CurtainState } from '../types/budget'
 import { romanaKey, type RomanaState } from '../types/romana'
-import { romanaTetoKey, type RomanaTetoState } from '../types/romana_teto'
+import { romanaTetoKey, romanaTetoPrecoManualPendente, type RomanaTetoState } from '../types/romana_teto'
 import { roloKey, type RoloState } from '../types/rolo'
 import { doubleVisionKey, type DoubleVisionState } from '../types/double_vision'
 
@@ -118,7 +119,10 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
     }))
   }, [profile, catalog])
   const onRomana = useCallback((id: number, state: RomanaState) => setProducts(rows => rows.map(p => p.id === id ? { ...p, romana: state, price: Number(state.result?.preco_unitario ?? p.price) } : p)), [])
-  const onRomanaTeto = useCallback((id: number, state: RomanaTetoState) => setProducts(rows => rows.map(p => p.id === id ? { ...p, romanaTeto: state, price: Number(state.result?.preco_unitario ?? p.price) } : p)), [])
+  const onRomanaTeto = useCallback((id: number, state: RomanaTetoState) => setProducts(rows => rows.map(p =>
+    p.id === id && state.key === romanaTetoKey(p, profileLabel[profile])
+      ? applySuggestedProductPrice({ ...p, romanaTeto: state }, state.result?.preco_disponivel ? state.result.preco_unitario : undefined)
+      : p)), [profile])
   const onRolo = useCallback((id: number, state: RoloState) => setProducts(rows => rows.map(p =>
     p.id === id && state.key === roloKey(p, profileLabel[profile])
       ? applySuggestedProductPrice({ ...p, rolo: state }, state.result?.preco_disponivel ? state.result.preco_unitario : undefined)
@@ -226,7 +230,9 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
   function addProduct() { const row = emptyProduct(nextId.current++); setProducts(rows => [...rows, row]) }
   function addService() { const row: BudgetService = { id: nextId.current++, service: '', details: '', quantity: 1, value: 0, discount: 0, unit: 'UN', priceManual: true }; setServices(rows => [...rows, row]) }
   const productsTotal = decimalSum(products.map(p => productLineSubtotal(p,profileLabel[profile])))
-  const servicesTotal = decimalSum(services.map(s => commercialSubtotal(s.quantity, s.value, s.discount)))
+  const servicesTotal = decimalSum(services.map(s => s.trocaPreview
+      ? productLineSubtotal(s.trocaPreview,profileLabel[profile])
+      : commercialSubtotal(s.quantity,s.value,s.discount)))
   const internalValue = commercialNet(decimalSum([productsTotal, servicesTotal]), discount)
   const partnerValue = partnerId ? commercialPercentage(internalValue, partnerPercent) : 0
   const rtEnabled = representativeId !== null && includeRt
@@ -235,17 +241,23 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
   const clientTotal = includeBankFee && bankFeePercent > 0 && bankFeePercent < 100 ? commercialBankTotal(base, bankFeePercent) : base
   const pending = products.some(p =>
     (p.romanaKind && (p.romanaKind === 'MOTORIZADA' || p.romana?.key !== romanaKey(p, profileLabel[profile]) || p.romana?.error || !p.romana?.result?.preco_disponivel)) ||
-    (p.romanaTetoKind && (p.romanaTetoKind === 'MOTORIZADA' || p.romanaTeto?.key !== romanaTetoKey(p, profileLabel[profile]) || p.romanaTeto?.error || !p.romanaTeto?.result?.preco_disponivel)) ||
+    (p.romanaTetoKind && (p.romanaTetoKind === 'MOTORIZADA' || p.romanaTeto?.key !== romanaTetoKey(p, profileLabel[profile]) || p.romanaTeto?.error || !p.romanaTeto?.result || (!p.romanaTeto.result.preco_disponivel && !romanaTetoPrecoManualPendente(p)))) ||
     (p.roloKind && (p.roloKind === 'MOTORIZADA' || p.rolo?.key !== roloKey(p, profileLabel[profile]) || p.rolo?.error || !p.rolo?.result?.preco_disponivel)) ||
     (p.doubleVisionKind && (p.doubleVisionKind === 'MOTORIZADA' || p.doubleVision?.key !== doubleVisionKey(p, profileLabel[profile]) || p.doubleVision?.error || !p.doubleVision?.result?.preco_disponivel || p.doubleVision.result.estado_validacao !== 'permitido')) ||
     (p.curtain && (!p.curtain.result?.preco_disponivel || p.curtain.error || p.curtain.simulationKey !== curtainKey(p,profileLabel[profile]))))
 
   async function save() {
+    if(services.some(s=>s.trocaPreview &&
+      !trocaTecidoValida(s.trocaPreview,profileLabel[profile]))){
+      setError('Troca de tecido: confirme modelo, cor, medidas e calculo tecnico.')
+      return
+    }
+
     if (savingRef.current || loading || loadError) return
     setAttempted(true); setError('')
     if (saleType === 'DIRETA' && !clientId) { setError('Venda direta exige cliente.'); return }
     if (saleType === 'PARCEIRO' && !partnerId) { setError('Selecione a revenda.'); return }
-    if ((!products.length && !services.length) || products.some(p => !p.productId && !p.curtain?.tecidoProdutoId) || services.some(s => !s.service.trim() || s.quantity <= 0)) { setError('Inclua pelo menos um item válido e complete os itens adicionados.'); return }
+    if ((!products.length && !services.length) || products.some(p => !p.productId && !p.curtain?.tecidoProdutoId) || services.some(s => !s.trocaPreview && (!s.service.trim() || s.quantity <= 0))) { setError('Inclua pelo menos um item válido e complete os itens adicionados.'); return }
     if (services.some(s => serviceCatalog.find(item => item.id === s.serviceId)?.tipo_calculo === 'FAIXA_ALTURA' && (!Number.isFinite(s.heightCm) || Number(s.heightCm) <= 0))) { setError('Informe uma altura válida em centímetros para cada serviço de lavagem.'); return }
     if (discount < 0 || partnerPercent < 0 || partnerPercent > 1000 ||
         services.some(s => s.value < 0 || s.discount < 0) ||
@@ -289,10 +301,12 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
         ...products.map(p => ({ tipo_item: 'PRODUTO', produto_id: p.productId, descricao: p.product, codigo_interno: p.code || null,
           grupo_tecnico: p.groupTechnical || null, modelo_tecnico: p.modelTechnical || null, unidade: p.unit || null,
           quantidade: p.quantity, largura: parseDecimal(p.width), altura: parseDecimal(p.height), area: parseDecimal(p.width) * parseDecimal(p.height) * p.quantity,
-          preco_unitario: p.price, preco_unitario_manual: Boolean(p.priceManual), desconto: p.discount, subtotal: productLineSubtotal(p,profileLabel[profile]), observacao_item: p.details || null, ambiente: p.environment.trim() || null, cor: p.color || null,
+          preco_unitario: precoUnitarioFornecimento(p), preco_unitario_manual: Boolean(p.priceManual), desconto: p.discount, subtotal: productLineSubtotal(p,profileLabel[profile]), observacao_item: p.details || null, ambiente: p.environment.trim() || null, cor: p.color || null,
           acionamento: p.acao_acionamento || p.acionamento || null, lado_comando: p.lado_comando || null,
           dados_tecnicos: technicalItemData(p) })),
-        ...services.map(s => ({ tipo_item: 'SERVICO', produto_id: null, servico_id: s.serviceId ?? null, descricao: s.service.trim(), unidade: s.unit || 'UN', quantidade: s.quantity,
+        ...services.map(s => s.trocaPreview
+          ? montarItemTroca(s,profileLabel[profile])
+          : ({ tipo_item: 'SERVICO', produto_id: null, servico_id: s.serviceId ?? null, descricao: s.service.trim(), unidade: s.unit || 'UN', quantidade: s.quantity,
           largura: 0, altura: (s.heightCm || 0) / 100, area: 0, preco_unitario: s.value, preco_unitario_manual: s.priceManual ?? true, desconto: s.discount,
           subtotal: commercialSubtotal(s.quantity, s.value, s.discount), observacao_item: s.details || null })),
       ],
@@ -554,7 +568,16 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
           } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
         }}/>
 
-        <Section title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." icon={<ReceiptText size={17} />}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s => <BudgetServiceRow key={s.id} service={s} catalogServices={serviceCatalog} onChange={next => setServices(rows => rows.map(row => row.id === next.id ? next : row))} onRemove={() => setServices(rows => rows.filter(row => row.id !== s.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addService}><Plus size={16} /> Adicionar serviço</button></Section>
+
+        <Section title="Produtos" subtitle="Selecione produtos e configure suas medidas e detalhes." icon={<PackagePlus size={17} />}><div className="product-rows">{products.map(p => <BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={attempted} allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onChange={updateProduct} onRemove={() => setProducts(rows => rows.filter(row => row.id !== p.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addProduct}><Plus size={16} /> Adicionar produto</button></Section>
+<RoloAccessoriesPanel products={products} profile={profile} onAdd={(item, ambiente) => {
+          try {
+            const next = createRoloAccessoryProduct(item, catalog, profileLabel[profile], nextId.current++, ambiente)
+            setProducts(rows => [...rows, next])
+          } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+        }}/>
+
+        <Section title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." icon={<ReceiptText size={17} />}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s => <BudgetServiceRow key={s.id} service={s} catalogServices={serviceCatalog} catalogProducts={catalog} commercialType={profileLabel[profile]} onChange={next => setServices(rows => rows.map(row => row.id === next.id ? next : row))} onRemove={() => setServices(rows => rows.filter(row => row.id !== s.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addService}><Plus size={16} /> Adicionar serviço</button></Section>
         <Section title="Pagamento"
           subtitle="Condições comerciais e parcelas da venda."
           icon={<WalletCards size={17} />}>

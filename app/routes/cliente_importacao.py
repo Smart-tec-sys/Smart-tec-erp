@@ -1,4 +1,4 @@
-"""ZIP GestãoClick automático e CSV/XLSX manual, com prévia e confirmação.
+"""ZIP GestãoClick e CSV/XLSX com identificação automática, prévia e confirmação.
 
 ZIP: até 10 MB, fontes conhecidas em memória e mapeamento validado no servidor.
 Nenhuma análise grava cadastros. Complementação e exclusão de pendências do

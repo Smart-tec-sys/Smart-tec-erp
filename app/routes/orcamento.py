@@ -95,7 +95,8 @@ def simular_romana_teto_item(data: RomanaTetoSimulacaoInput,
     if produto is None:
         raise HTTPException(404, 'Produto não encontrado para a empresa ativa')
     try:
-        return simular_romana_teto(produto, data)
+        from app.services.romana_teto_simulacao import simular_romana_teto_catalogo
+        return simular_romana_teto_catalogo(db, produto, data, require_tenant(tenant))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

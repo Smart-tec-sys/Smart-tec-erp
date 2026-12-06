@@ -1682,6 +1682,90 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
         compra_tecido = {"quantidade_compra_ml": float(quantidade_ml), "preco_compra_ml_com_ipi": float(preco_ml),
                          "custo_compra": tecido.custo_total, "custeio": receita.custeio_tecido}
         custos[0].update(compra_tecido)
+    # Etiqueta resinada personalizada por empresa.
+    empresa_etiqueta = db.query(EmpresaDB).filter_by(
+        id=empresa_id
+    ).one()
+
+    config_etiqueta = (
+        empresa_etiqueta.configuracoes or {}
+    ).get("etiquetas_resinadas_v1", {})
+
+    etiqueta_resinada = None
+
+    if config_etiqueta.get("ativo") is True:
+        etiqueta_id = config_etiqueta.get("modelos", {}).get("ROLO")
+
+        if etiqueta_id is not None:
+            etiqueta_db = db.query(ProdutoDB).filter_by(
+                id=etiqueta_id,
+                empresa_id=empresa_id
+            ).one_or_none()
+
+            if (
+                etiqueta_db is None
+                or str(etiqueta_db.situacao).upper() != "ATIVO"
+                or str(etiqueta_db.tipo_produto).casefold()
+                    not in {"componente", "insumo"}
+                or _unidade_tecnica_produto(etiqueta_db) != "UN"
+            ):
+                raise ValueError("Etiqueta resinada invalida ou inativa.")
+
+            custo_etiqueta = Decimal(str(
+                etiqueta_db.custo_final
+                or etiqueta_db.valor_custo
+                or 0
+            ))
+
+            if not custo_etiqueta.is_finite() or custo_etiqueta <= 0:
+                raise ValueError("Etiqueta resinada sem custo valido.")
+
+            quantidade_etiqueta = Decimal(str(entrada.quantidade))
+            total_etiqueta = custo_etiqueta * quantidade_etiqueta
+
+            from dataclasses import replace
+
+            componente_etiqueta = replace(
+                calculo.componentes[0],
+                codigo=etiqueta_db.codigo_interno,
+                nome=etiqueta_db.nome,
+                categoria="Etiqueta resinada",
+                regra="1 unidade por persiana - base inferior",
+                quantidade=float(quantidade_etiqueta),
+                unidade="UN",
+                custo_unitario=float(custo_etiqueta),
+                custo_total=float(total_etiqueta),
+                perda_percentual=0
+            )
+
+            calculo.componentes.append(componente_etiqueta)
+
+            calculo.custo_total = round(
+                calculo.custo_total + float(total_etiqueta), 4
+            )
+
+            custos.append({
+                "produto_id": etiqueta_db.id,
+                "codigo": etiqueta_db.codigo_interno,
+                "nome": etiqueta_db.nome,
+                "unidade_tecnica": "UN",
+                "preco_compra": float(custo_etiqueta),
+                "ipi_percentual": None,
+                "base_preco": "CUSTO_CADASTRADO",
+                "unidades_por_compra": 1,
+                "custo_unitario_tecnico": float(custo_etiqueta),
+                "origem": "Etiqueta resinada configurada pela empresa."
+            })
+
+            etiqueta_resinada = {
+                "produto_id": etiqueta_db.id,
+                "codigo": etiqueta_db.codigo_interno,
+                "nome": etiqueta_db.nome,
+                "quantidade": float(quantidade_etiqueta),
+                "unidade": "UN",
+                "aplicacao": "BASE_INFERIOR"
+            }
+
     area = calcular_area_faturavel(largura=entrada.largura, altura=entrada.altura,
                                   quantidade=entrada.quantidade, unidade_venda=produto.unidade_venda)
     if area.area_faturavel_m2 <= 0:
@@ -1730,6 +1814,10 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
 
     subtotal = _dinheiro(max(Decimal(0), preco * area.area_faturavel_m2 - Decimal(str(entrada.desconto))))
     componentes = _extrair_componentes_rolo(calculo, selecao.diametro, entrada.acionamento)
+
+    if etiqueta_resinada is not None:
+        componentes["etiqueta_resinada"] = etiqueta_resinada
+
     if manual:
         componentes["comando"]["observacao"] = catalogo["comando"]["nome"]
     else:

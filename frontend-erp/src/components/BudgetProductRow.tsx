@@ -9,7 +9,7 @@ import { selectZeroOnFocus } from '../utils/selectZeroOnFocus'
 import { Minus, Plus, Trash2, PackagePlus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { ApiProduct, BudgetProduct, CommercialType } from '../types/budget'
-import { commercialPrice, formatCurrency, normalizeSearch, parseDecimal, productColor, productLineSubtotal, negotiateProductPrice, restoreSuggestedProductPrice, suggestedProductPrice } from '../types/budget'
+import { permiteSubstituicaoTecido, precoUnitarioFornecimento, commercialPrice, formatCurrency, normalizeSearch, parseDecimal, productColor, productLineSubtotal, negotiateProductPrice, restoreSuggestedProductPrice, suggestedProductPrice } from '../types/budget'
 const CREATE_PRODUCT_VALUE = '__CREATE_PRODUCT__'
 import { RomanaSimulation } from './RomanaSimulation'
 import { RomanaTetoSimulation } from './RomanaTetoSimulation'
@@ -20,7 +20,7 @@ import { DoubleVisionSimulation } from './DoubleVisionSimulation'
 import { CurtainSimulation } from './CurtainSimulation'
 import type { CurtainState } from '../types/budget'
 import { romanaKind, type RomanaState } from '../types/romana'
-import { romanaTetoKind, type RomanaTetoState } from '../types/romana_teto'
+import { romanaTetoKey, romanaTetoKind, type RomanaTetoState } from '../types/romana_teto'
 import { roloKey, roloKind, normalizeRoloDrive, type RoloState } from '../types/rolo'
 import { doubleVisionKind, type DoubleVisionState } from '../types/double_vision'
 
@@ -129,7 +129,9 @@ const isFabricCatalogItem = (p: ApiProduct) => {
 }
 
 const displayModel = (p: ApiProduct) => {
+  if (p.oferta_fornecedor) return p.nome
   if (isFinishedProduct(p)) {
+    if (romanaTetoKind(p)) return catalogModelName(p)
     if (/\bSCREEN\b/.test(normalizeSearch(p.nome || ''))) return `ROL\u00d4 ${screenCollectionLabel(p).toUpperCase()}`
     const model = normalizedRoloLabel(p, catalogModelName(p))
     const bitola = catalogBitola(p) || legacyVariant({ ...p, nome: p.produto_base || '' }).bitola
@@ -156,6 +158,8 @@ const screenCollectionLabel = (p: ApiProduct) => {
 }
 
 const catalogGroupKey = (p: ApiProduct) => {
+  if (p.oferta_fornecedor) return `FORNECEDOR|${p.oferta_fornecedor.fornecedor_id}|${p.id}`
+  if (romanaTetoKind(p)) return `ROMANA_TETO|${normalizeSearch(p.familia_tecnica || catalogModelName(p))}`
   if (isFinishedProduct(p) && /\bSCREEN\b/.test(normalizeSearch(p.nome || ''))) {
     return `ACABADO|SCREEN|${screenCollectionLabel(p)}`
   }
@@ -201,11 +205,18 @@ type Props = {
   allowPackageConversion?: boolean
   allowManualPrice?: boolean
   compactMotorHelp?: boolean
+  modoTrocaTecido?: boolean
 }
 
 const active = (p: ApiProduct) => !['INATIVO', 'INATIVA'].includes(normalizeSearch(p.status_comercial || p.situacao || 'ATIVO'))
 
 const isFinishedProduct = (p: ApiProduct) => {
+  if (
+    normalizeSearch(p.modelo_tecnico || '') === 'HORIZONTAL' &&
+    normalizeSearch(p.tipo_produto || '') === 'PRODUTO FABRICADO'
+  ) return true
+
+  if (p.oferta_fornecedor) return true
   if (romanaKind(p) || romanaTetoKind(p) || roloKind(p) || doubleVisionKind(p)) return true
   const classification = normalizeSearch(
     [p.modelo_tecnico, p.familia_tecnica, p.grupo_tecnico, p.grupo_produto].filter(Boolean).join(' ')
@@ -224,6 +235,7 @@ export function BudgetProductRow({
   allowPackageConversion,
   allowManualPrice = false,
   compactMotorHelp = false,
+  modoTrocaTecido = false,
   commercialType,
   onChange,
   onRemove,
@@ -237,9 +249,20 @@ export function BudgetProductRow({
 }: Props) {
   const isCurtain = product.modelTechnical === 'CORTINA' && product.groupTechnical === 'TECIDOS_CORTINA'
   const selected = catalog.find((p) => p.id === product.productId)
+  useEffect(() => {
+    const oferta = selected?.oferta_fornecedor
+    if (!oferta || !selected || (product.historico && !product.recalcular)) return
+    const price = commercialPrice(selected, commercialType)
+    if (JSON.stringify(product.ofertaFornecedor) !== JSON.stringify(oferta) || product.suggestedPrice !== price || (!product.priceManual && product.price !== price)) {
+      onChange({ ...product, ofertaFornecedor: oferta, suggestedPrice: price, price: product.priceManual ? product.price : price,
+        romanaKind: undefined, romanaTetoKind: undefined, roloKind: undefined, doubleVisionKind: undefined, curtain: undefined,
+        romana: undefined, romanaTeto: undefined, rolo: undefined, doubleVision: undefined, substituicaoTecido: false,
+        unit: oferta.unidade === 'M2' ? 'M²' : 'UN' })
+    }
+  }, [selected, commercialType, product, onChange])
   const selectedDisplay = isCurtain
     ? 'Cortina de tecido'
-    : selected ? commercialDisplayText(selected.nome, [selected.codigo_interno || '', selected.codigo || '', selected.codigo_barras || '']) : fabricDisplay({ id: product.productId ?? 0, nome: product.product }).name
+    : selected ? commercialDisplayText(displayModel(selected), [selected.codigo_interno || '', selected.codigo || '', selected.codigo_barras || '']) : fabricDisplay({ id: product.productId ?? 0, nome: product.product }).name
   const [query, setQuery] = useState(selectedDisplay)
   const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => onChange({ ...product, [key]: value })
   const matches = useMemo(() => {
@@ -247,11 +270,12 @@ export function BudgetProductRow({
     if (!terms.length) return []
     return catalog
       .filter(active)
+      .filter(p => !modoTrocaTecido || isFinishedProduct(p))
       .filter(p => p.rolo_liberado_comercial !== false)
       .filter((p) => {
         const buscaRolo = /\bROLO\b/.test(normalizeSearch(query))
         if (!buscaRolo) return true
-        return Boolean(roloKind(p)) && !isFabricCatalogItem(p)
+        return Boolean(p.oferta_fornecedor || roloKind(p)) && !isFabricCatalogItem(p)
       })
       .filter((p) => !(isStandardLegacyVariant(p) && catalog.some(item => isStandardBase(item) && active(item))))
       .filter((p) => {
@@ -261,7 +285,7 @@ export function BudgetProductRow({
         return terms.every((t) => hay.includes(t))
       })
 
-  }, [catalog, query])
+  }, [catalog, query, modoTrocaTecido])
   useEffect(() => { setQuery(selectedDisplay) }, [selectedDisplay])
   const variants = useMemo(() => {
     if (!selected) return []
@@ -271,7 +295,7 @@ export function BudgetProductRow({
     }
     return [selected]
   }, [catalog, selected])
-  const curtainVirtualMatches = useMemo(() => curtainSuggestions(catalog, query), [catalog, query])
+  const curtainVirtualMatches = useMemo(() => modoTrocaTecido ? [] : curtainSuggestions(catalog, query), [catalog, query, modoTrocaTecido])
   const rankedMatches = useMemo(() => {
     const q = normalizeSearch(query.trim())
     if (q.includes('CORTINA')) return []
@@ -315,6 +339,7 @@ export function BudgetProductRow({
   // Cores da coleção importada: não trocar o produto acabado por um registro de tecido.
   // A receita técnica continua responsável por resolver a referência e custo do tecido.
   const linkedRoloColors = selected?.rolo_cores_disponiveis || []
+  const linkedRomanaTetoColors = selected?.romana_teto_cores_disponiveis || []
   const importedFinishedScreen3 = Boolean(selected && isFinishedProduct(selected) && isImportedScreen3(selected))
   const standardFinishedScreen3 = Boolean(selected && isStandardBase(selected) && isFinishedProduct(selected) && isStandardScreen3(selected))
   const importedColorOptions = useMemo(() => {
@@ -334,7 +359,7 @@ export function BudgetProductRow({
     setQuery('Cortina de tecido')
     onChange({
       ...product,
-      productId: null, product: 'Cortina de tecido', code: '', family: '',
+      ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
       groupTechnical: 'TECIDOS_CORTINA', modelTechnical: 'CORTINA', unit: 'M²',
       color: curtain.cor, curtain, price: 0, priceManual:false, suggestedPrice:undefined,
       romanaKind: undefined, romana: undefined, romanaTetoKind: undefined, romanaTeto: undefined,
@@ -347,23 +372,31 @@ export function BudgetProductRow({
 
   const choose = (p: ApiProduct, preserveRoloDrive = false) => {
     if (!confirmPriceReset()) return
-    const rKind = romanaKind(p)
-    const rtKind = romanaTetoKind(p)
-    const rlKind = roloKind(p)
-    const dvKind = doubleVisionKind(p)
-    setQuery(commercialDisplayText(p.nome, [p.codigo_interno || '', p.codigo || '', p.codigo_barras || '']))
+    const oferta = p.oferta_fornecedor
+    const rKind = oferta ? undefined : romanaKind(p)
+    const rtKind = oferta ? undefined : romanaTetoKind(p)
+    const rlKind = oferta ? undefined : roloKind(p)
+    const dvKind = oferta ? undefined : doubleVisionKind(p)
+    setQuery(commercialDisplayText(displayModel(p), [p.codigo_interno || '', p.codigo || '', p.codigo_barras || '']))
     const color = p.id === product.productId && product.color
       ? product.color
       : isFinishedProduct(p) ? catalogColor(p) : productColor(p)
     onChange({
       ...product,
+      substituicaoTecido: Boolean(product.substituicaoTecido &&
+        permiteSubstituicaoTecido({
+          ...product, productId:p.id,
+          modelTechnical:p.modelo_tecnico || '',
+          acessorioRolo:false, curtain:undefined
+        })),
+      ofertaFornecedor: oferta,
       productId: p.id,
       product: p.nome,
       code: p.codigo_interno || p.codigo || '',
       family: p.familia_tecnica || '',
       groupTechnical: p.grupo_tecnico || '',
       modelTechnical: p.modelo_tecnico || '',
-      unit: p.unidade_venda || p.unidade || '',
+      unit: oferta ? (oferta.unidade === 'M2' ? 'M²' : 'UN') : p.unidade_venda || p.unidade || '',
       color,
       price: rKind ? 0 : rlKind ? 0 : dvKind ? 0 : rtKind ? 0 : commercialPrice(p, commercialType),
       priceManual:false,
@@ -404,13 +437,20 @@ export function BudgetProductRow({
   const valueInvalid =
     hasSelectedProduct &&
     (!Number.isFinite(Number(product.price)) || Number(product.price) <= 0)
-  const needsMeasures = Boolean(isCurtain || product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind)
+  const needsMeasures = Boolean(selected?.oferta_fornecedor?.modalidade === 'FORNECEDOR_SOB_MEDIDA' || isCurtain || product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind)
   const widthInvalid = compactMotorHelp && needsMeasures && (parseDecimal(product.width) < 0 || (validationAttempted && parseDecimal(product.width) <= 0))
   const heightInvalid = compactMotorHelp && needsMeasures && (parseDecimal(product.height) < 0 || (validationAttempted && parseDecimal(product.height) <= 0))
   const measureHelpId = `product-measures-${product.id}`
 
   const subtotal = productLineSubtotal(product, commercialType)
   const suggestedPrice = suggestedProductPrice(product,commercialType)
+  const solicitaPrecoManualTeto = product.productId === 4175
+    && (!product.priceManual || !Number.isFinite(product.price) || product.price <= 0)
+    && product.romanaTeto?.key === romanaTetoKey(product, commercialType)
+    && !product.romanaTeto.error
+    && product.romanaTeto.result?.preco_disponivel === false
+    && product.romanaTeto.result.receita_romana_teto?.chave === '4175:manual_bastao:BRANCO'
+    && product.romanaTeto.result.receita_romana_teto.composicao != null
 
   const measureFields = <>
         <label className={`field product-field-measure${widthInvalid ? ' field-invalid' : ''}`}>
@@ -422,6 +462,8 @@ export function BudgetProductRow({
           <input inputMode="decimal" placeholder="0,00" aria-invalid={heightInvalid || undefined} aria-describedby={compactMotorHelp && (product.roloKind || widthInvalid || heightInvalid) ? measureHelpId : undefined} value={zeroInputValue(product.height)} onChange={(e) => update('height', e.target.value)} />
         </label>
   </>
+
+
 
   return (
     <article className={`budget-product-row${product.acessorioRolo ? " product-accessory-row" : ""}`} onFocusCapture={selectZeroOnFocus}>
@@ -437,7 +479,7 @@ export function BudgetProductRow({
         <button type="button" className="secondary-button" onClick={() => {
           const technical = product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind || product.curtain
           const price = selected && !technical ? commercialPrice(selected, commercialType) : undefined
-          onChange({ ...product, recalcular:true, priceManual:false,
+          onChange({ ...product, recalcular:true, priceManual: product.productId === 4175 && product.priceManual === true,
             ...(price === undefined ? {} : {price, suggestedPrice:price}) })
         }}>Recalcular este item</button>
       </div>}
@@ -470,10 +512,27 @@ export function BudgetProductRow({
             </FloatingProductSuggestions>
           )}
         </label>
+        {modoTrocaTecido && (
+          <div className="field">
+            <strong>TROCA DE TECIDO</strong>
+            <small>80% do valor da peca nova. Mao de obra inclusa.</small>
+          </div>
+        )}
         <label className="field product-field-color">
           <span>Cor</span>
           {isCurtain ? (
             <CurtainColorField product={product} catalog={catalog} onChange={onChange} />
+          ) : selected?.oferta_fornecedor ? (
+            <select value={product.color} onChange={e => update('color', e.target.value)} disabled={!selected.oferta_fornecedor.cores?.length}>
+              <option value="">Selecione a cor</option>
+              {(selected.oferta_fornecedor.cores || []).map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          ) : linkedRomanaTetoColors.length ? (
+            <select value={linkedRomanaTetoColors.find(c => normalizeSearch(c) === normalizeSearch(product.color || '')) || ''}
+              onChange={e => onChange({ ...product, color: e.target.value, romanaTeto: undefined })}>
+              <option value="">Selecione a cor</option>
+              {linkedRomanaTetoColors.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
           ) : importedFinishedScreen3 ? (
             <select value={importedColorOptions.find(c => normalizeSearch(c) === normalizeSearch(product.color || '')) || ''}
               disabled={!importedColorOptions.length}
@@ -516,15 +575,16 @@ export function BudgetProductRow({
             </select>
           )}
         </label>
+        {selected?.oferta_fornecedor && <div className="field"><span>Fornecedor</span><strong>{selected.oferta_fornecedor.fornecedor_nome}</strong><small>Compra: {selected.oferta_fornecedor.condicao} | Tabela: {selected.oferta_fornecedor.tabela_id}</small></div>}
         {product.roloKind && (
           <div className="field product-field-drive">
           <label className="field">
-            <span>Acionamento</span>
+            <span>Motor?</span>
             <select aria-label={`Motor? de ${product.product || 'Rolô'}`}
               value={normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual'))}
               onChange={e => onChange({ ...product, acionamento: normalizeRoloDrive(e.target.value), motorProdutoId: undefined, kitProdutoId: undefined, rolo: undefined, suggestedPrice: undefined })}>
-              <option value="manual">Manual</option>
-              <option value="motorizado">Motorizado</option>
+              <option value="manual">Não</option>
+              <option value="motorizado">Sim</option>
             </select>
           </label>
           {compactMotorHelp && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
@@ -533,14 +593,10 @@ export function BudgetProductRow({
             )}
           </div>
         )}
-        {(!product.historico || product.recalcular) && product.roloKind
-          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
-          && <div className="product-field-motor">
-          <RoloMotorSelector product={product} catalog={catalog} onChange={onChange} />
-        </div>}
+
         <label className="field product-field-wide product-field-details">
           <span>Detalhe</span>
-          <input value={product.details} onChange={(e) => update('details', e.target.value)} placeholder="Ex.: Sala Ã‚Â· comando ÃƒÂ  direita" />
+          <input value={product.details} onChange={(e) => update('details', e.target.value)} placeholder="Ex.: Sala - comando a direita" />
         </label>
         <label className="field product-field-environment">
           <span>Ambiente</span>
@@ -564,16 +620,28 @@ export function BudgetProductRow({
         </label>
         {compactMotorHelp ? <div className="product-field-measures">
           {measureFields}
+        {(!product.historico || product.recalcular) && product.roloKind
+          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
+          && <div className="product-field-motor">
+          <RoloMotorSelector product={product} catalog={catalog} onChange={onChange} />
+        </div>}
           {(product.roloKind || widthInvalid || heightInvalid) && <div className="product-measures-help" id={measureHelpId}>
           {(widthInvalid || heightInvalid) && <small role="alert" className="product-measure-error">{widthInvalid && heightInvalid ? 'Informe largura e altura maiores que zero.' : widthInvalid ? 'Informe largura maior que zero.' : 'Informe altura maior que zero.'}</small>}
 
         </div>}
-        </div> : measureFields}
+        </div> : <>
+          {measureFields}
+        {(!product.historico || product.recalcular) && product.roloKind
+          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
+          && <div className="product-field-motor">
+          <RoloMotorSelector product={product} catalog={catalog} onChange={onChange} />
+        </div>}
+        </>}
         <label className={`field product-field-price${validationAttempted && valueInvalid ? ' field-invalid' : ''}`}>
           <span>Valor unitário *</span>
-          <ZeroNumberInput min="0" step="0.01" aria-label={`Valor unitário de ${product.product || 'produto'}`} value={product.price} readOnly={!allowManualPrice && Boolean(product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind || product.curtain)} onValueChange={value => allowManualPrice ? onChange(negotiateProductPrice(product,value)) : update('price',value)} />
-          {allowManualPrice && <small>{product.priceManual ? 'Preço negociado neste orçamento.' : 'Preço sugerido.'} {suggestedPrice !== undefined && `Sugestão: ${formatCurrency(suggestedPrice)}`}</small>}
-          {allowManualPrice && product.priceManual && <button type="button" className="secondary-button" disabled={suggestedPrice === undefined} onClick={() => onChange(restoreSuggestedProductPrice(product,commercialType))}>Restaurar preço sugerido</button>}
+          <ZeroNumberInput min="0" step="0.01" aria-label={`Valor unitário de ${product.product || 'produto'}`} value={precoUnitarioFornecimento(product)} readOnly={product.substituicaoTecido || (!allowManualPrice && Boolean(product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind || product.curtain))} onValueChange={value => allowManualPrice ? onChange(negotiateProductPrice(product,value)) : update('price',value)} />
+          {allowManualPrice && !product.substituicaoTecido && <small>{solicitaPrecoManualTeto ? 'Preço automático indisponível. Informe o preço manual autorizado por m².' : product.priceManual ? 'Preço negociado neste orçamento.' : 'Preço sugerido.'} {suggestedPrice !== undefined && `Sugestão: ${formatCurrency(suggestedPrice)}`}</small>}
+          {allowManualPrice && !product.substituicaoTecido && product.priceManual && <button type="button" className="secondary-button" disabled={suggestedPrice === undefined} onClick={() => onChange(restoreSuggestedProductPrice(product,commercialType))}>Restaurar preço sugerido</button>}
         </label>
         <div className="product-subtotal">
           <span>Subtotal estimado</span>

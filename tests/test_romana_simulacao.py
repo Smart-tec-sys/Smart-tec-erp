@@ -68,7 +68,7 @@ class RomanaSimulacaoTest(unittest.TestCase):
     def preencher(self, p, **kw):
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = p
-        o = SimpleNamespace(itens=[])
+        o = SimpleNamespace(id=None, itens=[], total=Decimal('0'), total_final=Decimal('0'), parcelas_pagamento=[], pagamento_modalidade=None)
         data = OrcamentoInput(cliente_id=1, perfil_comercial='VAREJO', itens=[dict(
             tipo_item='PRODUTO', produto_id=10, descricao='Romana', largura=1.2, altura=2,
             quantidade=2, area=999, preco_unitario=999, subtotal=999, modelo_tecnico='ROLO',

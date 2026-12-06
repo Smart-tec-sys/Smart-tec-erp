@@ -9,6 +9,16 @@ export function romanaTetoKind(p: Pick<ApiProduct, 'modelo_tecnico' | 'modelo' |
   return 'MANUAL_BASTAO'
 }
 
+export type RomanaTetoComposition = {
+  status?: string
+  pendencias?: string[]
+  custo_materiais?: number | null
+  custo_complementar?: number | null
+  custo_industrial?: number | null
+  itens?: Array<{ componente: string; produto_id: number; unidade: string; quantidade: number; custo_unitario: number; subtotal: number }>
+  custos_complementares?: Array<{ nome: string; valor: number; base: string; subtotal: number }>
+}
+
 export type RomanaTetoResult = {
   modelo: string
   quantidade_modulos: number
@@ -16,7 +26,7 @@ export type RomanaTetoResult = {
   area_faturavel_m2: number
   minimo_faturavel_aplicado: boolean
   fabricacao_por_modulo: Record<string, unknown>
-  custo_tecnico: null
+  custo_tecnico: number | null
   custo_cadastrado: number | null
   preco_unitario: number
   subtotal: number
@@ -24,6 +34,11 @@ export type RomanaTetoResult = {
   alertas: string[]
   origem_preco: string
   aviso: string
+  receita_romana_teto?: {
+    chave: string
+    pendencias: string[]
+    composicao?: RomanaTetoComposition | null
+  }
   tecido_custo_resolvido?: {
     familia: string
     cor: string
@@ -37,6 +52,11 @@ export type RomanaTetoResult = {
 }
 
 export type RomanaTetoState = { key: string; result?: RomanaTetoResult; error?: string }
+
+export const romanaTetoPrecoManualPendente = (p: BudgetProduct) =>
+  p.productId === 4175 && p.priceManual === true && Number.isFinite(p.price) && p.price > 0 &&
+  p.romanaTeto?.result?.receita_romana_teto?.chave === '4175:manual_bastao:BRANCO' &&
+  p.romanaTeto.result.receita_romana_teto.composicao != null
 
 export const romanaTetoKey = (p: BudgetProduct, profile: CommercialType) =>
   JSON.stringify([

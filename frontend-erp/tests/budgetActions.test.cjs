@@ -40,7 +40,7 @@ registerHooks({
   const approved = { id: 1, numero: '1', status: 'APROVADO', total_final: 100, itens: [] }
   const copy = { ...approved, id: 2, numero: '2', status: 'EM_ABERTO' }
   let calls = [], confirm = false, finishSale, failCopy = false
-  const alerts = [], opened = []
+  const alerts = [], opened = [], openedSales = []
   global.window = { innerWidth: 1200, innerHeight: 900, confirm: () => confirm, alert: message => alerts.push(message) }
   global.__actionsApi = {
     getBudgets: async () => [approved],
@@ -54,7 +54,7 @@ registerHooks({
     .replace(/^import \{.*\} from '..\/services\/api'$/m, 'const {convertBudgetToOrder,deleteBudget,duplicateBudget,getBudgets}=globalThis.__actionsApi')
     .replace(/^import \{ budgetProductionDisabledReason, budgetProductionEnabled \}.*$/m, 'const budgetProductionEnabled=false,budgetProductionDisabledReason="Flag desligada"'))
   let page
-  function render() { index = 0; page = BudgetsPage({ onNew() {}, onOpen: id => opened.push(id), refreshKey: 0 }); return page }
+  function render() { index = 0; page = BudgetsPage({ onNew() {}, onOpen: id => opened.push(id), onOpenSale: id => openedSales.push(id), refreshKey: 0 }); return page }
   async function settle() { render(); effects.splice(0).forEach(fn => fn()); await new Promise(setImmediate); return render() }
   const table = () => nodes(page).find(n => n.type?.name === 'BudgetTable').props
   await settle()
@@ -70,7 +70,7 @@ registerHooks({
   await table().onDuplicate(approved)
   assert.deepEqual(calls, [['convert', 1]], 'lock impede ações concorrentes antes do rerender')
   finishSale({ id: 9, numero: '9' }); await first; render()
-  assert.equal(alerts.length, 1)
+  assert.equal(alerts.length, 0); assert.deepEqual(openedSales, [9])
   assert.ok(table().generatedSaleBudgetIds.has(1))
   await table().onGenerateSale(approved)
   assert.equal(calls.length, 1, 'orçamento já convertido fica bloqueado')

@@ -22,3 +22,6 @@
 .cliente-import-original { grid-column: 1 / -1; max-height: 220px; }
 .cliente-import-scroll td small { display: block; margin-top: 4px; color: #667085; }
 .cliente-import-summary legend { font-size: 14px; font-weight: 700; }
+
+.cliente-import details > summary { cursor: pointer; font-size: 14px; font-weight: 700; color: #344054; }
+.cliente-import details[open] > summary { margin-bottom: 12px; }

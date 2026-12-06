@@ -9,9 +9,22 @@ import type { RoloState } from './rolo'
 import type { DoubleVisionState } from './double_vision'
 export type CommercialType = 'Decorador' | 'Varejo' | 'Consumidor final'
 export type CommercialProfile = 'DECORADOR' | 'VAREJO' | 'CONSUMIDOR_FINAL'
+export type OfertaFornecedor = {
+  modalidade: 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'
+  unidade: 'M2' | 'UN'
+  fornecedor_id: number
+  fornecedor_nome: string
+  tabela_id: string
+  condicao: string
+  custo_liquido: string
+  area_minima_m2?: number
+  cores?: string[]
+}
 export type ApiProduct = {
+  oferta_fornecedor?: OfertaFornecedor
   rolo_liberado_comercial?: boolean
   rolo_cores_disponiveis?: string[]
+  romana_teto_cores_disponiveis?: string[]
 
   id: number
   nome: string
@@ -92,7 +105,7 @@ export type ApiClient = {
   permitir_exceder?: boolean | null
   observacoes?: string | null
 }
-export type ApiBudgetItem = { dados_tecnicos?: { cortina?: CurtainState; rolo?: { motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
+export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO'; cortina?: CurtainState; rolo?: { motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
 export type PaymentMode = 'AVISTA' | 'PARCELADO' | 'ENTRADA_SALDO'
 export type BudgetPaymentInstallment = {
   id?: number
@@ -273,8 +286,8 @@ export type CurtainState = {
   }
 }
 
-export type BudgetProduct = { id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
-export type BudgetService = { id:number; historico?:ApiBudgetItem; recalcular?:boolean; service:string; details:string; quantity:number; value:number; discount:number; serviceId?:number|null; unit?:string; heightCm?:number; priceManual?:boolean }
+export type BudgetProduct = { ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
+export type BudgetService = { trocaPreview?: BudgetProduct; id:number; historico?:ApiBudgetItem; recalcular?:boolean; service:string; details:string; quantity:number; value:number; discount:number; serviceId?:number|null; unit?:string; heightCm?:number; priceManual?:boolean }
 export type BudgetInstallment = { id:number; dueDate:string; description:string; value:number; paymentMethod:string; note:string }
 export const formatCurrency = (value:number) => value.toLocaleString('pt-BR', { style:'currency', currency:'BRL' })
 export const parseDecimal = (value:string) => Number(value.replace(',', '.')) || 0
@@ -290,7 +303,7 @@ export const roundHalfUp = (
     .toDecimalPlaces(places, Decimal.ROUND_HALF_UP)
     .toNumber()
 export const commercialPrice = (product:ApiProduct, type:CommercialType) => {
-  const cost = Number(product.custo_final || product.valor_custo || 0)
+  const cost = Number(product.oferta_fornecedor?.custo_liquido ?? (product.custo_final || product.valor_custo || 0))
   return cost > 0 ? roundHalfUp(new Decimal(cost)
     .times(new Decimal(commercialPercent[type]).div(100).plus(1))
     .toString()) : roundHalfUp(Number(product.valor_venda || 0))
@@ -332,8 +345,30 @@ export const commercialSubtotal = (
   new Decimal(quantity).times(price).minus(discount)
 ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
 
+export const permiteSubstituicaoTecido = (item: BudgetProduct) =>
+  Boolean(item.productId && !item.acessorioRolo && !item.curtain &&
+    /^(ROLO|ROMANA|PAINEL|DOUBLE VISION|SHANGRILA|SHANGRI LA)/.test(
+      normalizeSearch(item.modelTechnical).replace(/_/g, ' ')
+    ))
+
+export const precoUnitarioFornecimento = (item: BudgetProduct) =>
+  item.substituicaoTecido && !(item.historico && !item.recalcular)
+    ? roundHalfUp(new Decimal(item.price).times('0.80').toString(), 4)
+    : item.price
+
 export const productLineSubtotal = (item:BudgetProduct, profile?:CommercialType) => {
   if (item.historico && !item.recalcular) return item.historico.subtotal
+  if (item.ofertaFornecedor) {
+    const oferta = item.ofertaFornecedor
+    if (oferta.cores?.length && !oferta.cores.includes(item.color)) return 0
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) return 0
+    const l = parseDecimal(item.width), a = parseDecimal(item.height)
+    if (oferta.modalidade === 'FORNECEDOR_SOB_MEDIDA' && (l <= 0 || a <= 0)) return 0
+    const base = oferta.modalidade === 'FORNECEDOR_SOB_MEDIDA'
+      ? Decimal.max(new Decimal(l).times(a), oferta.area_minima_m2 ?? 0).times(item.quantity)
+      : new Decimal(item.quantity)
+    return Decimal.max(0, base.times(item.price).minus(item.discount)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
+  }
   // Um resultado de simulação pertence às entradas que o geraram.
   if(profile){
     if(item.romanaKind && (item.romana?.error || item.romana?.key !== romanaKey(item,profile))) return 0
@@ -359,6 +394,11 @@ export const productLineSubtotal = (item:BudgetProduct, profile?:CommercialType)
          .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
          .toNumber()
       : item.quantity
+  if(item.substituicaoTecido){
+    const result = item.romana?.result ?? item.romanaTeto?.result ?? item.rolo?.result ?? item.doubleVision?.result
+    const base = result ? Number(result.area_faturavel_m2) : commercialBase
+    return commercialSubtotal(base, precoUnitarioFornecimento(item), item.discount)
+  }
   if(item.priceManual){
     const result = item.romana?.result ?? item.romanaTeto?.result ?? item.rolo?.result ?? item.doubleVision?.result
     const base = item.curtain ? item.quantity : result ? Number(result.area_faturavel_m2) : commercialBase

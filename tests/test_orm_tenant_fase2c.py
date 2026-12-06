@@ -23,8 +23,8 @@ class OrmTenantFase2CTest(unittest.TestCase):
                 self.assertIsNone(instance.empresa_id)
                 self.assertTrue(instance.__table__.c.empresa_id.nullable)
 
-    def test_item_orcamento_nao_recebe_empresa_id(self):
-        self.assertNotIn("empresa_id", OrcamentoItemDB.__table__.c)
+    def test_item_orcamento_recebe_empresa_id(self):
+        self.assertIn("empresa_id", OrcamentoItemDB.__table__.c)
 
     def test_nucleo_tecnico_permanece_global(self):
         forbidden = {"empresa_id", "tenant", "produto_id", "fornecedor_id", "custo"}

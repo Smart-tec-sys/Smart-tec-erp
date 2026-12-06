@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from decimal import Decimal
 from pydantic import ValidationError
+from app.models.financeiro_cadastros import FormaPagamentoDB  # noqa: F401
 from app.models.cliente import ClienteDB
 from app.models.produto import ProdutoDB
 from app.services import pedido_service as service
@@ -15,7 +16,7 @@ class PedidoTests(unittest.TestCase):
         configure_mappers()
         self.db = MagicMock()
         self.tenant = SimpleNamespace(empresa_id=1)
-        self.order = SimpleNamespace(id=2, numero='VEN-000002', empresa_id=1,
+        self.order = SimpleNamespace(id=2, numero='VEN-000002', empresa_id=1, status='ABERTO',
             vendedor_id=10, parceiro_id=1, representante_id=None, cliente_id=None,
             total_final=Decimal('520.33'), itens=[object()], orcamento_id=1004)
 

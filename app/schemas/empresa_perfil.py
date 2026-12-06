@@ -15,6 +15,7 @@ class PerfilPublicoEmpresa(BaseModel):
     cidade: str | None = Field(default=None, max_length=100)
     estado: str | None = Field(default=None, max_length=2)
     cep: str | None = Field(default=None, max_length=9)
+    cnae_principal: str | None = Field(default=None, pattern=r"^\d{7}$")
     telefone_comercial: str | None = Field(default=None, max_length=30)
     telefone_celular: str | None = Field(default=None, max_length=30)
     email: str | None = Field(default=None, max_length=255)

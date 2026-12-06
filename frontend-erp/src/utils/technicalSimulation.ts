@@ -1,8 +1,11 @@
-import type { BudgetProduct } from '../types/budget'
+import type { BudgetProduct, BudgetService, CommercialType } from '../types/budget'
+import { parseDecimal, productLineSubtotal, permiteSubstituicaoTecido, roundHalfUp } from '../types/budget'
 
 export function compactTechnicalReason(message: string): string {
   return message.split(/(?<=[.!?])\s+/u)[0]
 }
+
+
 
 export function technicalSimulationError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -28,7 +31,7 @@ export function technicalSimulationError(error: unknown): string {
 }
 
 // Transporta somente as entradas dos componentes existentes; não calcula valores.
-export function technicalItemData(product: BudgetProduct) {
+function technicalItemDataBase(product: BudgetProduct) {
   if (product.acessorioRolo) return { acessorio_rolo: { vinculo: 'AMBIENTE' as const } }
   if (product.curtain) return { cortina: { ...product.curtain, result: undefined, error: undefined, simulationKey: undefined } }
   if (product.roloKind && product.motorProdutoId) return { rolo: {
@@ -43,4 +46,66 @@ export function technicalItemData(product: BudgetProduct) {
     comprimento_corrente_sem_fim_m: Number((product.comprimento_corrente_sem_fim || '1.50').replace(',', '.')),
   } }
   return null
+}
+
+
+export function technicalItemData(product: BudgetProduct) {
+  const dados = technicalItemDataBase(product)
+  return product.substituicaoTecido
+    ? { ...dados, tipo_fornecimento: 'SUBSTITUICAO_TECIDO' as const }
+    : dados
+}
+
+
+export function trocaTecidoValida(
+  produto: BudgetProduct,
+  perfil: CommercialType
+): boolean {
+  return Boolean(
+    permiteSubstituicaoTecido(produto) &&
+    produto.color.trim() &&
+    parseDecimal(produto.width) > 0 &&
+    parseDecimal(produto.height) > 0 &&
+    Number.isInteger(produto.quantity) &&
+    produto.quantity > 0 &&
+    productLineSubtotal(produto, perfil) > 0
+  )
+}
+
+export function montarItemTroca(
+  servico: BudgetService,
+  perfil: CommercialType
+) {
+  const p = servico.trocaPreview!
+  const subtotal = productLineSubtotal(p, perfil)
+
+  return {
+    tipo_item: 'SERVICO' as const,
+    produto_id: null,
+    servico_id: null,
+    descricao: 'TROCA DE TECIDO - ' + p.product,
+    modelo_tecnico: p.modelTechnical,
+    grupo_tecnico: p.groupTechnical,
+    unidade: 'UN',
+    quantidade: p.quantity,
+    largura: parseDecimal(p.width),
+    altura: parseDecimal(p.height),
+    area: parseDecimal(p.width) * parseDecimal(p.height) * p.quantity,
+    preco_unitario: roundHalfUp((subtotal + p.discount) / p.quantity, 4),
+    preco_unitario_manual: false,
+    desconto: p.discount,
+    subtotal,
+    cor: p.color,
+    ambiente: p.environment || null,
+    acionamento: p.acao_acionamento || p.acionamento || null,
+    lado_comando: p.lado_comando || null,
+    observacao_item: p.details || null,
+    dados_tecnicos: {
+      ...technicalItemData(p),
+      tipo_fornecimento: 'SUBSTITUICAO_TECIDO' as const,
+      troca_tecido: {
+        produto_referencia_id: p.productId
+      }
+    }
+  }
 }

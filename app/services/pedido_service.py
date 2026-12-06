@@ -525,7 +525,7 @@ def _verificar_vinculos_exclusao(db, pedido_id):
         if schema == "information_schema" or schema.startswith("pg_"):
             continue
         for table in inspector.get_table_names(schema=schema):
-            if table in {"pedidos", "pedidos_itens"} and schema == "public":
+            if table in {"pedidos", "pedidos_itens", "pedido_parcelas"} and schema == "public":
                 continue
             columns = {c["name"] for c in inspector.get_columns(table, schema=schema)}
             references = {"pedido_id"} if "pedido_id" in columns else set()
@@ -551,11 +551,17 @@ def remover(db, pedido_id, tenant):
     pedido = _pedido_para_alteracao(db, pedido_id, tenant)
     if pedido is None:
         return False
+    if str(pedido.status or "").upper() not in {"ABERTO", "EM_ABERTO"}:
+        raise ValueError(
+            "Somente vendas em aberto podem ser excluidas. "
+            "Vendas efetivadas exigem cancelamento controlado."
+        )
+
     _verificar_vinculos_exclusao(db, pedido.id)
     if pedido.orcamento_id is not None:
         raise ValueError("Venda não pode ser excluída porque possui orçamento de origem. A exclusão liberaria uma segunda conversão; é necessário definir uma regra de histórico antes.")
     try:
-        db.delete(pedido)  # Apenas itens acompanham a venda pela relação existente.
+        db.delete(pedido)  # Itens e parcelas programadas acompanham a venda.
         db.commit()
     except Exception:
         db.rollback()

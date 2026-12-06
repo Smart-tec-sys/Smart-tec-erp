@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
+from app.models.financeiro_cadastros import FormaPagamentoDB  # noqa: F401
 from app.models.cliente import ClienteDB  # noqa: F401
 from app.models.empresa import EmpresaDB
 from app.models.funcionario import FuncionarioDB  # noqa: F401

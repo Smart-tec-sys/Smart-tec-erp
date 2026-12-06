@@ -53,6 +53,9 @@ class Query:
     def first(self):
         return self.produto
 
+    def all(self):
+        return []
+
 
 class Database:
     def __init__(self, produto):
@@ -60,6 +63,9 @@ class Database:
 
     def query(self, *_args):
         return Query(self.produto)
+
+    def add(self, registro):
+        self.historico = registro
 
     def commit(self):
         pass
@@ -77,11 +83,15 @@ def test_editar_margem_preserva_preco_manual_sem_recalculo_explicito():
         despesas_acessorias=0, outras_despesas=0, custo_final=35,
         margem_lucro=150, valor_venda=524.92,
     )
+    banco = Database(produto)
     atualizado = update(
-        Database(produto),
+        banco,
         7,
         ProdutoCreate(nome='Bandô', margem_lucro=200),
-        TenantContext(empresa_id=1),
+        TenantContext(empresa_id=1, user_id=7),
     )
     assert atualizado.margem_lucro == 200
     assert atualizado.valor_venda == 524.92
+    assert banco.historico.produto_id == 7
+    assert banco.historico.empresa_id == 1
+    assert banco.historico.usuario_id == 7

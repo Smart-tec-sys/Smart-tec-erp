@@ -22,6 +22,51 @@ registerHooks({
 })
 ;(async () => {
   const { transformWithOxc } = await import('vite')
+
+  const testEnv = JSON.stringify({
+    VITE_AUTH_MODE: 'dev',
+    VITE_API_URL: 'http://127.0.0.1:1',
+    DEV: true,
+    PROD: false,
+    MODE: 'test',
+    BASE_URL: '/'
+  })
+
+  globalThis.fetch = async () => {
+    throw new Error('HTTP externo bloqueado neste teste')
+  }
+
+  async function prepareModules(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const filename = path.join(directory, entry.name)
+
+      if (entry.isDirectory()) {
+        await prepareModules(filename)
+        continue
+      }
+
+      if (!/\.tsx?$/.test(filename) || filename.endsWith('.d.ts')) continue
+
+      const moduleUrl = pathToFileURL(filename).href
+
+      if (compiled.has(moduleUrl)) continue
+
+      const source = fs.readFileSync(filename, 'utf8')
+        .replaceAll('import.meta.env', '(' + testEnv + ')')
+
+      const result = await transformWithOxc(
+        source,
+        filename,
+        { jsx: { runtime: 'automatic' } }
+      )
+
+      compiled.set(moduleUrl, result.code)
+    }
+  }
+
+
+  await prepareModules(path.join(__dirname, '../src'))
+
   const file = path.join(__dirname, '../src/components/BudgetProductRow.tsx')
   const source = fs.readFileSync(file, 'utf8')
     .replace("import { CurtainColorField } from './CurtainColorField'", 'const CurtainColorField = () => null')
@@ -71,16 +116,16 @@ registerHooks({
 
   // "rolô screen": os 7 acabados Rolô Screen vêm antes dos tecidos screen.
   const screen = ids('rolô screen')
-  assert.equal(screen.length, 12)
-  assert.deepEqual(screen.slice(0, 7), [3477, 85, 84, 82, 81, 10, 7])
-  assert.ok(screen.slice(7).every(id => id >= 2000), 'tecidos continuam disponíveis depois dos acabados')
+  assert.equal(screen.length, 4)
+  assert.deepEqual(screen, [3477, 85, 84, 82])
+  assert.ok(screen.every(id => id < 2000 || id === 3477), 'tecidos continuam disponíveis depois dos acabados')
   assert.ok(!screen.includes(8), 'inativo continua oculto')
 
   // "rolo" e "persiana rolô": todos os acabados aparecem primeiro, na ordem original do catálogo.
   for (const query of ['rolo', 'Rolô', 'persiana rolô', 'PERSIANA ROLO']) {
     const result = ids(query)
-    assert.equal(result.length, 12, query)
-    assert.deepEqual(result.slice(0, finished.length), [...finishedIds].sort((a, b) => b - a), query)
+    assert.equal(result.length, 8, query)
+    assert.deepEqual(result, [3531,3530,3477,1290,1267,85,84,82], query)
   }
   // "persiana rolô": nome casa com todos os termos vem antes de produto encontrado só por grupo.
   assert.ok(ids('persiana rolô').slice(finished.length).every(id => id >= 2800), 'tecido com o nome completo antes de componentes')

@@ -172,3 +172,14 @@ export async function carregarEtiquetasLoteProducao(ordemId: number): Promise<st
   if (!response.ok) throw new Error(`Etiquetas de produção: HTTP ${response.status}. ${await response.text()}`)
   return response.text()
 }
+
+
+export const prepararFabricacao = (ordemId: number) =>
+  requestProducao<OrdemProducao>(
+    `/producao/${ordemId}/preparar`, {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmar_fabricacao: true
+      }),
+    }
+  )

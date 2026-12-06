@@ -50,6 +50,17 @@ def _venda(db, pedido_id, empresa_id):
 
 
 
+def _proteger_substituicao_tecido(pedido):
+    for item in pedido.itens:
+        dados = getattr(item, "dados_tecnicos", None) or {}
+
+        if isinstance(dados, dict) and dados.get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO":
+            raise ValueError(
+                "Substituicao de tecido: liberacao industrial bloqueada "
+                "ate homologacao do consumo exclusivo de tecido."
+            )
+
+
 def _exigir_carga_rolo_validada(pedido):
     for item in pedido.itens:
         dados = getattr(item, "dados_tecnicos", None) or {}
@@ -84,6 +95,7 @@ def _exigir_carga_rolo_validada(pedido):
 
 
 def _exigir_pedido_autorizado(pedido):
+    _proteger_substituicao_tecido(pedido)
     _exigir_carga_rolo_validada(pedido)
     if pedido.producao_aprovado_em is None:
         raise ValueError("Aprovação explícita do pedido é necessária para fabricação.")
@@ -93,6 +105,7 @@ def _exigir_pedido_autorizado(pedido):
 
 def exigir_autorizacao_fabricacao(db, pedido_id, tenant):
     pedido = _venda(db, pedido_id, require_tenant(tenant))
+    _proteger_substituicao_tecido(pedido)
     _exigir_pedido_autorizado(pedido)
     return pedido
 
@@ -172,6 +185,7 @@ def aprovar_fabricacao(db, pedido_id, tenant):
             "uma nova fabricacao."
         )
 
+    _proteger_substituicao_tecido(pedido)
     _exigir_carga_rolo_validada(pedido)
     _nome_cliente(db, pedido, empresa_id)
     if pedido.producao_aprovado_em is not None:
@@ -196,6 +210,7 @@ def liberar_pedido_fabricacao(db, pedido_id, tenant):
             "uma nova fabricacao."
         )
 
+    _proteger_substituicao_tecido(pedido)
     _exigir_carga_rolo_validada(pedido)
     _nome_cliente(db, pedido, empresa_id)
     if pedido.producao_aprovado_em is None:
@@ -222,6 +237,7 @@ def criar(db, pedido_id, tenant, confirmar):
             "uma nova fabricacao."
         )
 
+    _proteger_substituicao_tecido(pedido)
     _exigir_pedido_autorizado(pedido)
     if listar(db, pedido_id, tenant):
         raise ValueError("Esta venda já possui ordem de produção; não é permitido duplicar peças.")
@@ -333,7 +349,240 @@ def _calcular(db, dados, perfil, empresa_id):
             return {}, [BLOQUEIOS_MODELOS["ROLO"],
                         "Produto final Rolô manual não foi identificado com segurança no cadastro técnico."]
         parametros["acionamento"] = "manual"
-        resultado = simular_rolo(produto, RoloSimulacaoInput(**parametros))
+        from app.services.rolo_receita import simular_rolo_catalogo
+
+        parametros["cor"] = item.cor
+
+        resultado = simular_rolo_catalogo(
+            db,
+            produto,
+            RoloSimulacaoInput(**parametros),
+            empresa_id
+        )
+
+        pendencias = []
+
+        receita = resultado.get("receita") or {}
+        fabricacao = resultado.get("fabricacao_por_peca") or {}
+        componentes = fabricacao.get("componentes") or []
+
+        custos = {
+            str(c["codigo"]): c
+            for c in receita.get("custos", [])
+            if c.get("codigo")
+        }
+
+        if not componentes:
+            pendencias.append("Lista de materiais indisponivel.")
+
+        for componente in componentes:
+            codigo = str(componente.get("codigo") or "")
+            vinculo = custos.get(codigo)
+
+            if not vinculo or not vinculo.get("produto_id"):
+                pendencias.append(
+                    f"Material sem vinculo: {codigo}."
+                )
+                continue
+
+            try:
+                _produto_componente(
+                    db, empresa_id, vinculo["produto_id"]
+                )
+            except ValueError as exc:
+                pendencias.append(f"{codigo}: {exc}")
+
+            quantidade = Decimal(str(
+                componente.get("quantidade") or 0
+            ))
+
+            if not quantidade.is_finite() or quantidade <= 0:
+                pendencias.append(
+                    f"Consumo invalido: {codigo}."
+                )
+
+        if not item.acionamento:
+            pendencias.append(
+                "Confirmar acionamento manual da venda antiga."
+            )
+
+        pendencias.extend(str(a) for a in
+            resultado.get("alertas", []))
+
+        pendencias.extend(str(a) for a in
+            fabricacao.get("alertas", []))
+
+        # Homologacao industrial V1: Smart-tec Persianas.
+        # Rolo Screen 3% manual, acabamento branco.
+        homologada = False
+
+        if (
+            empresa_id == 1
+            and produto.id == 84
+            and str(item.acionamento or "").upper() == "MANUAL"
+            and receita.get("acabamento") == "BRANCO"
+            and not pendencias
+        ):
+            largura = Decimal(str(item.largura))
+            altura = Decimal(str(item.altura))
+            bitola = resultado.get("bitola_tecnica")
+
+            esperados = {
+                "2096014953607": (
+                    540, "ML", largura - Decimal("0.025")
+                ),
+                "2031868300009": (
+                    639, "UN", Decimal("2")
+                ),
+                "0221050017000": (
+                    552, "ML", min(altura * 2, Decimal("3"))
+                ),
+                "02310700170": (
+                    2331, "UN", Decimal("3")
+                ),
+                "2001318855700": (
+                    360, "ML", largura - Decimal("0.03")
+                ),
+                "02611300933": (
+                    2518, "ML", largura - Decimal("0.03")
+                ),
+                "03615100930": (
+                    2856, "ML", largura - Decimal("0.03")
+                ),
+            }
+
+            # Etiqueta homologada da Smart-tec Persianas.
+            from app.models.empresa import EmpresaDB
+
+            empresa_etiqueta = db.query(EmpresaDB).filter_by(
+                id=empresa_id
+            ).one()
+
+            config_etiqueta = (
+                empresa_etiqueta.configuracoes or {}
+            ).get("etiquetas_resinadas_v1", {})
+
+            etiqueta_id = config_etiqueta.get(
+                "modelos", {}
+            ).get("ROLO")
+
+            etiqueta_db = None
+
+            if (
+                config_etiqueta.get("ativo") is True
+                and type(etiqueta_id) is int
+                and etiqueta_id > 0
+            ):
+                etiqueta_db = db.query(ProdutoDB).filter(
+                    ProdutoDB.id == etiqueta_id,
+                    ProdutoDB.empresa_id == empresa_id,
+                    ProdutoDB.codigo_interno == "ST-ETQ-RES-001"
+                ).first()
+
+            if (
+                etiqueta_db is None
+                or str(etiqueta_db.situacao or "").strip().upper() != "ATIVO"
+                or str(etiqueta_db.tipo_produto or "").casefold()
+                   not in {"componente", "insumo"}
+            ):
+                pendencias.append(
+                    "Etiqueta resinada homologada indisponivel."
+                )
+                return resultado, list(dict.fromkeys(pendencias))
+
+            esperados["ST-ETQ-RES-001"] = (
+                etiqueta_db.id, "UN", Decimal("1")
+            )
+
+            if bitola == "32mm":
+                esperados.update({
+                    "02711500950": (
+                        4120, "ML", largura - Decimal("0.025")
+                    ),
+                    "02122500170": (
+                        541, "KIT", Decimal("1")
+                    ),
+                })
+
+            elif bitola == "38mm":
+                esperados.update({
+                    "02711500954": (
+                        2673, "ML", largura - Decimal("0.025")
+                    ),
+                    "02122600170": (
+                        2281, "KIT", Decimal("1")
+                    ),
+                })
+
+            tecidos = [
+                c for c in componentes
+                if str(c.get("codigo", "")).startswith("JPTEC-")
+            ]
+
+            if len(tecidos) == 1 and bitola in ("32mm", "38mm"):
+                codigo = tecidos[0]["codigo"]
+                tecido_id = custos.get(codigo, {}).get("produto_id")
+
+                consumo_tecido = (
+                    (largura - Decimal("0.03"))
+                    * (altura + Decimal("0.15"))
+                    * Decimal("1.05")
+                )
+
+                esperados[codigo] = (
+                    tecido_id, "M2", consumo_tecido
+                )
+
+                codigos = [
+                    str(c.get("codigo") or "")
+                    for c in componentes
+                ]
+
+                homologada = (
+                    len(codigos) == len(esperados)
+                    and set(codigos) == set(esperados)
+                    and tecido_id is not None
+                )
+
+                if homologada:
+                    for c in componentes:
+                        codigo = str(c["codigo"])
+                        pid, unidade, quantidade = esperados[codigo]
+
+                        if (
+                            custos.get(codigo, {}).get("produto_id") != pid
+                            or str(c.get("unidade", "")).upper() != unidade
+                            or abs(
+                                Decimal(str(c["quantidade"])) - quantidade
+                            ) > Decimal("0.00011")
+                        ):
+                            homologada = False
+                            break
+
+            if homologada:
+                resultado["homologacao_industrial"] = {
+                    "versao": "ROLO_MANUAL_BRANCO_V3",
+                    "data_confirmacao": "2026-11-30",
+                    "acabamento": "BRANCO",
+                    "suportes_inclusos_no_comando": True,
+                    "ponteiras_adicionais": False,
+                    "tampas_base": 2,
+                    "perda_tecido_percentual": 5,
+                    "corte_tecido_largura_m": float(
+                        largura - Decimal("0.03")
+                    ),
+                    "corte_tecido_altura_m": float(
+                        altura + Decimal("0.15")
+                    ),
+                }
+
+        if not homologada:
+            pendencias.append(
+                "Receita industrial sem homologacao "
+                "ou com componentes/regras divergentes."
+            )
+
+        return resultado, list(dict.fromkeys(pendencias))
     elif modelo == "DOUBLE VISION":
         from app.services.double_vision_simulacao import simular_double_vision, DoubleVisionSimulacaoInput
         nome_modelo = " ".join(str(getattr(produto, campo, "") or "") for campo in
@@ -550,6 +799,10 @@ def avaliar(db, ordem):
     for peca in ordem.pecas:
         pecas_por_item.setdefault(peca.pedido_item_id, []).append(peca)
     for dados in ordem.snapshot["itens"]:
+        if ordem.empresa_id == 1 and dados.get("produto_id") == 4175:
+            pendencias.append(
+                f"Item {dados['id']}: Romana de teto Screen 0,8% bloqueada para fabricação até homologação industrial."
+            )
         pecas_item = pecas_por_item.get(dados["id"], [])
         if pecas_item and any(
             peca.modo_fabricacao == "MANUAL_SUPERVISIONADA" for peca in pecas_item
@@ -565,7 +818,24 @@ def avaliar(db, ordem):
             if all(peca.modo_fabricacao == "MANUAL_SUPERVISIONADA" for peca in pecas_item):
                 continue
         try:
-            resultado, faltas = _calcular(db, dados, ordem.snapshot["perfil_comercial"], ordem.empresa_id)
+            dados_calculo = dict(dados)
+
+            automaticas = [
+                p for p in pecas_item
+                if p.modo_fabricacao == "AUTOMATICA"
+            ]
+
+            if automaticas and all(
+                (p.acionamento or "").strip().upper() == "MANUAL"
+                for p in automaticas
+            ) and not dados.get("acionamento"):
+                dados_calculo["acionamento"] = "MANUAL"
+
+            resultado, faltas = _calcular(
+                db, dados_calculo,
+                ordem.snapshot["perfil_comercial"],
+                ordem.empresa_id
+            )
         except (ValueError, ValidationError) as exc:
             modelo = " ".join(str(dados.get("modelo_tecnico") or "").upper().replace("_", " ").split())
             base = next((nome for nome in BLOQUEIOS_MODELOS if modelo.startswith(nome)), None)
@@ -577,11 +847,33 @@ def avaliar(db, ordem):
         if peca.modo_fabricacao == "MANUAL_SUPERVISIONADA":
             continue
         for campo in ("modelo", "tecido", "cor", "acionamento", "ambiente"):
+            if campo == "tecido" and not (peca.tecido or "").strip():
+                calculo = resultados.get(str(peca.pedido_item_id)) or {}
+                tecnico = calculo.get("componentes_tecnicos") or {}
+                tecido = tecnico.get("tecido") or {}
+                if tecido.get("produto_id"):
+                    try:
+                        produto_tecido = _produto_componente(
+                            db, ordem.empresa_id, tecido["produto_id"]
+                        )
+                        if (produto_tecido.nome or "").strip():
+                            pendencias.append(
+                                f"Item {peca.pedido_item_id}: tecido identificado pelo motor; confirmar preenchimento coletivo."
+                            )
+                            continue
+                    except ValueError:
+                        pass
+
+            if campo == "acionamento" and not (peca.acionamento or "").strip():
+                pendencias.append(
+                    f"Item {peca.pedido_item_id}: confirmar acionamento das pecas em conjunto."
+                )
+                continue
             if not (getattr(peca, campo) or "").strip():
                 pendencias.append(f"Peça {peca.id}: informe {campo} na origem ou na ficha.")
         if peca.largura <= 0 or peca.altura <= 0:
             pendencias.append(f"Peça {peca.id}: medidas devem ser positivas.")
-    return resultados, pendencias
+    return resultados, list(dict.fromkeys(pendencias))
 
 
 def liberar(db, ordem_id, tenant, confirmar):
@@ -590,6 +882,7 @@ def liberar(db, ordem_id, tenant, confirmar):
     pedido = _venda(db, ordem.pedido_id, ordem.empresa_id)
     if confirmar is not True:
         raise ValueError("Confirme explicitamente a liberação para fabricação.")
+    _proteger_substituicao_tecido(pedido)
     _exigir_pedido_autorizado(pedido)
     if ordem.liberado_em:
         raise ValueError("Ordem já liberada.")
@@ -613,6 +906,7 @@ def alterar_peca(db, ordem_id, peca_id, tenant, data):
     usuario = _usuario(tenant)
     ordem = obter(db, ordem_id, tenant, bloquear=True)
     pedido = _venda(db, ordem.pedido_id, ordem.empresa_id)
+    _proteger_substituicao_tecido(pedido)
     _exigir_pedido_autorizado(pedido)
     peca = next((p for p in ordem.pecas if p.id == peca_id), None)
     if peca is None:
@@ -825,3 +1119,89 @@ def serializar(db, ordem):
             } for r in p.revisoes],
         } for p in ordem.pecas],
     }
+
+
+def preparar_fabricacao(db, ordem_id, tenant, confirmar_manual):
+    usuario = _usuario(tenant)
+    ordem = obter(db, ordem_id, tenant, bloquear=True)
+
+    pedido = _venda(db, ordem.pedido_id, ordem.empresa_id)
+    _exigir_pedido_autorizado(pedido)
+
+    if ordem.liberado_em:
+        raise ValueError("OP liberada nao pode ser alterada.")
+
+    perfil = ordem.snapshot["perfil_comercial"]
+    itens = {
+        item["id"]: item
+        for item in ordem.snapshot["itens"]
+    }
+
+    for peca in ordem.pecas:
+        if peca.modo_fabricacao != "AUTOMATICA":
+            continue
+
+        if peca.status != "AGUARDANDO":
+            continue
+
+        dados = dict(itens[peca.pedido_item_id])
+
+        modelo = str(
+            dados.get("modelo_tecnico") or ""
+        ).upper()
+
+        if not modelo.startswith("ROLO"):
+            continue
+
+        acionamento = str(
+            peca.acionamento or
+            dados.get("acionamento") or ""
+        ).strip().upper()
+
+        if not acionamento and confirmar_manual is True:
+            acionamento = "MANUAL"
+
+        if acionamento != "MANUAL":
+            continue
+
+        dados["acionamento"] = acionamento
+
+        resultado, faltas = _calcular(
+            db, dados, perfil, ordem.empresa_id
+        )
+
+        tecnico = resultado.get("componentes_tecnicos") or {}
+        tecido = tecnico.get("tecido") or {}
+
+        if not tecido.get("produto_id"):
+            continue
+
+        produto = _produto_componente(
+            db, ordem.empresa_id, tecido["produto_id"]
+        )
+
+        nome_tecido = produto.nome or produto.descricao
+
+        if not nome_tecido:
+            continue
+
+        antes = _snapshot_ficha(peca)
+
+        if not peca.tecido:
+            peca.tecido = nome_tecido
+
+        if not peca.acionamento:
+            peca.acionamento = acionamento
+
+        if antes != _snapshot_ficha(peca):
+            peca.conferido_por = None
+            peca.conferido_em = None
+
+            _registrar_revisao(
+                db, ordem, peca, usuario,
+                "Preparacao coletiva pelo motor de calculo",
+                antes
+            )
+
+    db.flush()
+    return ordem

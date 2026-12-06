@@ -14,7 +14,7 @@ MIGRATION_PATH = (
     / "migrations"
     / "20261102_revendas_cadastro_completo_v1_up.sql"
 )
-REVIEWED_SHA256 = "c7a50420a9a633a5db23fb681f6b0c5515c33ae062d3a6c05afbc1c898d6634d"
+REVIEWED_SHA256 = "82d326567e78b8bc31449900fddb7aa17ff183e042809edbf55c1d4d78232d32"
 DATABASE = "smarttec_erp_staging"
 COLUMNS = {
     "tipo_pessoa": ("character varying(8)", False, None),

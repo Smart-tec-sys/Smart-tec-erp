@@ -2,6 +2,8 @@ import { commercialDisplayText } from '../utils/commercialDisplay'
 import { ClienteImportPanel } from '../components/ClienteImportPanel'
 import { ColumnManager } from '../components/ColumnManager'
 import { RevendaForm } from '../components/RevendaForm'
+import { ClassificacaoComercialForm } from '../components/ClassificacaoComercialForm'
+import { carregarClassificacoes, salvarClassificacoes } from '../services/classificacaoComercial'
 import { RevendasPage } from './RevendasPage'
 import { ServicosPage } from './ServicosPage'
 import { useEffect, useMemo, useState } from 'react'
@@ -313,6 +315,8 @@ function CadastrosGenericosPage({ entity, createDialog }: {
   const [saving, setSaving] = useState(false)
   const [moreActionsOpen, setMoreActionsOpen] = useState(false)
   const [reclassifying, setReclassifying] = useState(false)
+  const [classificacaoOpen, setClassificacaoOpen] = useState(false)
+  const [classificacaoDados, setClassificacaoDados] = useState<Awaited<ReturnType<typeof carregarClassificacoes>> | null>(null)
   const [notice, setNotice] = useState('')
   const [showImport, setShowImport] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
@@ -810,18 +814,35 @@ function CadastrosGenericosPage({ entity, createDialog }: {
                     Mais ações
                   </button>
                   {moreActionsOpen && (
-                    <button
-                      type="button"
-                      className="cad-secondary"
-                      onClick={() => {
-                        setMoreActionsOpen(false)
-                        setMode(null)
-                        setReclassifying(true)
-                      }}
-                    >
-                      Alterar categoria comercial
-                    </button>
+                    <></>
                   )}
+
+{moreActionsOpen && (
+  <button
+    type="button"
+    className="card-secondary"
+    onClick={() => {
+      setMoreActionsOpen(false)
+      setMode(null)
+      setClassificacaoDados(null)
+    if (selected) {
+      void carregarClassificacoes(selected.id)
+        .then((atuacoes) => {
+          setClassificacaoDados(atuacoes)
+          setClassificacaoOpen(true)
+        })
+        .catch(() => {
+          setNotice(
+            'Nao foi possivel carregar as classificacoes. Nenhuma alteracao foi realizada.'
+          )
+        })
+    }
+    }}
+  >
+    Classifica??o comercial
+  </button>
+)}
+
                 </div>
               )}
               <button className="cad-secondary" disabled={saving && Boolean(createDialog)} onClick={closeForm}>
@@ -841,7 +862,52 @@ function CadastrosGenericosPage({ entity, createDialog }: {
           </div>
         </div>
       )}
-      {reclassifying && selected && (
+
+{classificacaoOpen && selected && classificacaoDados !== null && (
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Classifica??es comerciais"
+    style={{
+      position: 'fixed',
+      inset: 0,
+      zIndex: 10000,
+      background: 'rgba(0,0,0,0.5)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 24,
+    }}
+  >
+    <div style={{
+      background: 'white',
+      borderRadius: 12,
+      padding: 24,
+      width: '100%',
+      maxWidth: 680,
+      maxHeight: '90vh',
+      overflowY: 'auto',
+    }}>
+      <ClassificacaoComercialForm
+        clienteId={selected.id}
+        clienteNome={String(selected.nome ?? '')}
+        initialValues={classificacaoDados}
+        onCancel={() => {
+          setClassificacaoOpen(false)
+          setClassificacaoDados(null)
+        }}
+        onSave={async (clienteId, atuacoes) => {
+          await salvarClassificacoes(clienteId, atuacoes)
+          setClassificacaoOpen(false)
+          setClassificacaoDados(null)
+          setNotice('Classificacoes comerciais salvas com sucesso.')
+        }}
+      />
+    </div>
+  </div>
+)}
+
+{reclassifying && selected && (
         <RevendaForm
           key={`reclassificar-${selected.id}`}
           initialValues={dadosRevendaDoCliente(selected)}

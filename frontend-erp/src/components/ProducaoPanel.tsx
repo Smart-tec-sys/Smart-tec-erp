@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   adicionarComponentePeca, avancarPeca, aprovarProducao, carregarDocumentoProducao, carregarEtiquetasLoteProducao,
-  conferirPeca,
+  conferirPeca, prepararFabricacao,
   criarProducao, liberarPedidoProducao, liberarProducao, listarProducao, obterAutorizacaoProducao,
   listarCatalogoComponentes, removerComponentePeca, salvarPeca, atualizarComponentePeca,
   statusProducao, type AtualizacaoPeca, type ComponentePecaProducao,
@@ -10,6 +10,7 @@ import {
   type AutorizacaoProducao,
 } from '../services/producao'
 import './producaoPanel.css'
+import { MapaFabricacao } from './MapaFabricacao'
 import { producaoV1Enabled } from '../services/producaoFlag'
 
 type Props = { pedidoId: number; statusVenda: string }
@@ -27,7 +28,7 @@ function ProducaoPanelHabilitado({ pedidoId, statusVenda }: Props) {
   const [erro, setErro] = useState('')
   const [confirmado, setConfirmado] = useState(false)
   const [documento, setDocumento] = useState<string | null>(null)
-  const permitida = ['ABERTO', 'FATURADO', 'CONCLUIDO'].includes(statusVenda)
+  const permitida = ['APROVADO', 'FATURADO', 'CONCLUIDO'].includes(statusVenda)
   const autorizada = permitida && Boolean(autorizacao?.aprovado_em && autorizacao.liberado_em)
   useEffect(() => {
     let cancelado = false
@@ -103,6 +104,32 @@ function ProducaoPanelHabilitado({ pedidoId, statusVenda }: Props) {
           onClick={() => void executar(() => criarProducao(pedidoId))}>Criar ordem de produção</button>
       </>}
       {ordem && <>
+        {!ordem.liberado_em && (
+          <div style={{margin:'16px 0'}}>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={ocupado || !autorizada}
+              onClick={() => {
+                if (window.confirm(
+                  'Preparar as fichas de Rolo? Confirme que as pecas sem acionamento informado sao manuais.'
+                )) {
+                  void executar(() =>
+                    prepararFabricacao(ordem.id)
+                  )
+                }
+              }}
+            >
+              Preparar fabricação
+            </button>
+            <p>
+              Recupera os tecidos e preenche
+              o acionamento manual ausente.
+              Não libera a fabricação.
+            </p>
+          </div>
+        )}
+
         <h3>OP-{String(ordem.id).padStart(6, '0')} · {ordem.status}</h3>
         <p>OP criada por {ordem.confirmado_por} em {new Date(ordem.confirmado_em).toLocaleString('pt-BR')}</p>
         <p>{ordem.liberado_em ? `OP tecnicamente liberada por ${ordem.liberado_por} em ${new Date(ordem.liberado_em).toLocaleString('pt-BR')}` : 'OP ainda não liberada após conferência técnica'}</p>
@@ -118,8 +145,43 @@ function ProducaoPanelHabilitado({ pedidoId, statusVenda }: Props) {
             if (window.confirm('Confirma a liberação técnica desta OP? Sua identidade e horário serão registrados.'))
               void executar(() => liberarProducao(ordem.id))
           }}>Liberar OP para fabricação</button>}
+        <div style={{
+          display:'flex', gap:12, flexWrap:'wrap',
+          margin:'16px 0', padding:16,
+          border:'1px solid #e1e4e8', borderRadius:10
+        }}>
+          <div style={{flex:1}}>
+            <small>Total de peças</small>
+            <h2>{ordem.pecas.length}</h2>
+          </div>
+          <div style={{flex:1}}>
+            <small>Pendências técnicas</small>
+            <h2>{ordem.pendencias.length}</h2>
+          </div>
+          <div style={{flex:1}}>
+            <small>Situação</small>
+            <h3>{ordem.liberado_em
+              ? 'LIBERADA'
+              : ordem.pendencias.length
+                ? 'PENDENTE'
+                : 'PRONTA PARA LIBERAR'}</h3>
+          </div>
+        </div>
+
+        <MapaFabricacao ordem={ordem} autorizado={autorizada} />
+
+        <details open={false}>
+          <summary style={{
+            cursor:'pointer', fontWeight:600,
+            padding:'14px 0'
+          }}>
+            Consultar fichas individuais ({ordem.pecas.length})
+          </summary>
+
         {ordem.pecas.map(peca => <FichaPeca key={`${peca.id}-${peca.versao_ficha}`}
-          peca={peca} liberada={Boolean(ordem.liberado_em)} autorizado={autorizada} ocupado={ocupado} permitida={permitida}
+          peca={peca}
+          calculo={ordem.calculos_por_peca[String(peca.pedido_item_id)]}
+          liberada={Boolean(ordem.liberado_em)} autorizado={autorizada} ocupado={ocupado} permitida={permitida}
           onSave={dados => void executar(() => salvarPeca(ordem.id, peca.id, dados))}
           onAddComponent={dados => void executar(() => adicionarComponentePeca(ordem.id, peca.id, dados))}
           onUpdateComponent={(componenteId, dados) => void executar(
@@ -131,6 +193,7 @@ function ProducaoPanelHabilitado({ pedidoId, statusVenda }: Props) {
           onReview={justificativa => void executar(() => conferirPeca(ordem.id, peca.id, justificativa))}
           onAdvance={() => void executar(() => avancarPeca(ordem.id, peca))}
           onLabel={() => void visualizar(peca.id)} />)}
+        </details>
       </>}
     </>}
     {!permitida && <p role="alert">Venda cancelada ou com situação não suportada. Fabricação bloqueada.</p>}
@@ -141,9 +204,9 @@ function ProducaoPanelHabilitado({ pedidoId, statusVenda }: Props) {
   </section>
 }
 
-function FichaPeca({ peca, liberada, autorizado, ocupado, permitida, onSave, onAddComponent,
+function FichaPeca({ peca, calculo, liberada, autorizado, ocupado, permitida, onSave, onAddComponent,
   onUpdateComponent, onRemoveComponent, onReview, onAdvance, onLabel }: {
-  peca: PecaProducao; liberada: boolean; autorizado: boolean; ocupado: boolean; permitida: boolean
+  peca: PecaProducao; calculo?: unknown; liberada: boolean; autorizado: boolean; ocupado: boolean; permitida: boolean
   onSave: (dados: AtualizacaoPeca) => void
   onAddComponent: (dados: DadosComponenteProducao) => void
   onUpdateComponent: (componenteId: number, dados: DadosComponenteProducao) => void
@@ -246,12 +309,76 @@ function FichaPeca({ peca, liberada, autorizado, ocupado, permitida, onSave, onA
     setJustificativaComponente('')
   }
 
+  const receita = calculo as {
+    fabricacao_por_peca?: {
+      componentes?: {
+        codigo: string
+        nome: string
+        quantidade: number
+        unidade: string
+        regra: string
+      }[]
+    }
+  } | undefined
+
+  const materiais =
+    receita?.fabricacao_por_peca?.componentes ?? []
+
   return <article className="producao-peca">
     <h4>{peca.codigo} · {peca.status} · ficha v{peca.versao_ficha}</h4>
     <p>{peca.modelo || 'Modelo ausente'} · {peca.tecido || 'Tecido ausente'} · {peca.cor || 'Cor ausente'}</p>
     <p>{peca.largura} m × {peca.altura} m · quantidade {peca.quantidade} · {peca.acionamento || 'Acionamento ausente'}</p>
     <p>{manual ? 'Modo manual supervisionado — composição não homologada.' : 'Modo automático — cálculos não homologados permanecem bloqueados.'}</p>
     {peca.conferido_em && <p>Conferida por {peca.conferido_por} em {new Date(peca.conferido_em).toLocaleString('pt-BR')}</p>}
+    <p><strong>Ambiente:</strong> {peca.ambiente || '-'}</p>
+
+    {peca.modo_fabricacao === 'AUTOMATICA' &&
+      materiais.length > 0 && (
+      <section style={{margin:'12px 0'}}>
+        <h5>Lista de materiais por peça</h5>
+        {!liberada && <small>
+          Simulação sujeita à validação industrial.
+        </small>}
+        <div style={{overflowX:'auto'}}>
+          <table style={{
+            width:'100%',
+            borderCollapse:'collapse',
+            fontSize:13
+          }}>
+            <thead>
+              <tr>
+                <th align="left">Material</th>
+                <th align="right">Consumo</th>
+                <th align="left">Regra</th>
+              </tr>
+            </thead>
+            <tbody>
+              {materiais.map((m,i) => (
+                <tr key={`${m.codigo}-${i}`}>
+                  <td style={{padding:8,borderBottom:'1px solid #ddd'}}>
+                    {m.nome}
+                  </td>
+                  <td style={{padding:8,textAlign:'right'}}>
+                    {Number(m.quantidade).toLocaleString(
+                      'pt-BR',{maximumFractionDigits:4}
+                    )} {m.unidade}
+                  </td>
+                  <td style={{padding:8}}>
+                    {m.regra}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )}
+
+    <details style={{margin:'12px 0'}}>
+      <summary style={{cursor:'pointer',fontWeight:600}}>
+        Ajustes técnicos e revisões
+      </summary>
+
     <label>Modo de fabricação<select value={modo} disabled={!podeEditar}
       onChange={event => setModo(event.target.value as typeof modo)}>
       {modo === 'AUTOMATICA' && <option value="AUTOMATICA">Automática existente</option>}
@@ -334,6 +461,7 @@ function FichaPeca({ peca, liberada, autorizado, ocupado, permitida, onSave, onA
           <pre>{JSON.stringify({ antes: revisao.antes, depois: revisao.depois }, null, 2)}</pre>
         </details>
       </li>)}</ol></details>}
+    </details>
     {liberada && <>
       <button type="button" className="secondary-button" disabled={ocupado || !autorizado} onClick={onLabel}>Imprimir etiqueta</button>
       {proxima && <button type="button" className="primary-button" disabled={ocupado || !permitida || !autorizado} onClick={onAdvance}>Avançar para {proxima}</button>}

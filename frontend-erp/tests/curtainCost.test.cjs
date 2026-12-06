@@ -15,7 +15,7 @@ registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx)}catch(e){if(spec
  const free=applyCurtainColor(row,[],'VERDE ESPECIAL');assert.equal(curtainKey(free,'Varejo'),key);assert.equal(free.curtain.tecidoProdutoId,3710);assert.equal(productLineSubtotal(free,'Varejo'),472)
  const fs=require('node:fs');const budget=fs.readFileSync(path.join(root,'pages/NewBudgetPage.tsx'),'utf8'),sale=fs.readFileSync(path.join(root,'pages/NewSalePage.tsx'),'utf8')
  assert.ok(budget.includes('curtainKey(p, profileLabel[profile])'));assert.ok(sale.includes('curtainKey(p,profileLabel[profile])'))
- assert.ok(budget.includes('.filter(p=>p.productId || p.curtain?.tecidoProdutoId)'))
+ assert.ok(budget.includes('.filter(p=>p.historico && !p.recalcular || p.productId || p.curtain?.tecidoProdutoId)'))
  assert.ok(budget.includes('if(!profileConfirmed)'))
  assert.ok(budget.includes('Selecione a tabela comercial'))
  for(const profile of ['CONSUMIDOR_FINAL','VAREJO','DECORADOR'])assert.ok(budget.includes(`value="${profile}"`))

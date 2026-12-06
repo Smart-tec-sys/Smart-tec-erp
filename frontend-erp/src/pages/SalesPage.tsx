@@ -13,6 +13,8 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { SaleEditDialog } from '../components/SaleEditDialog'
 import { SaleProductionDialog } from '../components/SaleProductionDialog'
+import type { FiscalDocumentType } from '../services/fiscal'
+import { SaleFiscalDialog } from '../components/SaleFiscalDialog'
 import { RowActionsMenu } from '../components/RowActionsMenu'
 import { saleProductionReason } from '../services/saleProduction'
 import {
@@ -77,6 +79,8 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
   const [editingOrder, setEditingOrder] = useState<ApiOrder | null>(null)
   const [productionSaleId, setProductionSaleId] = useState<number | null>(null)
   const closeProduction = useCallback(() => setProductionSaleId(null), [])
+  const [fiscalSale, setFiscalSale] = useState<{ id: number; type: FiscalDocumentType } | null>(null)
+  const closeFiscal = useCallback(() => setFiscalSale(null), [])
   const [actionError, setActionError] = useState('')
   const [deletingId, setDeletingId] = useState<number | null>(null)
   async function saveSaleStatus() {
@@ -298,6 +302,7 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
 
       {actionError && <div className="api-message error" role="alert">{actionError}</div>}
       {productionSaleId !== null && <SaleProductionDialog key={productionSaleId} saleId={productionSaleId} onClose={closeProduction} />}
+      {fiscalSale !== null && <SaleFiscalDialog key={`${fiscalSale.id}-${fiscalSale.type}`} saleId={fiscalSale.id} type={fiscalSale.type} onClose={closeFiscal} />}
       {statusOrder && <div className="budget-status-overlay">
         <section className="panel budget-status-dialog"
           role="dialog" aria-modal="true"
@@ -540,7 +545,7 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
           setStatusOrder(order)
         }} onViewFinance={onViewFinance ? () => onViewFinance(order.id) : undefined} onGenerateProduction={order.status === 'APROVADO' && !saleProductionReason(order) ? () => setProductionSaleId(order.id) : undefined} productionReason={order.status !== 'APROVADO'
           ? 'Somente vendas aprovadas podem iniciar producao.'
-          : saleProductionReason(order)} onDelete={() => void removeOrder(order)} busy={deletingId !== null} /></td>
+          : saleProductionReason(order)} onPrepareFiscal={type => setFiscalSale({ id: order.id, type })} onDelete={() => void removeOrder(order)} busy={deletingId !== null} /></td>
                   </tr>
                 ))}
               </tbody>

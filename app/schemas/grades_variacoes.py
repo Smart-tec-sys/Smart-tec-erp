@@ -8,7 +8,9 @@ class GradeCreate(BaseModel):
 
     # Compatibility with the existing service, without changing its PATCH contract.
     def model_dump(self, **kwargs):
-        return self.dict(**kwargs)
+        if hasattr(super(), "model_dump"):
+            return super().model_dump(**kwargs)
+        return super().dict(**kwargs)
     nome: str = Field(min_length=1, max_length=120)
     descricao: Optional[str] = None
     ativo: bool = True
@@ -28,7 +30,9 @@ class GradeUpdate(BaseModel):
 
     # Compatibility with the existing service, without changing its PATCH contract.
     def model_dump(self, **kwargs):
-        return self.dict(**kwargs)
+        if hasattr(super(), "model_dump"):
+            return super().model_dump(**kwargs)
+        return super().dict(**kwargs)
     nome: Optional[str] = Field(default=None, min_length=1, max_length=120)
     descricao: Optional[str] = None
     ativo: Optional[bool] = None
@@ -47,7 +51,9 @@ class ValorCreate(BaseModel):
 
     # Compatibility with the existing service, without changing its PATCH contract.
     def model_dump(self, **kwargs):
-        return self.dict(**kwargs)
+        if hasattr(super(), "model_dump"):
+            return super().model_dump(**kwargs)
+        return super().dict(**kwargs)
     valor: str = Field(min_length=1, max_length=150)
     ativo: bool = True
     ordem: int = Field(default=0, ge=0)
@@ -66,7 +72,9 @@ class ValorUpdate(BaseModel):
 
     # Compatibility with the existing service, without changing its PATCH contract.
     def model_dump(self, **kwargs):
-        return self.dict(**kwargs)
+        if hasattr(super(), "model_dump"):
+            return super().model_dump(**kwargs)
+        return super().dict(**kwargs)
     valor: Optional[str] = Field(default=None, min_length=1, max_length=150)
     ativo: Optional[bool] = None
     ordem: Optional[int] = Field(default=None, ge=0)

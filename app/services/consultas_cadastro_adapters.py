@@ -198,9 +198,15 @@ class BrasilApiCNPJAdapter:
             raise ConsultaCadastroError(502, "Provedor retornou um CNPJ divergente.")
 
         uf = _uf_normalizada(payload, "uf")
+        cnae = payload.get("cnae_fiscal")
+        if cnae is not None:
+            if isinstance(cnae, bool) or not re.fullmatch(r"\d{7}", str(cnae)):
+                raise ConsultaCadastroError(502, "Provedor retornou CNAE inválido.")
+            cnae = str(cnae)
         dados = {
             "razao_social": _texto(payload, "razao_social", 255),
             "nome_fantasia": _texto(payload, "nome_fantasia", 255),
+            "cnae_principal": cnae,
             "situacao_cadastral": _situacao_cnpj(payload),
             "email": (_texto(payload, "email", 255) or "").lower() or None,
             "telefone_comercial": _telefones_cnpj(payload),

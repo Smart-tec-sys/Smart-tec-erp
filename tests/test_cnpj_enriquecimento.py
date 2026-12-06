@@ -74,6 +74,17 @@ class EnriquecimentoTests(unittest.TestCase):
         result, _ = self.consultar({**self.principal, "ddd_telefone_1": "11999999999"})
         self.assertEqual(result.dados.telefone_comercial, "11999999999")
 
+    def test_cnae_principal_de_fonte_e_validado_sem_inventar(self):
+        for value in (4751201, "4751201"):
+            result, _ = self.consultar({**self.principal, "cnae_fiscal": value})
+            self.assertEqual(result.dados.cnae_principal, "4751201")
+        result, _ = self.consultar()
+        self.assertIsNone(result.dados.cnae_principal)
+        for value in (True, "123", "12345678", "ABC1234"):
+            with self.subTest(value=value), patch.object(adapters.requests, "get", return_value=resposta({**self.principal, "cnae_fiscal": value})):
+                with self.assertRaises(adapters.ConsultaCadastroError):
+                    adapters.BrasilApiCNPJAdapter().consultar(CNPJ)
+
     def test_nao_consulta_quando_completo_ou_sem_opt_in(self):
         self.assertFalse(ConsultaCNPJInput(documento=CNPJ).enriquecer_contatos)
         for opt_in, payload in (

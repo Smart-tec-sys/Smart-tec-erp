@@ -107,7 +107,15 @@ def test_salvar_reabrir_cortina_tres_tabelas(db, perfil, unitario, total):
             "budget": reaberto, "context": {"companyName": empresa["nome"], "client": cliente},
         }), ensure_ascii=False), encoding="utf-8")
     alterado = orcamento_service.atualizar(
-        db, salvo["id"], entrada.model_copy(update={"perfil_comercial": "DECORADOR"}), tenant,
+        db, salvo["id"], entrada.model_copy(update={
+            "perfil_comercial": "DECORADOR",
+            "itens": [
+                entrada.itens[0].model_copy(update={
+                    "id": item["id"],
+                    "recalcular": True,
+                })
+            ],
+        }), tenant,
     )
     assert alterado["perfil_comercial"] == "DECORADOR"
     assert alterado["total_final"] == 729
@@ -117,7 +125,7 @@ def test_salvar_reabrir_cortina_tres_tabelas(db, perfil, unitario, total):
 def test_empresa_pdf_respeita_empresa_ativa(db):
     atual = obter_empresa_atual(TenantContext(empresa_id=1), db)
     assert atual["id"] == 1 and atual["nome"] == "Empresa Ficticia - TESTE"
-    assert set(atual) == {"id", "nome", "nome_fantasia", "documento", "logo_url", "perfil_publico"}
+    assert set(atual) == {"id", "nome", "nome_fantasia", "documento", "logo_url", "perfil_publico", "padrao_pagamento_smarttec"}
     db.get(EmpresaDB, 2).status = "INATIVA"
     db.flush()
     with pytest.raises(HTTPException) as exc:

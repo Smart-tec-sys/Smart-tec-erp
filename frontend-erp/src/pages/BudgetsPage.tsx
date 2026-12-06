@@ -12,7 +12,7 @@ import type { BudgetShareChannel } from '../services/budgetShare'
 import type { ApiBudget } from '../types/budget'
 import { formatCurrency } from '../types/budget'
 
-export function BudgetsPage({ onNew, onOpen, refreshKey }: { onNew: () => void; onOpen: (id: number) => void; refreshKey: number }) {
+export function BudgetsPage({ onNew, onOpen, onOpenSale, refreshKey }: { onNew: () => void; onOpen: (id: number) => void; onOpenSale: (id: number) => void; refreshKey: number }) {
   const [data, setData] = useState<ApiBudget[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -87,7 +87,7 @@ export function BudgetsPage({ onNew, onOpen, refreshKey }: { onNew: () => void; 
     await run(budget, async () => {
       const sale = await convertBudgetToOrder(budget.id)
       setGeneratedSaleBudgetIds(current => new Set(current).add(budget.id))
-      window.alert(`Venda ${sale.numero || sale.id} gerada com sucesso.`)
+      onOpenSale(sale.id)
     })
   }
 

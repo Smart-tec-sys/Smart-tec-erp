@@ -1,0 +1,204 @@
+"""Cofre e assinatura locais, sem exportação de segredos ou transmissão."""
+import base64
+import hashlib
+import json
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+from cryptography import x509
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.x509.oid import ObjectIdentifier
+from lxml import etree
+from OpenSSL import crypto
+from signxml import XMLSigner, XMLVerifier, SignatureConfiguration, methods
+
+
+class InfraFiscalIndisponivel(RuntimeError):
+    pass
+
+
+class ProvedorAssinatura(Protocol):
+    """A3 requer agente/HSM remoto próprio, não upload de chave."""
+    def assinar(self, xml: bytes, referencia: str) -> bytes: ...
+
+
+def _b64(dado):
+    return base64.b64encode(dado).decode("ascii")
+
+
+class CofreFiscal:
+    def __init__(self):
+        try:
+            self.ativo = os.environ["FISCAL_KEY_ID"]
+            self.chaves = {k: base64.b64decode(v, validate=True)
+                           for k, v in json.loads(os.environ["FISCAL_KEYS_JSON"]).items()}
+            if not self.ativo or self.ativo not in self.chaves or any(len(k) != 32 for k in self.chaves.values()):
+                raise ValueError()
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise InfraFiscalIndisponivel("Cofre fiscal não configurado. Configure chaves externas de 256 bits.") from exc
+
+    def selar(self, dado: bytes, contexto: str):
+        nonce = os.urandom(12)
+        return {"kid": self.ativo, "nonce": _b64(nonce),
+                "dado": _b64(AESGCM(self.chaves[self.ativo]).encrypt(nonce, dado, contexto.encode()))}
+
+    def abrir(self, envelope, contexto: str):
+        try:
+            chave = self.chaves[envelope["kid"]]
+            return AESGCM(chave).decrypt(base64.b64decode(envelope["nonce"], validate=True),
+                                         base64.b64decode(envelope["dado"], validate=True), contexto.encode())
+        except (KeyError, ValueError, TypeError, InvalidTag) as exc:
+            raise InfraFiscalIndisponivel("Não foi possível abrir o certificado no contexto autorizado.") from exc
+
+
+def validar_a1(conteudo: bytes, senha: str, cnpj: str):
+    if not conteudo or len(conteudo) > 1024 * 1024 or len(senha) > 1024:
+        raise ValueError("Certificado fora dos limites permitidos.")
+    try:
+        chave, certificado, cadeia = pkcs12.load_key_and_certificates(conteudo, senha.encode())
+    except ValueError as exc:
+        raise ValueError("PKCS#12 inválido ou senha incorreta.") from exc
+    if not isinstance(chave, rsa.RSAPrivateKey) or chave.key_size < 2048 or certificado is None:
+        raise ValueError("Certificado A1 exige chave RSA de assinatura de pelo menos 2048 bits.")
+    agora = datetime.now(timezone.utc)
+    if not certificado.not_valid_before_utc <= agora <= certificado.not_valid_after_utc:
+        raise ValueError("Certificado expirado ou ainda não válido.")
+    try:
+        if certificado.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            raise ValueError("Certificado de autoridade não pode representar o emitente.")
+        if not certificado.extensions.get_extension_for_class(x509.KeyUsage).value.digital_signature:
+            raise ValueError("Certificado sem capacidade de assinatura digital.")
+        nomes = certificado.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        valores = [n.value for n in nomes.get_values_for_type(x509.OtherName)
+                   if n.type_id == ObjectIdentifier("2.16.76.1.3.3")]
+    except x509.ExtensionNotFound as exc:
+        raise ValueError("Certificado sem extensões de identificação/assinatura exigidas.") from exc
+    # O OtherName ICP-Brasil contém uma string ASN.1 com os 14 dígitos do CNPJ.
+    esperado = cnpj.encode("ascii")
+    if len(valores) != 1 or valores[0] not in (
+        b"\x0c\x0e" + esperado, b"\x13\x0e" + esperado, b"\x16\x0e" + esperado,
+    ):
+        raise ValueError("CNPJ do certificado diferente do estabelecimento.")
+    desafio = os.urandom(32)
+    certificado.public_key().verify(chave.sign(desafio, padding.PKCS1v15(), hashes.SHA256()),
+                                   desafio, padding.PKCS1v15(), hashes.SHA256())
+    _validar_cadeia(certificado, cadeia or [])
+    return chave, certificado, cadeia or []
+
+
+def _validar_cadeia(certificado, cadeia):
+    raiz, crls = os.getenv("FISCAL_ICP_ROOTS_PEM"), os.getenv("FISCAL_ICP_CRLS_PEM")
+    if not raiz or not crls:
+        raise InfraFiscalIndisponivel("Raízes ICP-Brasil e LCRs atualizadas não configuradas.")
+    try:
+        store = crypto.X509Store()
+        store.load_locations(raiz)
+        texto = Path(crls).read_bytes()
+        blocos = re.findall(b"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----", texto, re.S)
+        if not blocos:
+            raise ValueError("LCR ausente")
+        for bloco in blocos:
+            crl = x509.load_pem_x509_crl(bloco)
+            if crl.next_update_utc is None or crl.next_update_utc < datetime.now(timezone.utc):
+                raise ValueError("LCR vencida")
+            store.add_crl(crl)
+        store.set_flags(crypto.X509StoreFlags.CRL_CHECK | crypto.X509StoreFlags.CRL_CHECK_ALL |
+                        crypto.X509StoreFlags.X509_STRICT)
+        crypto.X509StoreContext(store, crypto.X509.from_cryptography(certificado),
+                               [crypto.X509.from_cryptography(c) for c in cadeia]).verify_certificate()
+    except (OSError, ValueError, crypto.Error, crypto.X509StoreContextError) as exc:
+        raise InfraFiscalIndisponivel("Cadeia ICP-Brasil/LCR não validada. Operação bloqueada.") from exc
+
+
+NFE_NS = "http://www.portalfiscal.inf.br/nfe"
+DS_NS = "http://www.w3.org/2000/09/xmldsig#"
+
+
+def ler_xml(xml: bytes):
+    if len(xml) > 2000000 or b"<!DOCTYPE" in xml.upper() or b"<!ENTITY" in xml.upper():
+        raise ValueError("XML fiscal com tamanho ou declaração não permitidos.")
+    try:
+        return etree.fromstring(xml, parser=etree.XMLParser(resolve_entities=False, no_network=True,
+                                                          load_dtd=False, huge_tree=False))
+    except etree.XMLSyntaxError as exc:
+        raise ValueError("XML fiscal malformado.") from exc
+
+
+def validar_xsd(xml: bytes, assinado=False):
+    pasta = os.getenv("FISCAL_NFE_SCHEMA_DIR")
+    if not pasta:
+        raise InfraFiscalIndisponivel("Pacote XSD oficial versionado não configurado.")
+    diretorio = Path(pasta).resolve()
+    try:
+        manifest_bytes = (diretorio / "manifest.json").read_bytes()
+        if hashlib.sha256(manifest_bytes).hexdigest() != os.getenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256"):
+            raise ValueError("Manifesto XSD não confere")
+        manifest = json.loads(manifest_bytes)
+        if not manifest["origem"].startswith(("https://www.nfe.fazenda.gov.br/", "https://dfe-portal.svrs.rs.gov.br/")):
+            raise ValueError("Origem XSD não oficial")
+        arquivos = manifest["arquivos"]
+        principal = manifest["principal_assinado" if assinado else "principal"]
+        if principal not in arquivos or not manifest["versao"]:
+            raise ValueError("Manifesto incompleto")
+        for nome, sha in arquivos.items():
+            path = (diretorio / nome).resolve()
+            if not path.is_relative_to(diretorio) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+                raise ValueError("Pacote XSD alterado")
+
+        class ResolverLocal(etree.Resolver):
+            def resolve(self, url, pubid, context):
+                path = Path(url).resolve()
+                if not path.is_relative_to(diretorio) or path.relative_to(diretorio).as_posix() not in arquivos:
+                    raise ValueError("Dependência XSD fora do manifesto")
+                return self.resolve_filename(str(path), context)
+
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+        parser.resolvers.add(ResolverLocal())
+        schema = etree.XMLSchema(etree.parse(str(diretorio / principal), parser))
+        schema.assertValid(ler_xml(xml))
+    except (OSError, KeyError, TypeError, ValueError, etree.LxmlError) as exc:
+        raise InfraFiscalIndisponivel("XML/pacote XSD inválido ou não conferido. Nenhum documento autorizado.") from exc
+    return hashlib.sha256(manifest_bytes).hexdigest()
+
+
+class AssinadorA1:
+    def __init__(self, conteudo: bytes, senha: str, cnpj: str):
+        self.chave, self.certificado, _ = validar_a1(conteudo, senha, cnpj)
+
+    def assinar(self, xml: bytes, referencia: str) -> bytes:
+        root = ler_xml(xml)
+        if root.tag != f"{{{NFE_NS}}}NFe" or root.findall(f".//{{{DS_NS}}}Signature"):
+            raise ValueError("Esperado XML NFe sem assinatura anterior.")
+        infos = root.findall(f"{{{NFE_NS}}}infNFe")
+        if len(infos) != 1 or infos[0].get("Id") != referencia or not re.fullmatch(r"NFe[0-9]{44}", referencia):
+            raise ValueError("Referência de assinatura inválida.")
+        if len(root.xpath("//*[@Id or @ID or @id]")) != 1:
+            raise ValueError("Identificadores XML ambíguos.")
+        # MOC NF-e utiliza RSA-SHA1/SHA1. Permissão limitada ao assinador NF-e,
+        # nunca aos mecanismos de cofre, fingerprints ou TLS.
+        class AssinadorNfe(XMLSigner):
+            def check_deprecated_methods(self):
+                pass
+
+        signer = AssinadorNfe(method=methods.enveloped, signature_algorithm="rsa-sha1",
+                             digest_algorithm="sha1",
+                             c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315")
+        signer.namespaces = {"ds": DS_NS}
+        cert_pem = self.certificado.public_bytes(serialization.Encoding.PEM)
+        signed = signer.sign(root, key=self.chave, cert=cert_pem, reference_uri=f"#{referencia}",
+                             id_attribute="Id")
+        config = SignatureConfiguration(
+            signature_methods=frozenset([signer.sign_alg]), digest_algorithms=frozenset([signer.digest_alg]),
+            expect_references=1, location="./",
+        )
+        verified = XMLVerifier().verify(signed, x509_cert=cert_pem, expect_config=config, id_attribute="Id")
+        if verified.signed_xml.get("Id") != referencia:
+            raise ValueError("Assinatura não cobre o documento esperado.")
+        return etree.tostring(signed, encoding="utf-8", xml_declaration=True)

@@ -43,6 +43,9 @@ export function RevendaForm({
   const current = useRef(assistido)
   const mounted = useRef(true)
   const [sugestoes, setSugestoes] = useState<Partial<FormularioRevenda>>({})
+  const [cnpjPendente, setCnpjPendente] = useState<{ documento: string; dados: Partial<FormularioRevenda>; versao: number } | null>(null)
+  const cnpjOriginal = useRef(normalizarCnpj(revenda?.documento ?? initialValues?.documento ?? ''))
+  const cnpjAplicado = useRef('')
   const [cnpjStatus, setCnpjStatus] = useState(statusInicial)
   const [cepStatus, setCepStatus] = useState(statusInicial)
   const lastCnpj = useRef('')
@@ -111,14 +114,22 @@ export function RevendaForm({
   }
   function change(campo: CampoRevenda, value: string) {
     if (savingRef.current || somenteLeitura) return
+    const anterior = current.current.valores[campo]
     atualizar(editarCampo(current.current, campo, value))
     setSugestoes(previous => { const next = { ...previous }; delete next[campo]; return next })
     setErro('')
     if (campo === 'documento' || campo === 'tipo_pessoa') {
-      requests.current.cnpj++
-      setCnpjStatus(statusInicial)
-      setSugestoes({})
-      lastCnpj.current = ''
+      const mudou = campo === 'tipo_pessoa'
+        ? anterior !== value
+        : normalizarCnpj(anterior) !== normalizarCnpj(value)
+      if (mudou) {
+        requests.current.cnpj++
+        requests.current.cep++
+        setCnpjStatus(statusInicial)
+        setCepStatus(statusInicial)
+        setCnpjPendente(null)
+        lastCnpj.current = ''
+      }
     }
     if (campo === 'cep') {
       requests.current.cep++
@@ -158,28 +169,35 @@ export function RevendaForm({
         && (!current.current.valores.nome.trim() || current.current.origens.nome === 'cnpj')) {
         dados.nome = dados.nome_fantasia || dados.razao_social
       }
-      const applied = aplicarConsulta(current.current, dados, origem, snapshot.versao)
-      atualizar(applied.estado)
-      setSugestoes(previous => ({ ...previous, ...applied.sugestoes }))
+      const baseCnpj = cnpjAplicado.current || cnpjOriginal.current
+      const exigeConfirmacao = cnpj && ((Boolean(revenda) && baseCnpj !== key) || (Boolean(baseCnpj) && baseCnpj !== key))
+      if (exigeConfirmacao) {
+        setCnpjPendente({ documento: key, dados, versao: snapshot.versao })
+      } else {
+        const applied = aplicarConsulta(current.current, dados, origem, snapshot.versao, cnpj)
+        atualizar(applied.estado)
+        if (cnpj) cnpjAplicado.current = key
+        else setSugestoes(previous => ({ ...previous, ...applied.sugestoes }))
+      }
       const ausentes = cnpj
         ? (['nome_fantasia', 'email', 'telefone', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'cidade', 'estado'] as const)
           .filter(campo => !dados[campo]?.trim()).map(campo => labels[campo])
         : []
       setStatus({
         ...statusInicial,
-        mensagem: `Dados consultados em ${response.fonte}. Revise antes de salvar.${ausentes.length
+        mensagem: exigeConfirmacao ? 'O CNPJ consultado difere do cadastro anterior. Os dados existentes foram preservados; confirme antes de substituí-los.' : `Dados consultados em ${response.fonte}. Revise antes de salvar.${ausentes.length
           ? ` A fonte não informou: ${ausentes.join(', ')}. Complete apenas o que for necessário.` : ''}${
           Object.values(response.fontes_campos ?? {}).includes('cnpja')
-            ? ' Contatos ausentes complementados pela CNPJá; campos manuais foram preservados.' : ''
+            ? ' Contatos ausentes complementados pela CNPJá.' : ''
         }${response.avisos?.length ? ` ${response.avisos.join(' ')}` : ''}`,
       })
     } catch (error) {
-      if (validaResposta()) setStatus({ ...statusInicial, erro: `${error instanceof Error ? error.message : 'Consulta indisponível.'} Você pode continuar o cadastro manualmente.` })
+      if (validaResposta()) setStatus({ ...statusInicial, erro: `${error instanceof Error ? error.message : 'Consulta indisponível.'} Você pode continuar o cadastro manualmente.${cnpj ? ' Para tentar novamente, altere e informe o CNPJ outra vez.' : ''}` })
     }
   }
 
   useEffect(() => {
-    if (disabled || !consultasExternas || form.tipo_pessoa !== 'JURIDICA' || assistido.origens.documento !== 'manual' || !cnpjValido(form.documento)) return
+    if (disabled || !consultasExternas || form.tipo_pessoa !== 'JURIDICA' || assistido.origens.documento !== 'manual' || !/^\d{14}$/.test(normalizarCnpj(form.documento)) || !cnpjValido(form.documento)) return
     const timer = setTimeout(() => { void consultar('cnpj') }, 500)
     return () => clearTimeout(timer)
   }, [form.documento, form.tipo_pessoa, disabled])
@@ -219,6 +237,7 @@ export function RevendaForm({
     setSaving(true)
     setErro('')
     requests.current.cnpj++; requests.current.cep++
+    setCnpjPendente(null)
     try {
       const payload = payloadDaRevenda(current.current.valores)
       const result = onSubmit
@@ -262,7 +281,7 @@ export function RevendaForm({
       {status.carregando && <span><Loader2 size={14} className="spinning" /> Consultando {origem.toUpperCase()}...</span>}
       {status.mensagem && <p>{status.mensagem}</p>}
       {status.erro && <p className="revenda-warning" role="status">{status.erro}</p>}
-      {!somenteLeitura && consultasExternas && <button type="button" className="cad-secondary" disabled={saving || status.carregando}
+      {origem === 'cep' && !somenteLeitura && consultasExternas && <button type="button" className="cad-secondary" disabled={saving || status.carregando}
         onClick={() => void consultar(origem, true)}>{status.erro || status.mensagem ? 'Consultar novamente' : `Consultar ${origem.toUpperCase()}`}</button>}
     </div>
   }
@@ -284,6 +303,16 @@ export function RevendaForm({
           {field('nome_fantasia', 'Nome fantasia')}{field('razao_social', 'Razão social')}
           {field('email', 'E-mail', undefined, 255, 'email')}{field('situacao_cadastral', 'Situação cadastral (fonte CNPJ)', undefined, 100)}
         </div>{form.tipo_pessoa === 'JURIDICA' && consultaStatus(cnpjStatus, 'cnpj')}</section>
+        {cnpjPendente && !somenteLeitura && <section className="revenda-suggestions" aria-label="Confirmar alteração de CNPJ">
+          <p>Aplicar os dados consultados para o CNPJ {cnpjPendente.documento}? Os campos alterados durante a consulta serão preservados.</p>
+          <button type="button" className="cad-secondary" disabled={saving} onClick={() => {
+            atualizar(aplicarConsulta(current.current, cnpjPendente.dados, 'cnpj', cnpjPendente.versao, true).estado)
+            cnpjAplicado.current = cnpjPendente.documento
+            setCnpjPendente(null)
+            setCnpjStatus({ ...statusInicial, mensagem: 'Dados consultados aplicados. Revise antes de salvar.' })
+          }}>Aplicar dados do CNPJ</button>
+          <button type="button" className="cad-secondary" disabled={saving} onClick={() => setCnpjPendente(null)}>Manter dados atuais</button>
+        </section>}
         {hasSugestoes && !somenteLeitura && <section className="revenda-suggestions" aria-label="Sugestões da consulta">
           <h3 className="commercial-title">Dados preservados</h3><p>Seus campos não foram substituídos. Aplique uma sugestão somente se desejar.</p>
           {(Object.keys(sugestoes) as CampoRevenda[]).map(campo => <div key={campo}>

@@ -51,6 +51,9 @@ class ImportacaoTabela(BaseModel):
     amostra: list[list[str]]
     vinculados: int = 0
     sem_vinculo: int = 0
+    configuracao_detectada: ImportacaoConfiguracao | None = None
+    campos_obrigatorios_pendentes: list[str] = Field(default_factory=list)
+    avisos_identificacao: list[str] = Field(default_factory=list)
 
 
 class ImportacaoLinha(BaseModel):

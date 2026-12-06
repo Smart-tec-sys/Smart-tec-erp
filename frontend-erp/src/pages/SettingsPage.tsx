@@ -4,12 +4,15 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { useAuthSession, useRefreshAuthSession } from '../components/AuthGate'
 import { authEnabled, getApiAuthHeaders } from '../services/auth'
 import { getCurrentCompany, updateCurrentCompany, type CurrentCompany, type CompanyPublicProfile } from '../services/api'
+import { cnpjValido, consultarCnpj, normalizarCnpj, type DadosConsultaCnpj } from '../services/cadastroConsultas'
+import { applyCompanyCnpj, changeCompanyField, companyLookupLabels, type CompanyLookupField } from '../services/companyCnpj'
 
 const publicFields: Array<{ key: keyof CompanyPublicProfile; label: string; max: number; type?: string }> = [
   { key: 'logradouro', label: 'Logradouro', max: 255 }, { key: 'numero', label: 'Número', max: 30 },
   { key: 'complemento', label: 'Complemento', max: 150 }, { key: 'bairro', label: 'Bairro', max: 100 },
   { key: 'cidade', label: 'Cidade', max: 100 }, { key: 'estado', label: 'UF', max: 2 },
-  { key: 'cep', label: 'CEP', max: 9 }, { key: 'telefone_comercial', label: 'Telefone comercial', max: 30, type: 'tel' },
+  { key: 'cep', label: 'CEP', max: 9 }, { key: 'cnae_principal', label: 'CNAE principal (7 dígitos)', max: 7 },
+  { key: 'telefone_comercial', label: 'Telefone comercial', max: 30, type: 'tel' },
   { key: 'telefone_celular', label: 'Celular / WhatsApp', max: 30, type: 'tel' },
   { key: 'email', label: 'E-mail comercial', max: 255, type: 'email' }, { key: 'site', label: 'Site', max: 255 },
 ]
@@ -32,26 +35,52 @@ export function SettingsPage() {
   const [profileMessage, setProfileMessage] = useState('')
   const activeCompanyId = authSession?.empresa.id
   const profileGeneration = useRef(0)
+  const profileRef = useRef<CurrentCompany | null>(null)
+  const consultaGeneration = useRef(0)
+  const fieldRevisions = useRef<Partial<Record<CompanyLookupField, number>>>({})
+  const [consulting, setConsulting] = useState(false)
+  const [pendingCnpj, setPendingCnpj] = useState<{ document: string; snapshot: CurrentCompany; data: DadosConsultaCnpj; revisions: Partial<Record<CompanyLookupField, number>> } | null>(null)
+  const originalCnpj = useRef('')
+  const lastCnpj = useRef('')
+  const documentEdited = useRef(false)
+
+  function updateProfile(next: CurrentCompany) {
+    profileRef.current = next
+    setProfile(next)
+  }
 
   useEffect(() => {
     const generation = ++profileGeneration.current
     let cancelled = false
     setProfileLoading(true)
     setProfile(null)
+    profileRef.current = null
+    consultaGeneration.current++
+    setConsulting(false)
+    setPendingCnpj(null)
+    lastCnpj.current = ''
+    documentEdited.current = false
+    fieldRevisions.current = {}
     setProfileError('')
     setProfileMessage('')
     void getCurrentCompany().then(data => {
-      if (!cancelled && generation === profileGeneration.current) setProfile(data)
+      if (!cancelled && generation === profileGeneration.current) {
+        originalCnpj.current = normalizarCnpj(data.documento ?? '')
+        updateProfile(data)
+      }
     }).catch(err => {
       if (!cancelled) setProfileError(err instanceof Error ? err.message : String(err))
     }).finally(() => { if (!cancelled) setProfileLoading(false) })
-    return () => { cancelled = true; profileGeneration.current++ }
+    return () => { cancelled = true; profileGeneration.current++; consultaGeneration.current++ }
   }, [activeCompanyId])
 
   async function handleSaveCompany(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!profile || profileSaving) return
     const generation = profileGeneration.current
+    consultaGeneration.current++
+    setConsulting(false)
+    setPendingCnpj(null)
     setProfileSaving(true)
     setProfileError('')
     setProfileMessage('')
@@ -63,13 +92,73 @@ export function SettingsPage() {
         perfil_publico: profile.perfil_publico,
       }, profile.id)
       if (generation !== profileGeneration.current) return
-      setProfile(updated)
+      updateProfile(updated)
+      originalCnpj.current = normalizarCnpj(updated.documento ?? '')
+      documentEdited.current = false
       setProfileMessage('Dados públicos da empresa salvos. Os próximos PDFs usarão estas informações.')
       if (authEnabled) await refreshAuthSession()
     } catch (err) {
       if (generation === profileGeneration.current) setProfileError(err instanceof Error ? err.message : String(err))
     } finally { setProfileSaving(false) }
   }
+
+  function editCompany(field: CompanyLookupField, value: string) {
+    if (!profileRef.current) return
+    fieldRevisions.current[field] = (fieldRevisions.current[field] ?? 0) + 1
+    updateProfile(changeCompanyField(profileRef.current, field, value))
+  }
+
+  function applyResult(snapshot: CurrentCompany, data: DadosConsultaCnpj, revisions: Partial<Record<CompanyLookupField, number>>) {
+    const current = profileRef.current
+    if (!current) return
+    const changed: Partial<Record<CompanyLookupField, boolean>> = {}
+    for (const field of Object.keys(companyLookupLabels) as CompanyLookupField[])
+      changed[field] = (revisions[field] ?? 0) !== (fieldRevisions.current[field] ?? 0)
+    const result = applyCompanyCnpj(snapshot, current, data, changed)
+    updateProfile(result.profile)
+    if (result.invalid.length) setProfileError(`Valores excedem o limite e não foram aplicados: ${result.invalid.map(field => companyLookupLabels[field]).join(', ')}.`)
+  }
+
+  async function handleCnpjLookup() {
+    const snapshot = profileRef.current
+    if (!snapshot || profileSaving) return
+    const document = normalizarCnpj(snapshot.documento ?? '')
+    if (!/^\d{14}$/.test(document) || !cnpjValido(document) || lastCnpj.current === document) return
+    lastCnpj.current = document
+    const requestId = ++consultaGeneration.current
+    const generation = profileGeneration.current
+    const revisions = { ...fieldRevisions.current }
+    setConsulting(true)
+    setPendingCnpj(null)
+    setProfileError('')
+    setProfileMessage('')
+    try {
+      const response = await consultarCnpj(document)
+      const current = profileRef.current
+      if (!current || generation !== profileGeneration.current || requestId !== consultaGeneration.current ||
+          current.id !== snapshot.id || normalizarCnpj(current.documento ?? '') !== document) return
+      if (originalCnpj.current !== document) {
+        setPendingCnpj({ document, snapshot, data: response.dados, revisions })
+        setProfileMessage('O CNPJ consultado difere do cadastro original. Os dados existentes foram preservados; confirme antes de substituí-los.')
+      } else {
+        applyResult(snapshot, response.dados, revisions)
+        setProfileMessage(`Dados consultados em ${response.fonte}. Revise antes de salvar.${response.avisos?.length ? ` ${response.avisos.join(' ')}` : ''}`)
+      }
+    } catch (err) {
+      if (generation === profileGeneration.current && requestId === consultaGeneration.current)
+        setProfileError(`${err instanceof Error ? err.message : 'Consulta indisponível.'} O preenchimento manual continua disponível. Para tentar novamente, altere e informe o CNPJ outra vez.`)
+    } finally {
+      if (generation === profileGeneration.current && requestId === consultaGeneration.current) setConsulting(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!documentEdited.current || profileSaving || !profile) return
+    const document = normalizarCnpj(profile.documento ?? '')
+    if (!/^\d{14}$/.test(document) || !cnpjValido(document)) return
+    const timer = setTimeout(() => { void handleCnpjLookup() }, 500)
+    return () => clearTimeout(timer)
+  }, [profile?.documento, profile?.id, profileSaving])
 
 
   const company = authSession?.empresa
@@ -189,17 +278,37 @@ export function SettingsPage() {
             <p>Preencha somente os dados públicos que devem aparecer no cabeçalho dos orçamentos.</p>
             <div className="settings-company-grid">
               <label className="field"><span>Razão social</span><input className={commercialDisplayText(profile.nome) === profile.nome.toLocaleUpperCase('pt-BR') ? 'commercial-name' : undefined} required maxLength={255} value={profile.nome}
-                disabled={profileSaving} onChange={event => setProfile({ ...profile, nome: event.target.value })} /></label>
+                disabled={profileSaving} onChange={event => editCompany('nome', event.target.value)} /></label>
               <label className="field"><span>Nome fantasia</span><input className={commercialDisplayText(profile.nome_fantasia ?? '') === (profile.nome_fantasia ?? '').toLocaleUpperCase('pt-BR') ? 'commercial-name' : undefined} maxLength={255} value={profile.nome_fantasia ?? ''}
-                disabled={profileSaving} onChange={event => setProfile({ ...profile, nome_fantasia: event.target.value })} /></label>
+                disabled={profileSaving} onChange={event => editCompany('nome_fantasia', event.target.value)} /></label>
               <label className="field"><span>CPF / CNPJ</span><input maxLength={50} value={profile.documento ?? ''}
-                disabled={profileSaving} onChange={event => setProfile({ ...profile, documento: event.target.value })} /></label>
+                disabled={profileSaving} onChange={event => {
+                  if (normalizarCnpj(profile.documento ?? '') !== normalizarCnpj(event.target.value)) {
+                    consultaGeneration.current++; setConsulting(false); setPendingCnpj(null); setProfileMessage(''); setProfileError('')
+                    lastCnpj.current = ''
+                  }
+                  documentEdited.current = true
+                  updateProfile({ ...profile, documento: event.target.value })
+                }} /></label>
               {publicFields.map(field => <label className="field" key={field.key}>
                 <span>{field.label}</span><input className={['logradouro', 'numero', 'complemento', 'bairro', 'cidade', 'estado'].includes(field.key) && commercialDisplayText(profile.perfil_publico[field.key] ?? '') === (profile.perfil_publico[field.key] ?? '').toLocaleUpperCase('pt-BR') ? 'commercial-address' : undefined} type={field.type ?? 'text'} maxLength={field.max}
                   disabled={profileSaving} value={profile.perfil_publico[field.key] ?? ''}
-                  onChange={event => setProfile({ ...profile, perfil_publico: { ...profile.perfil_publico, [field.key]: event.target.value } })} />
+                  onChange={event => {
+                    if (field.key in companyLookupLabels) editCompany(field.key as CompanyLookupField, event.target.value)
+                    else updateProfile({ ...profile, perfil_publico: { ...profile.perfil_publico, [field.key]: event.target.value } })
+                  }} />
               </label>)}
             </div>
+            {consulting && <p role="status">Consultando CNPJ...</p>}
+            {pendingCnpj && <div className="revenda-suggestions" aria-label="Confirmar alteração de CNPJ">
+              <p>Aplicar os dados consultados para o CNPJ {pendingCnpj.document}? Os campos alterados durante a consulta serão preservados.</p>
+              <button type="button" className="cad-secondary" disabled={profileSaving} onClick={() => {
+                applyResult(pendingCnpj.snapshot, pendingCnpj.data, pendingCnpj.revisions)
+                setPendingCnpj(null)
+                setProfileMessage('Dados consultados aplicados. Revise antes de salvar.')
+              }}>Aplicar dados do CNPJ</button>
+              <button type="button" className="cad-secondary" onClick={() => setPendingCnpj(null)}>Manter dados atuais</button>
+            </div>}
             {profileMessage && <div className="settings-message" role="status">{profileMessage}</div>}
             <button type="submit" className="profile-secondary-button" disabled={profileSaving}>
               {profileSaving ? 'Salvando...' : 'Salvar dados da empresa'}

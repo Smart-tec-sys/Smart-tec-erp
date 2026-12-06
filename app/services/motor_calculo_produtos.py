@@ -152,7 +152,7 @@ def _calcular_rolo(modelo: str, largura: float, altura: float, quantidade_produt
 
     _add(resultado, _pegar(catalogo, "tecido"), "Tecido", "Largura -3cm x altura +15cm", qtd_tecido_m2, "M²", perda_tecido)
     _add(resultado, tubo, "Tubo", "Largura -2,5cm", qtd_linear_tubo_base, "ML")
-    _add(resultado, _pegar(catalogo, "fita_tubo"), "Fita tubo", "Fita dupla face 2,5 • largura -2,5cm", qtd_linear_tubo_base, "ML")
+    _add(resultado, _pegar(catalogo, "fita_tubo"), "Fita tubo", "Fita dupla face 2,5 • largura -3cm", qtd_linear_fita_base, "ML")
     _add(resultado, _pegar(catalogo, "base", "perfil"), "Perfil/Base", "Base chata/cônica • largura -2,5cm", qtd_linear_tubo_base, "ML")
     _add(resultado, _pegar(catalogo, "fita_base"), "Fita base", "Fita plástica 1,5 • largura -3cm", qtd_linear_fita_base, "ML")
     _add(resultado, _pegar(catalogo, "espaguete_base"), "Espaguete base", "Espaguete 3mm • largura -3cm", qtd_linear_fita_base, "ML")

@@ -29,6 +29,7 @@ export function aplicarConsulta<K extends string>(
   dados: Partial<Record<K, string>>,
   origem: 'cnpj' | 'cep',
   versaoInicio: number,
+  substituirPreenchidos = false,
 ): { estado: EstadoAssistido<K>; sugestoes: Partial<Record<K, string>> } {
   const next = { ...estado, valores: { ...estado.valores }, origens: { ...estado.origens }, revisoes: { ...estado.revisoes } }
   const sugestoes: Partial<Record<K, string>> = {}
@@ -38,7 +39,7 @@ export function aplicarConsulta<K extends string>(
     if ((estado.revisoes[campo] ?? 0) > versaoInicio) continue
     const protegido = estado.origens[campo] === 'manual' || estado.origens[campo] === 'salvo'
       || (estado.valores[campo] !== '' && estado.origens[campo] == null)
-    if (protegido) {
+    if (protegido && !substituirPreenchidos) {
       sugestoes[campo] = valor
     } else {
       next.versao += 1

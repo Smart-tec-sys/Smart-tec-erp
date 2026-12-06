@@ -21,6 +21,51 @@ registerHooks({
 })
 ;(async () => {
   const { transformWithOxc } = await import('vite')
+
+  const testEnv = JSON.stringify({
+    VITE_AUTH_MODE: 'dev',
+    VITE_API_URL: 'http://127.0.0.1:1',
+    DEV: true,
+    PROD: false,
+    MODE: 'test',
+    BASE_URL: '/'
+  })
+
+  globalThis.fetch = async () => {
+    throw new Error('HTTP externo bloqueado neste teste')
+  }
+
+  async function prepareModules(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const filename = path.join(directory, entry.name)
+
+      if (entry.isDirectory()) {
+        await prepareModules(filename)
+        continue
+      }
+
+      if (!/\.tsx?$/.test(filename) || filename.endsWith('.d.ts')) continue
+
+      const moduleUrl = pathToFileURL(filename).href
+
+      if (compiled.has(moduleUrl)) continue
+
+      const source = fs.readFileSync(filename, 'utf8')
+        .replaceAll('import.meta.env', '(' + testEnv + ')')
+
+      const result = await transformWithOxc(
+        source,
+        filename,
+        { jsx: { runtime: 'automatic' } }
+      )
+
+      compiled.set(moduleUrl, result.code)
+    }
+  }
+
+
+  await prepareModules(path.join(__dirname, '../src'))
+
   const root = path.join(__dirname, '..')
   const url = file => pathToFileURL(path.join(root, file)).href
   compiled.set(url('src/services/auth.ts'), `export const getApiAuthHeaders=async()=>({'X-Empresa-ID':'7',Authorization:'Bearer TEST_ONLY'});`)
@@ -58,8 +103,8 @@ registerHooks({
     assert.equal(renderToStaticMarkup(React.createElement(ProducaoPanel,{pedidoId:1,statusVenda:'ABERTO'})),'')
     assert.equal(calls.length,0)
     const sale=fs.readFileSync(path.join(root,'src/pages/SaleDetailPage.tsx'),'utf8')
-    assert.match(sale,/producaoV1Enabled && <button/)
-    assert.match(sale,/producaoV1Enabled && producaoAberta && <ProducaoPanel/)
+    assert.match(sale,/saleProductionEnabled && <button/)
+    assert.match(sale,/saleProductionEnabled && !saleProductionReason\(order\) && producaoAberta && <ProducaoPanel/)
     console.log('Produção desligada: painel vazio, controles ocultos, todos os serviços bloqueados e zero HTTP.')
     return
   }

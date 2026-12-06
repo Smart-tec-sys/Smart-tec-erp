@@ -1,4 +1,4 @@
-"""Importação GestãoClick com mapeamento explícito, isolamento e lote atômico.
+"""Importação de clientes com identificação de colunas, isolamento e lote atômico.
 
 Complementa apenas campos vazios após correspondência segura e opção explícita.
 O arquivo é reprocessado na confirmação;
@@ -27,6 +27,7 @@ from app.schemas.cliente_importacao import (
     ImportacaoRelatorio, ImportacaoTabela,
 )
 from app.schemas.consultas_cadastro import cnpj_valido, normalizar_cnpj
+from app.services.cliente_importacao_identificacao import conferir_identidade_declarada, identificar_colunas
 from app.tenant.context import TenantContext
 from app.tenant.isolation import require_tenant
 
@@ -231,9 +232,27 @@ def ler_tabela(content: bytes, filename: str, config: ImportacaoConfiguracao):
         raise ValueError("XLSX inválido ou corrompido. Exporte a planilha novamente.") from exc
 
 
+def _identificar_tabela(tabela, config):
+    detected, pending, warnings = identificar_colunas(
+        tabela.colunas, tabela.linhas, config, _cpf_valido, cnpj_valido)
+    detected.aba = tabela.aba
+    if tabela.separador is not None:
+        detected.separador = tabela.separador
+    return detected, {"configuracao_detectada": detected,
+                      "campos_obrigatorios_pendentes": pending,
+                      "avisos_identificacao": warnings}
+
+
 def inspecionar(content, filename, config, tenant):
     require_tenant(tenant)
-    return ImportacaoTabela(**ler_tabela(content, filename, config).resumo())
+    if Path(filename or "").suffix.lower() == ".zip":
+        principal, automatic, _, _ = preparar_backup(content, config)
+        tabela = ler_tabela(*principal, automatic)
+        _, identificacao = _identificar_tabela(tabela, automatic)
+        return ImportacaoTabela(**tabela.resumo(), **identificacao)
+    tabela = ler_tabela(content, filename, config)
+    _, identificacao = _identificar_tabela(tabela, config)
+    return ImportacaoTabela(**tabela.resumo(), **identificacao)
 
 
 def _chave_nome(value):
@@ -255,6 +274,9 @@ def _normalizar_dados(values, config, dados_preparados=None):
     dados = dict(dados_preparados) if dados_preparados is not None else {
         field: " ".join(values[index].split()) or None for field, index in config.mapeamento.items()}
     erros, avisos = [], []
+    typed_documents_valid = all(
+        not dados.get(field) or validator(normalizar_cnpj(dados[field]))
+        for field, validator in (("cpf", _cpf_valido), ("cnpj", cnpj_valido)))
     documents = [value for value in (dados.get("documento"), dados.pop("cpf", None), dados.pop("cnpj", None)) if value]
     if len({normalizar_cnpj(value) for value in documents}) > 1:
         erros.append("CPF e CNPJ/documento conflitantes na mesma linha. Revise as colunas de documento.")
@@ -270,9 +292,11 @@ def _normalizar_dados(values, config, dados_preparados=None):
         if value and (len(value) > limits.get(campo, 100) or any(ord(char) < 32 for char in value)):
             erros.append(f"Campo {campo} contém caracteres inválidos ou excede o tamanho permitido.")
     document = dados.get("documento")
+    document_valid = False
     if document:
         normalized = normalizar_cnpj(document)
-        if not (_cpf_valido(normalized) or cnpj_valido(normalized)):
+        document_valid = typed_documents_valid and (_cpf_valido(normalized) or cnpj_valido(normalized))
+        if not document_valid:
             erros.append("CPF/CNPJ inválido. Confira dígitos verificadores e zeros à esquerda; use texto no XLSX.")
         dados["documento"] = normalized or document
     else:
@@ -283,8 +307,8 @@ def _normalizar_dados(values, config, dados_preparados=None):
     if raw_tipo and raw_tipo not in tipos:
         erros.append("Tipo inválido: use Física/PF ou Jurídica/PJ, ou desmapeie a coluna.")
     inferred = "Jurídica" if len(dados.get("documento") or "") == 14 else "Física"
-    dados["tipo"] = tipos.get(raw_tipo) or (inferred if document else config.tipo_padrao)
-    if document and raw_tipo in tipos and dados["tipo"] != inferred:
+    dados["tipo"] = tipos.get(raw_tipo) or (inferred if document_valid else config.tipo_padrao)
+    if document_valid and raw_tipo in tipos and dados["tipo"] != inferred:
         erros.append("Tipo de cliente incompatível com CPF/CNPJ.")
     email = dados.get("email")
     if email:
@@ -470,11 +494,12 @@ def _previa_hash(content, filename, config, empresa_id, enderecos=None, contatos
 def previa(db: Session, content, filename, config, tenant: TenantContext, enderecos=None, contatos=None, bloquear=False):
     empresa_id = require_tenant(tenant)
     tabela = ler_tabela(content, filename, config)
-    if "nome" not in config.mapeamento:
-        raise ValueError("Mapeie a coluna Nome antes de gerar a prévia.")
+    config, identificacao = _identificar_tabela(tabela, config)
+    if identificacao["campos_obrigatorios_pendentes"]:
+        raise ValueError("Não foi possível identificar o Nome com segurança. Selecione a coluna Nome antes de gerar a prévia.")
     _validar_colunas(tabela, config, CLIENTE_CAMPOS | {"cpf", "cnpj"})
     fontes, groups, ocorrencias = _fontes_auxiliares(tabela, config, enderecos, contatos)
-    fontes["clientes"] = ImportacaoTabela(**tabela.resumo())
+    fontes["clientes"] = ImportacaoTabela(**tabela.resumo(), **identificacao)
     # get_all() legado esconde falhas retornando []; aqui uma falha bloqueia a importação.
     query = db.query(ClienteDB).filter(ClienteDB.empresa_id == empresa_id).populate_existing()
     if bloquear:
@@ -486,7 +511,11 @@ def previa(db: Session, content, filename, config, tenant: TenantContext, endere
         codigo = values[config.codigo_cliente].strip() if config.codigo_cliente is not None else None
         dados, conflitos, avisos_aux = _agregar_auxiliares(_mapear(values, config.mapeamento), codigo, groups)
         originais = dict(dados)
+        erros_identidade, originais_identidade = conferir_identidade_declarada(
+            tabela.colunas, values, config, _cpf_valido, cnpj_valido)
+        originais.update(originais_identidade)
         dados, erros, avisos = _normalizar_dados(values, config, dados)
+        erros.extend(erros_identidade)
         if groups and not codigo:
             conflitos.append("Código do cliente ausente: não é possível relacionar os arquivos auxiliares.")
         preparados.append((numero, codigo, dados, erros, conflitos, avisos + avisos_aux, originais))
@@ -562,7 +591,7 @@ def previa(db: Session, content, filename, config, tenant: TenantContext, endere
     plano = {"linhas": [{"linha": row.linha, "status": row.status, "id": row.cliente_existente_id,
                          "campos": row.campos_complementar} for row in linhas], "candidatos": snapshots,
              "ocorrencias": ocorrencias}
-    return ImportacaoPrevia(**tabela.resumo(),
+    return ImportacaoPrevia(**tabela.resumo(), **identificacao,
         previa_hash=_previa_hash(content, filename, config, empresa_id, enderecos, contatos, plano),
         inserir=sum(row.status == "inserir" for row in linhas),
         complementar=sum(row.status == "complementar" for row in linhas),

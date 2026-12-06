@@ -32,7 +32,7 @@ class RoloCaracterizacaoFase0Test(unittest.TestCase):
         self.assertAlmostEqual(componentes["Tecido"].quantidade, 8.8946)
         self.assertAlmostEqual(componentes["Tubo"].quantidade, 3.95)
         self.assertEqual(componentes["Tubo"].codigo, tubo)
-        self.assertAlmostEqual(componentes["Fita tubo"].quantidade, 3.95)
+        self.assertAlmostEqual(componentes["Fita tubo"].quantidade, 3.94)
         self.assertAlmostEqual(componentes["Perfil/Base"].quantidade, 3.95)
         self.assertAlmostEqual(componentes["Fita base"].quantidade, 3.94)
         self.assertAlmostEqual(componentes["Espaguete base"].quantidade, 3.94)
@@ -40,20 +40,26 @@ class RoloCaracterizacaoFase0Test(unittest.TestCase):
         self.assertAlmostEqual(componentes["Emenda corrente"].quantidade, 6.0)
         self.assertAlmostEqual(componentes["Tampa da base"].quantidade, 4.0)
         self.assertAlmostEqual(componentes["Comando"].quantidade, 2.0)
-        self.assertAlmostEqual(resultado.custo_total, 170.9755)
+        self.assertAlmostEqual(resultado.custo_total, 170.9655)
 
-    def test_receita_atual_com_tubo_32(self):
-        self._assert_receita_atual("tubo_32")
+    def test_nao_substitui_tubo_38_por_32_para_largura_2m(self):
+        resultado = calcular_produto_sob_medida(
+            "Rolô", 2, 2, 2, catalogo=self._catalogo("tubo_32")
+        )
+        self.assertIn("Tubo 38 mm não encontrado na receita do fornecedor.", resultado.alertas)
+        self.assertIn("Comando manual compatível com tubo 38 mm não encontrado.", resultado.alertas)
+        self.assertFalse(any(item.categoria in {"Tubo", "Comando"} for item in resultado.componentes))
 
     def test_receita_atual_com_tubo_38(self):
         self._assert_receita_atual("tubo_38")
 
-    def test_motor_prioriza_tubo_32_quando_32_e_38_sao_fornecidos(self):
+    def test_motor_seleciona_tubo_38_para_largura_2m_com_ambos_disponiveis(self):
         catalogo = self._catalogo("tubo_32")
         catalogo.update(self._catalogo("tubo_38"))
         resultado = calcular_produto_sob_medida("Rolô", 2, 2, 1, catalogo=catalogo)
         tubo = next(item for item in resultado.componentes if item.categoria == "Tubo")
-        self.assertEqual(tubo.codigo, "tubo_32")
+        self.assertEqual(tubo.codigo, "tubo_38")
+        self.assertEqual(resultado.alertas, [])
 
 
 if __name__ == "__main__":

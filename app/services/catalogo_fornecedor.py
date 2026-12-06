@@ -1,0 +1,118 @@
+"""Calculo comercial de produtos adquiridos de fornecedores."""
+from decimal import Decimal, ROUND_HALF_UP
+
+CHAVE_CATALOGOS = "catalogos_fornecedores_v1"
+
+
+def decimal_positivo(valor):
+    n = Decimal(str(valor))
+    if not n.is_finite() or n <= 0:
+        raise ValueError("Valor deve ser positivo.")
+    return n
+
+
+def calcular_custo_liquido(preco_bruto, descontos):
+    custo = decimal_positivo(preco_bruto)
+
+    for desconto in descontos:
+        d = Decimal(str(desconto))
+        if not d.is_finite() or not 0 <= d < 100:
+            raise ValueError("Desconto invalido.")
+        custo *= 1 - d / 100
+
+    return custo
+
+
+def calcular_produto_fornecedor(
+    produto, descontos, largura, altura,
+    quantidade, multiplicador
+):
+    qtd = decimal_positivo(quantidade)
+
+    if qtd != qtd.to_integral_value():
+        raise ValueError("Quantidade deve ser inteira.")
+
+    modalidade = produto["modalidade"]
+
+    if modalidade == "FORNECEDOR_SOB_MEDIDA":
+        if produto["unidade"] != "M2":
+            raise ValueError("Unidade ainda nao suportada.")
+
+        l = decimal_positivo(largura)
+        a = decimal_positivo(altura)
+        area = l * a
+
+        minimo = decimal_positivo(
+            produto["area_minima_m2"]
+        )
+
+        base = max(area, minimo) * qtd
+
+    elif modalidade == "FORNECEDOR_PRONTO":
+        if produto["unidade"] != "UN":
+            raise ValueError("Unidade ainda nao suportada.")
+
+        area = Decimal("0")
+        base = qtd
+
+    else:
+        raise ValueError("Modalidade invalida.")
+
+    custo = calcular_custo_liquido(
+        produto["preco_bruto"], descontos
+    )
+
+    preco = (
+        custo * decimal_positivo(multiplicador)
+    ).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+    return {
+        "area_real_m2": area * qtd,
+        "base_faturavel": base,
+        "custo_unitario": custo,
+        "preco_unitario": preco,
+        "subtotal": (base * preco).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        ),
+    }
+
+
+def localizar_catalogo_fornecedor(db, empresa_id, produto_id):
+    """Resolve uma oferta ativa por produto, sem misturar empresas ou tabelas."""
+    from app.models.empresa import EmpresaDB
+    from app.models.fornecedor import FornecedorDB
+    empresa = db.get(EmpresaDB, empresa_id)
+    cfg = (empresa.configuracoes or {}) if empresa else {}
+    encontrados = []
+    for fid, catalogo in cfg.get(CHAVE_CATALOGOS, {}).items():
+        for tabela_id, tabela in catalogo.get("tabelas", {}).items():
+            produto = tabela.get("produtos", {}).get(str(produto_id))
+            if not produto or produto.get("status") != "ATIVO":
+                continue
+            fornecedor = db.query(FornecedorDB).filter_by(id=int(fid), empresa_id=empresa_id).one_or_none()
+            if fornecedor is None or str(fornecedor.situacao).upper() != "ATIVO":
+                raise ValueError("Fornecedor da oferta indisponivel.")
+            if int(produto.get("produto_id", 0)) != int(produto_id):
+                raise ValueError("Vinculo de produto inconsistente.")
+            condicao = catalogo["condicao_padrao"]
+            descontos = catalogo["condicoes_pagamento"][condicao]
+            encontrados.append(dict(produto, fornecedor_id=fornecedor.id,
+                fornecedor_nome=fornecedor.nome, tabela_id=tabela_id,
+                condicao=condicao, descontos=descontos,
+                custo_liquido=str(calcular_custo_liquido(produto["preco_bruto"], descontos))))
+    if len(encontrados) > 1:
+        raise ValueError("Mais de uma oferta ativa para o produto; selecione uma tabela antes de liberar.")
+    return encontrados[0] if encontrados else None
+
+
+def enriquecer_catalogo_fornecedores(db, empresa_id, produtos):
+    from fastapi.encoders import jsonable_encoder
+    resultado = jsonable_encoder(produtos)
+    for p in resultado:
+        oferta = localizar_catalogo_fornecedor(db, empresa_id, p["id"])
+        if oferta:
+            p["oferta_fornecedor"] = oferta
+            p["rolo_liberado_comercial"] = True
+    return resultado

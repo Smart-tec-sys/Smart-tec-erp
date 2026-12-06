@@ -1,0 +1,272 @@
+"""Ciclo local auditável. Nenhuma operação de rede/transmissão."""
+import base64
+import hashlib
+import json
+import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from sqlalchemy import update
+
+from app.models.fiscal import (
+    CertificadoFiscalDB, DocumentoFiscalDB, EstabelecimentoFiscalDB, EventoFiscalDB, NumeracaoFiscalDB,
+)
+from app.models.pedido import PedidoDB
+from app.models.cliente import ClienteDB
+from app.schemas.fiscal import ConfiguracaoFiscal
+from app.services import fiscal_service
+from app.services.fiscal_crypto import (
+    AssinadorA1, CofreFiscal, InfraFiscalIndisponivel, NFE_NS, ler_xml, validar_xsd,
+)
+from app.services.fiscal_infra import (
+    auditar, autorizar, contexto_certificado, estabelecimento, exigir_instalacao, hash_json,
+)
+
+
+def _valor_xml(texto):
+    try:
+        valor = Decimal(texto)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("Valor numérico inválido no XML fiscal.") from exc
+    if not valor.is_finite() or valor < 0:
+        raise ValueError("Valor numérico inválido no XML fiscal.")
+    return valor
+
+
+def configurar_numeracao(db, tenant, est_id, dados):
+    est = estabelecimento(db, tenant, est_id, bloquear=True)
+    if db.query(NumeracaoFiscalDB.id).filter_by(
+        empresa_id=est.empresa_id, estabelecimento_id=est.id, modelo=dados.modelo,
+        ambiente=dados.ambiente, serie=dados.serie,
+    ).first():
+        raise ValueError("Série já configurada. Alterar numeração exige procedimento fiscal específico.")
+    row = NumeracaoFiscalDB(empresa_id=est.empresa_id, estabelecimento_id=est.id, **dados.model_dump())
+    db.add(row)
+    auditar(db, tenant, "SERIE_CONFIGURADA", {"estabelecimento_id": est.id, **dados.model_dump()})
+    return {"configurada": True, "numero_reservado": None}
+
+
+def preparar(db, tenant, dados):
+    est = estabelecimento(db, tenant, dados.estabelecimento_id, bloquear=True)
+    cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
+    operacao = cfg.documentos.get(dados.tipo)
+    if operacao is None or operacao.ambiente is None or operacao.serie is None or not operacao.serie.isdigit():
+        raise ValueError("Configure ambiente e série numérica no estabelecimento.")
+    serie = int(operacao.serie)
+    if serie > 999:
+        raise ValueError("Série fora do intervalo permitido.")
+    modelo = "55" if dados.tipo == "NFE" else "65"
+    requisicao = dados.model_dump(exclude={"idempotencia", "referencia_preparacao"})
+    if dados.referencia_preparacao is not None:
+        requisicao["referencia_preparacao"] = dados.referencia_preparacao
+    hash_req = hash_json(requisicao)
+    anterior = db.query(DocumentoFiscalDB).filter_by(empresa_id=tenant.empresa_id,
+                                                   idempotencia=dados.idempotencia).one_or_none()
+    if anterior:
+        if anterior.requisicao_hash != hash_req:
+            raise ValueError("Chave de idempotência já utilizada para outra requisição.")
+        if dados.referencia_preparacao:
+            consulta_atual = fiscal_service.preparar_venda(
+                db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
+            )
+            if consulta_atual.referencia_preparacao != dados.referencia_preparacao:
+                raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
+        return resumo(anterior)
+    consulta = fiscal_service.preparar_venda(
+        db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
+    ).model_dump(mode="json")
+    if dados.referencia_preparacao and consulta["referencia_preparacao"] != dados.referencia_preparacao:
+        raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
+    row = DocumentoFiscalDB(
+        empresa_id=tenant.empresa_id, estabelecimento_id=est.id, pedido_id=dados.pedido_id,
+        usuario_id=int(tenant.user_id), idempotencia=dados.idempotencia, requisicao_hash=hash_req,
+        snapshot={"venda": consulta, "estabelecimento": {
+            "cnpj": est.cnpj, "nome": est.nome, "configuracao": est.configuracao,
+        }},
+        tipo=dados.tipo, modelo=modelo, ambiente=operacao.ambiente, serie=serie, status="PREPARADO",
+    )
+    db.add(row)
+    db.flush()
+    auditar(db, tenant, "DOCUMENTO_PREPARADO", {"snapshot_hash": hash_json(row.snapshot)}, row.id)
+    return resumo(row)
+
+
+def documento(db, tenant, documento_id, bloquear=False):
+    autorizar(db, tenant)
+    exigir_instalacao(db)
+    query = db.query(DocumentoFiscalDB).filter_by(id=documento_id, empresa_id=tenant.empresa_id)
+    if bloquear:
+        query = query.with_for_update()
+    row = query.one_or_none()
+    if row is None:
+        raise LookupError("Documento fiscal não encontrado para a empresa ativa.")
+    return row
+
+
+def resumo(row):
+    return {"id": row.id, "empresa_id": row.empresa_id, "estabelecimento_id": row.estabelecimento_id,
+            "pedido_id": row.pedido_id, "tipo": row.tipo,
+            "referencia_preparacao": row.snapshot["venda"]["referencia_preparacao"],
+            "status": row.status, "numero": row.numero, "serie": row.serie,
+            "ambiente": row.ambiente, "modelo": row.modelo, "autorizado": row.status == "AUTORIZADO",
+            "persistido": True, "transmissao_disponivel": False,
+            "pendencias": row.snapshot["venda"]["pendencias"] if row.status == "PREPARADO" else [],
+            "pendencias_preparacao": row.snapshot["venda"]["pendencias"]}
+
+
+def validar(db, tenant, documento_id, revisao):
+    xml = revisao.xml.encode("utf-8")
+    row = documento(db, tenant, documento_id, bloquear=True)
+    if row.status != "PREPARADO":
+        raise ValueError("Somente documento preparado pode receber XML para validação.")
+    if row.tipo != "NFE":
+        raise InfraFiscalIndisponivel("Validação/assinatura NFC-e e NFS-e dependem de adaptadores próprios.")
+    est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
+    atual = fiscal_service.preparar_venda(
+        db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
+    ).model_dump(mode="json")
+    if atual != row.snapshot["venda"] or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+        raise ValueError("Venda ou configuração mudou. Prepare novo documento com outra chave idempotente.")
+    # Apenas pendências expressamente cobertas pela revisão estruturada e pelo
+    # XML validado podem avançar; cadastro incompleto continua bloqueado.
+    cobertas = {"TRIBUTACAO_ITEM_PENDENTE", "REVISAO_FISCAL_COMPLETA", "INTEGRACAO_INDISPONIVEL",
+                "CREDENCIAL_NAO_CONFIGURADA", "PRODUCAO_BLOQUEADA"}
+    if any(p["codigo"] not in cobertas for p in atual["pendencias"]) or atual["itens_fora_escopo"]:
+        raise ValueError("Preparação possui pendências fiscais. XML e confirmação não substituem sua resolução.")
+    if hashlib.sha256(xml).hexdigest() != revisao.xml_sha256_conferido:
+        raise ValueError("Revisão não corresponde ao hash do XML enviado.")
+    from app.services.fiscal_infra import status_certificado
+    if status_certificado(db, tenant, est.id)["situacao"] != "VALIDO":
+        raise ValueError("Validação exige certificado válido do estabelecimento.")
+    schema_hash = validar_xsd(xml)
+    root = ler_xml(xml)
+    if root.tag != f"{{{NFE_NS}}}NFe" or root.findall(".//{http://www.w3.org/2000/09/xmldsig#}Signature"):
+        raise ValueError("Esperado XML NFe sem assinatura.")
+    infos = root.findall(f"{{{NFE_NS}}}infNFe")
+    if len(infos) != 1:
+        raise ValueError("XML deve conter um único infNFe.")
+    info = infos[0]
+    if info.get("versao") != "4.00" or len(root.xpath("//*[@Id or @ID or @id]")) != 1:
+        raise ValueError("Versão/identificadores do XML incompatíveis.")
+    ns = {"n": NFE_NS}
+
+    def texto(path):
+        linhas = info.xpath(path, namespaces=ns)
+        if len(linhas) != 1 or not linhas[0].text:
+            raise ValueError("Campo fiscal obrigatório ausente ou ambíguo.")
+        return linhas[0].text
+
+    numero_texto = texto("n:ide/n:nNF")
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", numero_texto):
+        raise ValueError("Número de NF-e inválido.")
+    numero = int(numero_texto)
+    ambiente = "2" if row.ambiente == "HOMOLOGACAO" else "1"
+    if (texto("n:emit/n:CNPJ") != est.cnpj or texto("n:ide/n:mod") != row.modelo or
+            texto("n:ide/n:serie") != str(row.serie) or texto("n:ide/n:tpAmb") != ambiente):
+        raise ValueError("XML incompatível com emitente, modelo, série ou ambiente.")
+    ident = info.get("Id", "")
+    if not re.fullmatch(r"NFe[0-9]{44}", ident):
+        raise ValueError("Chave de acesso inválida.")
+    chave = ident[3:]
+    pesos = [2 + i % 8 for i in range(43)]
+    resto = sum(int(d) * p for d, p in zip(reversed(chave[:43]), pesos)) % 11
+    dv = 0 if resto in (0, 1) else 11 - resto
+    if (chave[6:20] != est.cnpj or chave[20:22] != row.modelo or
+            chave[22:25] != f"{row.serie:03d}" or chave[25:34] != f"{numero:09d}" or int(chave[-1]) != dv):
+        raise ValueError("Chave não corresponde ao documento ou tem dígito verificador inválido.")
+    emissao = datetime.fromisoformat(texto("n:ide/n:dhEmi"))
+    if (emissao.tzinfo is None or emissao.strftime("%y%m") != chave[2:6] or
+            texto("n:ide/n:cUF") != chave[:2] or texto("n:ide/n:tpEmis") != chave[34] or
+            texto("n:ide/n:cNF") != chave[35:43] or texto("n:ide/n:cDV") != chave[-1]):
+        raise ValueError("Campos de emissão divergem da chave de acesso.")
+    if _valor_xml(texto("n:total/n:ICMSTot/n:vNF")) != Decimal(atual["total_comercial_venda"]):
+        raise ValueError("Total fiscal diverge da venda. Rateios/acréscimos exigem conciliação explícita.")
+    pedido = db.query(PedidoDB).filter_by(id=row.pedido_id, empresa_id=row.empresa_id).one()
+    cliente = db.query(ClienteDB).filter_by(id=pedido.cliente_id, empresa_id=row.empresa_id).one_or_none()
+    if cliente is None or pedido.parceiro_id is not None:
+        raise ValueError("Destinatário fiscal exige definição explícita.")
+    destinatario = info.xpath("n:dest/n:CNPJ|n:dest/n:CPF", namespaces=ns)
+    if len(destinatario) != 1 or destinatario[0].text != re.sub(r"\D", "", cliente.documento or ""):
+        raise ValueError("XML diverge do destinatário fiscal da venda.")
+    detalhes = info.findall(f"{{{NFE_NS}}}det")
+    if len(detalhes) != len(atual["itens"]):
+        raise ValueError("Itens fiscais divergem da preparação.")
+    tributos = {t.item_id: t for t in revisao.tributacao_itens}
+    if len(tributos) != len(revisao.tributacao_itens) or set(tributos) != {i["item_id"] for i in atual["itens"]}:
+        raise ValueError("Revisão tributária deve identificar todos os itens sem duplicações.")
+    for posicao, (det, item) in enumerate(zip(detalhes, atual["itens"]), 1):
+        if det.get("nItem") != str(posicao) or not item["ncm_aprovacao_id"]:
+            raise ValueError("Itens devem estar ordenados e possuir NCM aprovado.")
+        produto_xml = det.find(f"{{{NFE_NS}}}prod")
+        if produto_xml is None:
+            raise ValueError("Produto fiscal ausente.")
+        for campo, esperado in [("xProd", item["descricao"]), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
+            if produto_xml.findtext(f"{{{NFE_NS}}}{campo}") != esperado:
+                raise ValueError("Descrição/unidade/NCM fiscal divergem da preparação.")
+        tributo = tributos[item["item_id"]]
+        icms = det.xpath("n:imposto/n:ICMS/*", namespaces=ns)
+        if (len(icms) != 1 or produto_xml.findtext(f"{{{NFE_NS}}}CFOP") != tributo.cfop or
+                icms[0].findtext(f"{{{NFE_NS}}}orig") != tributo.origem or
+                icms[0].findtext(f"{{{NFE_NS}}}{'CSOSN' if len(tributo.cst_csosn) == 3 else 'CST'}") != tributo.cst_csosn):
+            raise ValueError("Tributação do XML diverge da revisão aprovada.")
+        for campo, esperado in [("qCom", item["quantidade"]), ("vUnCom", item["preco_unitario"])]:
+            valor = produto_xml.findtext(f"{{{NFE_NS}}}{campo}")
+            if valor is None or _valor_xml(valor) != Decimal(esperado):
+                raise ValueError("Quantidade/preço fiscal divergem da venda.")
+        desconto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vDesc")
+        # vDesc é opcional no leiaute; ausência representa desconto zero.
+        desconto = _valor_xml(desconto_xml) if desconto_xml is not None else Decimal(0)
+        if desconto != Decimal(item["desconto"]):
+            raise ValueError("Desconto fiscal diverge da venda.")
+        bruto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vProd")
+        bruto = (Decimal(item["quantidade"]) * Decimal(item["preco_unitario"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if bruto_xml is None or _valor_xml(bruto_xml) != bruto or bruto - desconto != Decimal(item["subtotal_comercial"]):
+            raise ValueError("Valor bruto/líquido do item diverge da venda.")
+    contador = db.query(NumeracaoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, estabelecimento_id=est.id, modelo=row.modelo,
+        serie=row.serie, ambiente=row.ambiente,
+    ).one_or_none()
+    if contador is None:
+        raise ValueError("Série/numeração não configurada.")
+    reservado = db.execute(update(NumeracaoFiscalDB).where(
+        NumeracaoFiscalDB.id == contador.id, NumeracaoFiscalDB.proximo_numero == numero,
+        NumeracaoFiscalDB.proximo_numero <= 999999999,
+    ).values(proximo_numero=NumeracaoFiscalDB.proximo_numero + 1).returning(NumeracaoFiscalDB.id)).scalar_one_or_none()
+    if reservado is None:
+        raise ValueError("Número indisponível. Não reutilize número já reservado.")
+    row.numero, row.chave, row.xml, row.schema_hash, row.status = numero, chave, xml, schema_hash, "VALIDADO"
+    auditar(db, tenant, "XML_VALIDADO_NUMERO_RESERVADO", {
+        "numero": numero, "schema_hash": schema_hash,
+        "revisao": revisao.model_dump(mode="json", exclude={"xml"}),
+    }, row.id)
+    db.flush()
+    return resumo(row)
+
+
+def assinar(db, tenant, documento_id):
+    row = documento(db, tenant, documento_id, bloquear=True)
+    if row.status != "VALIDADO":
+        raise ValueError("Assinatura exige documento validado e numerado.")
+    est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
+    if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+        raise ValueError("Configuração alterada depois da validação.")
+    cert = db.query(CertificadoFiscalDB).filter_by(empresa_id=row.empresa_id,
+                                                  estabelecimento_id=est.id).one_or_none()
+    if cert is None:
+        raise ValueError("Certificado A1 ausente.")
+    pacote = json.loads(CofreFiscal().abrir(cert.envelope, contexto_certificado(est)))
+    assinador = AssinadorA1(base64.b64decode(pacote["pfx"], validate=True), pacote["senha"], est.cnpj)
+    if validar_xsd(row.xml) != row.schema_hash:
+        raise ValueError("Pacote XSD mudou após a validação. Revisão necessária.")
+    xml = assinador.assinar(row.xml, "NFe" + row.chave)
+    validar_xsd(xml, assinado=True)
+    row.xml_assinado, row.certificado_fingerprint, row.status = xml, cert.fingerprint, "ASSINADO"
+    auditar(db, tenant, "XML_ASSINADO", {"fingerprint": cert.fingerprint}, row.id)
+    return resumo(row)
+
+
+def historico(db, tenant, documento_id):
+    documento(db, tenant, documento_id)
+    rows = db.query(EventoFiscalDB).filter_by(empresa_id=tenant.empresa_id,
+                                            documento_id=documento_id).order_by(EventoFiscalDB.id).all()
+    return [{"acao": r.acao, "usuario_id": r.usuario_id, "criado_em": r.criado_em, "detalhes": r.detalhes} for r in rows]

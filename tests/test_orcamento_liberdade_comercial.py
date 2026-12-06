@@ -111,9 +111,11 @@ def test_negociacao_preserva_motor_tecnico_e_pedidos(modelo, largura, quantidade
 
 def test_preco_manual_nao_contorna_validacao_tecnica():
     produto, item, _ = setup("ROMANA_TETO")
+    produto.empresa_id = 1
     item.update(cor=None, preco_unitario=123, preco_unitario_manual=True)
     banco = MagicMock()
     banco.query.return_value.filter.return_value.first.return_value = produto
+    banco.query.return_value.filter_by.return_value.one_or_none.return_value = SimpleNamespace(configuracoes={})
     with pytest.raises(ValueError, match="Preço técnico indisponível"):
         calcular_itens(banco, SimpleNamespace(itens=[]), OrcamentoInput(cliente_id=1, itens=[item]), 1, SimpleNamespace)
 

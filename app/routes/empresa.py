@@ -66,7 +66,12 @@ def atualizar_empresa_atual(
     empresa.nome_fantasia = dados.nome_fantasia
     empresa.documento = dados.documento
     configuracoes = dict(empresa.configuracoes) if isinstance(empresa.configuracoes, dict) else {}
-    configuracoes["perfil_publico"] = dados.perfil_publico.model_dump(exclude_none=True)
+    perfil = dados.perfil_publico.model_dump(exclude_none=True)
+    if "cnae_principal" not in dados.perfil_publico.model_fields_set:
+        anterior = configuracoes.get("perfil_publico")
+        if isinstance(anterior, dict) and anterior.get("cnae_principal"):
+            perfil["cnae_principal"] = anterior["cnae_principal"]
+    configuracoes["perfil_publico"] = perfil
     empresa.configuracoes = configuracoes
     try:
         db.commit()

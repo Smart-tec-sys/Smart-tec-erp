@@ -193,3 +193,23 @@ def etiquetas_lote(ordem_id: int, db: Session = Depends(get_db),
             raise ValueError("Etiquetas de fabricação exigem ordem liberada.")
         return etiquetas_lote_html(ordem)
     return executar(db, documento)
+
+
+@router.post("/{ordem_id}/preparar")
+def preparar_fabricacao(
+    ordem_id: int,
+    data: ConfirmarProducaoInput,
+    db: Session = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant)
+):
+    return executar(
+        db,
+        lambda: service.serializar(
+            db,
+            service.preparar_fabricacao(
+                db, ordem_id, tenant,
+                data.confirmar_fabricacao
+            )
+        ),
+        escrita=True
+    )

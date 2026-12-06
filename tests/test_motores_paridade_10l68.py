@@ -2,6 +2,7 @@
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from unittest.mock import patch
 import pytest
 from app.schemas.orcamento import OrcamentoInput
 from app.schemas.pedido import PedidoCreate
@@ -37,12 +38,16 @@ def setup(model, width=1.82, quantity=1):
 @pytest.mark.parametrize('width,quantity',[(1.82,1),(2.00,1),(2.00,2)])
 def test_documentos_reutilizam_resultado_exato_do_motor(model,width,quantity):
     product,item,expected=setup(model,width,quantity)
+    product.empresa_id = 1
     results=[]
     for schema in [OrcamentoInput,PedidoCreate]:
         data=schema(cliente_id=1,itens=[item])
         db=MagicMock(); db.query.return_value.filter.return_value.first.return_value=product
+        db.query.return_value.filter_by.return_value.one_or_none.return_value=SimpleNamespace(configuracoes={})
         document=SimpleNamespace(itens=[])
-        calcular_itens(db,document,data,1,SimpleNamespace)
+        with patch("app.services.rolo_receita.simular_rolo_catalogo",
+                   side_effect=lambda db, produto, dados, tenant: simular_rolo(produto, dados)):
+            calcular_itens(db,document,data,1,SimpleNamespace)
         saved=document.itens[0]
         assert Decimal(str(saved.subtotal)) == Decimal(str(expected['subtotal']))
         assert Decimal(str(saved.preco_unitario)) == Decimal(str(expected['preco_unitario']))
@@ -61,6 +66,8 @@ def test_quantidade_fracionada_nao_cai_em_calculo_generico(model):
 
 def test_pimpoint_sem_cor_nao_salva_preco_generico():
     product,item,_=setup('ROMANA_TETO'); item['cor']=None
+    product.empresa_id = 1
     db=MagicMock(); db.query.return_value.filter.return_value.first.return_value=product
+    db.query.return_value.filter_by.return_value.one_or_none.return_value = SimpleNamespace(configuracoes={})
     with pytest.raises(ValueError,match='Preço técnico indisponível'):
         calcular_itens(db,SimpleNamespace(itens=[]),PedidoCreate(cliente_id=1,itens=[item]),1,SimpleNamespace)

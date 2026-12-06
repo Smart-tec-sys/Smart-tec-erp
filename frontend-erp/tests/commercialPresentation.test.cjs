@@ -6,7 +6,9 @@ const { renderToStaticMarkup } = require('react-dom/server')
 
 const css = fs.readFileSync(path.join(__dirname,'../src/styles.css'),'utf8')
 const marker = '/* Apresentação comercial: somente campos explicitamente marcados. */'
-const block = css.slice(css.indexOf(marker))
+const commercialSection = css.slice(css.indexOf(marker))
+const commercialRules = commercialSection.match(/[^{}]+\{[^{}]*\}/g) || []
+const block = commercialRules.slice(0, 2).join('\n')
 assert.ok(css.includes(marker),'estilo comercial deve existir')
 const uppercaseRule = block.match(/([^{}]+)\{\s*text-transform:\s*uppercase;\s*\}/)
 assert.ok(uppercaseRule,'classes opt-in devem aplicar uppercase')
@@ -64,6 +66,9 @@ registerHooks({
     }
   },
   load(url, context, next) {
+    if (url.endsWith('.css')) {
+      return { format: 'module', source: '', shortCircuit: true }
+    }
     if (compiled.has(url)) return {format:'module',source:compiled.get(url),shortCircuit:true}
     if (url.endsWith('/src/services/auth.ts') || url.endsWith('/src/services/api.ts')) {
       const result = next(url, context)
@@ -82,6 +87,51 @@ const walk = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tree
 const contents = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isArray(tree) ? tree.map(contents).join('') : typeof tree === 'object' ? contents(tree.props?.children) : String(tree)
 ;(async () => {
   const { transformWithOxc } = await import('vite')
+
+  const testEnv = JSON.stringify({
+    VITE_AUTH_MODE: 'dev',
+    VITE_API_URL: 'http://127.0.0.1:1',
+    DEV: true,
+    PROD: false,
+    MODE: 'test',
+    BASE_URL: '/'
+  })
+
+  globalThis.fetch = async () => {
+    throw new Error('HTTP externo bloqueado neste teste')
+  }
+
+  async function prepareModules(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const filename = path.join(directory, entry.name)
+
+      if (entry.isDirectory()) {
+        await prepareModules(filename)
+        continue
+      }
+
+      if (!/\.tsx?$/.test(filename) || filename.endsWith('.d.ts')) continue
+
+      const moduleUrl = pathToFileURL(filename).href
+
+      if (compiled.has(moduleUrl)) continue
+
+      const source = fs.readFileSync(filename, 'utf8')
+        .replaceAll('import.meta.env', '(' + testEnv + ')')
+
+      const result = await transformWithOxc(
+        source,
+        filename,
+        { jsx: { runtime: 'automatic' } }
+      )
+
+      compiled.set(moduleUrl, result.code)
+    }
+  }
+
+
+  await prepareModules(path.join(__dirname, '../src'))
+
   const sourceRoot = path.join(__dirname,'../src')
   const { commercialDisplayText } = await import(pathToFileURL(path.join(sourceRoot,'utils/commercialDisplay.ts')))
   assert.equal(commercialDisplayText('Contato Fatima@Example.test em https://Exemplo.test/CaseSensitive'),
@@ -110,7 +160,9 @@ const contents = tree => tree == null || typeof tree === 'boolean' ? '' : Array.
   assert.equal(name.props.className,'commercial-name')
   assert.equal(name.props.value,'Cortina Natural')
 
-  const { BudgetServiceRow }=await compile('components/BudgetServiceRow.tsx',source=>source.replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
+  const { BudgetServiceRow }=await compile('components/BudgetServiceRow.tsx',source=>source
+    .replace("import { useState } from 'react'",hooks)
+    .replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
   const service=Object.freeze({id:1,service:'Instalação rtS-100',details:'Preservar anotação com Case Sensitive.',quantity:1,value:100,discount:0})
   let updated
   tree=BudgetServiceRow({service,onChange:value=>updated=value,onRemove(){}})

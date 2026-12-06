@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
+from app.models.financeiro_cadastros import FormaPagamentoDB  # noqa: F401
 from app.models.empresa import EmpresaDB
 from app.models.empresa_usuario import EmpresaUsuarioDB
 from app.models.classificacao_tecnica_produto import ClassificacaoTecnicaProdutoDB
@@ -53,7 +54,7 @@ def catalogo():
 
     nomes = (
         "empresas", "usuarios", "empresa_usuarios", "clientes", "funcionarios", "parceiros_comerciais",
-        "representantes", "servicos", "orcamentos", "orcamentos_itens",
+        "representantes", "servicos", "formas_pagamento", "orcamentos", "orcamentos_itens",
         "pedidos", "pedidos_itens", "ordens_producao", "producao_pecas",
         "producao_componentes", "fornecedores", "produtos",
         "opcoes_auxiliares", "empresa_equivalencias_tecnicas",

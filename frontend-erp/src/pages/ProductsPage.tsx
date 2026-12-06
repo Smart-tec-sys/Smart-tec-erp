@@ -3,6 +3,8 @@ import { ColumnManager } from '../components/ColumnManager'
 import { Search, Filter, ChevronLeft, ChevronRight, X, Package, Eye, ChevronDown, ChevronUp, History } from 'lucide-react'
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { getAllProducts, getProductChangeHistory, type ProductChangeHistory } from '../services/api'
+import { ProductNcmPanel } from '../components/ProductNcmPanel'
+import { getApiAuthHeaders } from '../services/auth'
 import { ProductCommercialForm } from '../components/ProductCommercialForm'
 import { productSortLabels, sortProducts, type ProductSort } from './productSorting'
 import './productsLayout.css'
@@ -11,6 +13,7 @@ import { formatCurrency, productColor, productCost } from '../types/budget'
 import { emptyProductFilters, indexProduct, normalizeProductSearch, productFilterKeys, productFilterLabels, productFilterOptions } from './productFilters'
 
 export function ProductsPage() {
+    const [catalogCompany, setCatalogCompany] = useState('')
     const [products, setProducts] = useState<ApiProduct[]>([])
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState('')
@@ -37,7 +40,17 @@ export function ProductsPage() {
         let cancelled = false
         setLoading(true)
         setError('')
-        getAllProducts()
+        const carregar = async () => {
+            const empresa = (await getApiAuthHeaders())['X-Empresa-ID']
+            if (!empresa) throw new Error('Empresa ativa nao identificada.')
+            const data = await getAllProducts()
+            if ((await getApiAuthHeaders())['X-Empresa-ID'] !== empresa) {
+                throw new Error('Empresa ativa mudou. Reabra a pagina.')
+            }
+            if (!cancelled) setCatalogCompany(empresa)
+            return data
+        }
+        carregar()
             .then((data) => {
                 if (!cancelled) {
                     setProducts(data)
@@ -313,7 +326,7 @@ export function ProductsPage() {
                                 <Package size={18} />
                                 Detalhes do Produto
                             </h3>
-                            {!editing && <button className="secondary-button" onClick={() => { setSavedMessage(''); setEditing(true) }}>Editar</button>}
+                            {!editing && <button disabled={savingProduct} className="secondary-button" onClick={() => { setSavedMessage(''); setEditing(true) }}>Editar</button>}
                             <button className="modal-close" disabled={savingProduct} onClick={closeDetail} aria-label="Fechar">
                                 <X size={18} />
                             </button>
@@ -632,6 +645,24 @@ export function ProductsPage() {
                                             <input value={selectedProduct.origem || '-'} readOnly />
                                         </div>
                                     </div>
+                                    {catalogCompany && (
+                                        <ProductNcmPanel
+                                            key={selectedProduct.id}
+                                            product={selectedProduct}
+                                            companyId={catalogCompany}
+                                            onBusy={setSavingProduct}
+                                            onApproved={codigo => {
+                                                const id = selectedProduct.id
+                                                setProducts(rows => rows.map(row =>
+                                                    row.id === id ? { ...row, ncm: codigo } : row
+                                                ))
+                                                setSelectedProduct(row =>
+                                                    row?.id === id ? { ...row, ncm: codigo } : row
+                                                )
+                                                setSavedMessage('NCM aprovado e salvo.')
+                                            }}
+                                        />
+                                    )}
                                 </section>
                             </div>
                             </>}

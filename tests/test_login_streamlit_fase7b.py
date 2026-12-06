@@ -61,7 +61,11 @@ class AuthMeSession:
 
 class LoginStreamlitFase7BTest(unittest.TestCase):
     def test_dev_permanece_sem_login(self):
-        with patch.dict(os.environ, {"SMARTTEC_AUTH_MODE": "dev", "SMARTTEC_ENV": "development"}):
+        with patch.dict(os.environ, {
+            "SMARTTEC_AUTH_MODE": "dev",
+            "SMARTTEC_ENV": "development",
+            "SMARTTEC_DEV_USER_ID": "",
+        }):
             tenant = get_current_tenant(None, None, None)
         self.assertEqual(tenant.empresa_id, 1)
 

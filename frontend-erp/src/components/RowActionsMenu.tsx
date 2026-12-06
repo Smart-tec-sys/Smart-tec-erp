@@ -86,12 +86,19 @@ export function RowActionsMenu({ module, label, onView, onEdit, onDelete, onChan
           if (!isBudget && child !== 'Produção') return unavailable(child)
           const actions: Record<string, { callback?: () => void; reason?: string }> = {
             'Cópia': { callback: onDuplicateBudget },
-            'Venda': { callback: onGenerateSale, reason: generateSaleReason || 'Apenas orçamentos aprovados podem ser convertidos em venda.' },
+            'Venda': { callback: onGenerateSale, reason: onGenerateSale ? undefined : (generateSaleReason || 'Aprove o orçamento para gerar a venda.') },
             'Ordem de serviço': { callback: onPrepareServiceOrder, reason: 'Preparar os dados para a OS; criação depende do backend de Ordens de Serviço.' },
             'Produção': { callback: onGenerateProduction, reason: productionReason },
           }
           const action = actions[child]
-          return <button key={child} type="button" role="menuitem" disabled={!action?.callback} title={action?.reason}
+          return <button key={child} type="button" role="menuitem" disabled={!action?.callback && child !== 'Venda'}
+            aria-disabled={!action?.callback}
+            style={child === 'Venda' && !action?.callback ? {
+              opacity: 0.5,
+              cursor: 'not-allowed',
+              pointerEvents: 'auto'
+            } : undefined}
+            title={action?.reason}
             onClick={() => action?.callback && act(action.callback)}>{child}</button>
         })}
       </div>}

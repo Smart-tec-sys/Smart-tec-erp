@@ -138,6 +138,9 @@ registerHooks({
   assert.equal(manuallyAccepted.origens.razao_social, 'manual')
   const saved = assisted.iniciarPreenchimento(revendas.formularioDaRevenda({ id: 1, nome: 'Existente', ativo: true, percentual_padrao: '12', razao_social: 'Salva', limite_credito: null }), true)
   assert.equal(assisted.aplicarConsulta(saved, { razao_social: 'Externa' }, 'cnpj', 0).estado.valores.razao_social, 'Salva')
+  assert.equal(assisted.aplicarConsulta(saved, { razao_social: 'Externa' }, 'cnpj', 0, true).estado.valores.razao_social, 'Externa')
+  const editedDuring = assisted.editarCampo(saved, 'razao_social', 'Editada depois')
+  assert.equal(assisted.aplicarConsulta(editedDuring, { razao_social: 'Externa' }, 'cnpj', 0, true).estado.valores.razao_social, 'Editada depois')
   const startedAt = state.versao
   state = assisted.editarCampo(state, 'logradouro', 'Digitado durante consulta')
   assert.equal(assisted.aplicarConsulta(state, { logradouro: 'Resposta atrasada' }, 'cep', startedAt).estado.valores.logradouro, 'Digitado durante consulta')

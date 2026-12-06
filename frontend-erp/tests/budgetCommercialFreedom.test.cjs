@@ -45,7 +45,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   const pricing = await import(pathToFileURL(path.join(root,'types/budget.ts')))
   const { emptyProduct, commercialPrice, applySuggestedProductPrice, negotiateProductPrice, restoreSuggestedProductPrice, productLineSubtotal, curtainKey } = pricing
   const { romanaKey } = await import(pathToFileURL(path.join(root,'types/romana.ts')))
-  const { romanaTetoKey } = await import(pathToFileURL(path.join(root,'types/romana_teto.ts')))
+  const { romanaTetoKey, romanaTetoPrecoManualPendente } = await import(pathToFileURL(path.join(root,'types/romana_teto.ts')))
   const { roloKey } = await import(pathToFileURL(path.join(root,'types/rolo.ts')))
   const { doubleVisionKey } = await import(pathToFileURL(path.join(root,'types/double_vision.ts')))
   const catalog = [{id:10,nome:'Acessório',modelo_tecnico:'ACESSORIO',unidade_venda:'UN',custo_final:100},{id:11,nome:'Romana',modelo_tecnico:'ROMANA',unidade_venda:'M2',custo_final:100}]
@@ -66,6 +66,14 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     assert.equal(restoreSuggestedProductPrice(row,'Varejo').price,200)
     assert.equal(restoreSuggestedProductPrice({...row,width:'2,00'},'Varejo').price,37.1256)
   }
+  const teto={...emptyProduct(2),productId:4175,family:'ROMANA_TETO_SCREEN_08_ACAO',modelTechnical:'ROMANA_TETO',unit:'M²',color:'BRANCO',romanaTetoKind:'MANUAL_BASTAO',width:'0,70',height:'5,00',quantity:16,price:125,priceManual:true}
+  teto.romanaTeto={key:romanaTetoKey(teto,'Varejo'),result:{area_faturavel_m2:56,preco_disponivel:false,preco_unitario:0,subtotal:0,receita_romana_teto:{chave:'4175:manual_bastao:BRANCO',pendencias:['custo_pendente'],composicao:{}}}}
+  assert.equal(romanaTetoPrecoManualPendente(teto),true)
+  assert.equal(productLineSubtotal(teto,'Varejo'),7000)
+  assert.equal(productLineSubtotal({...teto,width:'1,00'},'Varejo'),0)
+  assert.equal(romanaTetoPrecoManualPendente({...teto,priceManual:false}),false)
+  assert.equal(romanaTetoPrecoManualPendente({...teto,price:0}),false)
+  assert.equal(romanaTetoPrecoManualPendente({...teto,productId:4176}),false)
   const curtain={...manual,modelTechnical:'CORTINA',curtain:{tecido:'Sintético',fator:2,larguraTecido:3,modeloPrega:'WAVE',possuiForro:false,cabecaCm:10,barraCm:20,barraDupla:false,usaEntretela:false,fixacaoCortina:'RODIZIO',trilhoComCordas:false,sistemaWave:'PREGA_PRONTA',espacamentoBotaoCm:10,aberturaCortina:'CENTRAL',result:{preco_disponivel:true,preco_unitario:200,subtotal:400}}}
   curtain.curtain.simulationKey=curtainKey(curtain,'Varejo')
   assert.equal(productLineSubtotal(curtain,'Varejo'),74.25)
@@ -81,6 +89,8 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     .replace(/import \{ ZeroNumberInput, zeroInputValue \} from '[^']+'/,'const ZeroNumberInput=()=>null;const zeroInputValue=v=>v')
     .replace(/import \{ (\w+Simulation) \} from '[^']+'/g,'const $1=()=>null'))
   const {BudgetServiceRow}=await compile('components/BudgetServiceRow.tsx',source=>source
+    .replace("import { useState } from 'react'",'const useState=v=>[v,()=>{}]')
+    .replace("import { FloatingProductSuggestions } from './FloatingProductSuggestions'",'function FloatingProductSuggestions(){}')
     .replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
   const historicalService=BudgetServiceRow({service:{id:1,service:'Instalação',quantity:1,value:81,discount:0,
     historico:{id:400,subtotal:80.99}},onChange(){},onRemove(){}})
@@ -89,6 +99,8 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   nodes(rowTree({...manual,historico:{id:100,subtotal:74.25}})).find(n=>n.type==='button'&&text(n)==='Recalcular este item').props.onClick()
   assert.equal(changed.price,200)
   assert.equal(changed.recalcular,true)
+  nodes(rowTree({...teto,historico:{id:101,subtotal:7000}})).find(n=>n.type==='button'&&text(n)==='Recalcular este item').props.onClick()
+  assert.equal(changed.price,125);assert.equal(changed.priceManual,true)
   let tree=rowTree(curtain)
   const priceInput=nodes(tree).find(n=>n.props?.['aria-label']?.startsWith('Valor unitário'))
   assert.equal(priceInput.props.readOnly,false)
@@ -103,6 +115,25 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   confirmResult=true
   nodes(suggestion).find(n=>n.type==='button').props.onClick()
   assert.equal(changed.productId,11);assert.equal(changed.priceManual,false)
+
+  catalog.push(
+    {id:4175,nome:'ROMANA TETO SCREEN 0,8%',modelo_tecnico:'ROMANA_TETO',familia_tecnica:'ROMANA_TETO_SCREEN_08_ACAO',cor:'BRANCO',romana_teto_cores_disponiveis:['BRANCO'],unidade_venda:'M²',situacao:'Ativo'},
+    {id:3477,nome:'ROLO SCREEN 0,8%',modelo_tecnico:'ROLO',cor:'BRANCO',unidade_venda:'M²',situacao:'Ativo'},
+  )
+  query='screen'
+  suggestion=nodes(rowTree(emptyProduct(1))).find(n=>n.type==='div'&&n.props.className==='product-suggestions')
+  const tetoSuggestion=nodes(suggestion).find(n=>n.type==='button'&&Number(n.key)===4175)
+  assert.ok(tetoSuggestion)
+  assert.ok(text(tetoSuggestion).includes('ROMANA TETO SCREEN'))
+  assert.ok(nodes(suggestion).some(n=>n.type==='button'&&Number(n.key)===3477))
+  tetoSuggestion.props.onClick()
+  assert.equal(changed.productId,4175)
+  query=''
+  const colorField=nodes(rowTree(changed)).find(n=>n.type==='label'&&n.props.className==='field product-field-color')
+  const colorSelect=nodes(colorField).find(n=>n.type==='select')
+  assert.ok(!colorSelect.props.disabled)
+  assert.ok(nodes(colorSelect).some(n=>n.type==='option'&&text(n)==='BRANCO'))
+  catalog.splice(-2)
 
   const {BudgetSummary}=await compile('components/BudgetSummary.tsx',source=>source.replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
   const summary=BudgetSummary({products:100,services:0,freight:0,discount:0,onDiscount(){},includeBankFee:false,onIncludeBankFee(){},bankFeePercent:0,onBankFeePercent(){},internalValue:100,partnerValue:0,rtValue:0,bankFeeValue:0,clientTotal:100,onCancel(){},onSave(){},saveLabel:'Salvar alterações',saveError:'Falha ao salvar'})
@@ -126,7 +157,9 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     async createBudget(payload,empresaId){return saveApi(null,payload,empresaId)},async updateBudget(id,payload){return saveApi(id,payload)},
   }
   function saveApi(id,payload,empresaId){apiCalls.push({id,payload,empresaId});if(saveMode==='pending')return new Promise((resolve,reject)=>{resolveSave=resolve;rejectSave=reject});return Promise.resolve({...payload,id:id??99,numero:'SINTETICO',itens:payload.itens.map((item,index)=>({...item,id:item.id??100+index}))})}
-  await compile('components/BudgetPaymentSection.tsx',source=>source.replace("import { listFinanceRecords, type FinanceRecord } from '../services/api'",'const listFinanceRecords=async()=>[];type FinanceRecord=any').replace("import { ZeroNumberInput } from './ZeroNumberInput'",'function ZeroNumberInput(){}'))
+  await compile('components/BudgetPaymentSection.tsx',source=>source
+    .replace("import { listFinanceRecords, type FinanceRecord } from '../services/api'",'const listFinanceRecords=async()=>[];type FinanceRecord=any')
+    .replace("import { ZeroNumberInput } from './ZeroNumberInput'",'function ZeroNumberInput(){}'))
   const {NewBudgetPage}=await compile('pages/NewBudgetPage.tsx',source=>source
     .replace("import { useCallback, useEffect, useMemo, useRef, useState } from 'react'",'const {useCallback,useEffect,useMemo,useRef,useState}=globalThis.budgetHooks')
     .replace("import { CadastroClienteDialog } from './CadastrosPage'",'function CadastroClienteDialog(){}')
@@ -142,9 +175,9 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   function chooseProfile(value){const section=nodes(page).find(n=>n.props?.title==='Perfil comercial');nodes(section).find(n=>n.type==='select').props.onChange({target:{value}})}
   const existing={id:5,numero:'5',cliente_id:1,perfil_comercial:'VAREJO',status:'EM_ABERTO',desconto:0,itens:[{id:100,tipo_item:'PRODUTO',produto_id:10,descricao:'Acessório',unidade:'UN',quantidade:1,largura:0,altura:0,preco_unitario:77.5,preco_unitario_manual:true,desconto:0,subtotal:77.5}]}
   await mount(existing)
-  assert.equal(findComponent('BudgetPaymentSection').props.alternative,null)
+  assert.equal(findComponent('BudgetPaymentSection').props.alternative,null,'orçamento histórico não recebe padrão')
   await mount({...existing,pagamento_alternativo:{desconto_avista_percentual:8,parcelas_cartao:6}})
-  assert.deepEqual(findComponent('BudgetPaymentSection').props.alternative,{desconto_avista_percentual:8,parcelas_cartao:6})
+  assert.deepEqual(findComponent('BudgetPaymentSection').props.alternative,{desconto_avista_percentual:8,parcelas_cartao:6},'alternativas salvas são reabertas')
   await mount(existing)
   assert.equal(findComponent('BudgetClientPicker').props.value,1,'cliente salvo reaparece pelo ID real')
   assert.equal(findComponent('BudgetProductRow').props.product.price,77.5)
@@ -215,7 +248,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   resolveSave({id:99,numero:'99',...apiCalls.at(-1).payload,itens:apiCalls.at(-1).payload.itens.map((item,index)=>({...item,id:item.id??100+index}))});await attempt;await settle()
   assert.deepEqual(savedEvents,[[99,'created']])
   assert.equal(apiCalls.at(-1).payload.itens[0].preco_unitario_manual,true)
-  assert.equal(apiCalls.at(-1).empresaId,1)
+  assert.equal(apiCalls.at(-1).empresaId,1,'envio fixa a empresa dos padrões carregados')
   assert.deepEqual(apiCalls.at(-1).payload.pagamento_alternativo,{desconto_avista_percentual:7,parcelas_cartao:4})
   saveMode='ok'
 

@@ -85,6 +85,64 @@ def _preco_produto(produto, perfil):
 
 def _aplicar_preco_comercial(valores, item, preco_sugerido, base):
     """Negociação altera só o item; o simulador técnico continua sendo validado."""
+    dados_entrada = item.dados_tecnicos or {}
+
+    if dados_entrada.get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO":
+        if item.tipo_item != "PRODUTO" or not item.produto_id:
+            raise ValueError("Substituicao exige produto cadastrado.")
+
+        if dados_entrada.get("acessorio_rolo") is not None:
+            raise ValueError("Substituicao nao se aplica a acessorios.")
+
+        modelo = str(valores.get("modelo_tecnico") or item.modelo_tecnico or "")
+        modelo = modelo.upper().replace("\u00d4", "O").replace("_", " ")
+
+        if not (
+            modelo.startswith("ROLO")
+            or modelo.startswith("ROMANA")
+            or modelo.startswith("PAINEL")
+            or modelo.startswith("DOUBLE VISION")
+            or modelo.startswith("SHANGRILA")
+            or modelo.startswith("SHANGRI LA")
+        ):
+            raise ValueError("Modelo sem regra de substituicao homologada.")
+
+        if Decimal(str(item.largura or 0)) <= 0 or Decimal(str(item.altura or 0)) <= 0:
+            raise ValueError("Informe largura e altura da persiana.")
+
+        preco_novo = Decimal(str(preco_sugerido))
+
+        if preco_novo <= 0:
+            raise ValueError("Preco da peca nova indisponivel.")
+
+        preco = (preco_novo * Decimal("0.80")).quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
+
+        valores["preco_unitario"] = preco
+
+        valores["subtotal"] = _dinheiro(max(
+            Decimal("0"),
+            Decimal(str(base)) * preco - Decimal(str(item.desconto or 0))
+        ))
+
+        dados = dict(valores.get("dados_tecnicos") or {})
+
+        dados["tipo_fornecimento"] = "SUBSTITUICAO_TECIDO"
+
+        dados["comercial"] = {
+            **(dados.get("comercial") or {}),
+            "preco_unitario_manual": False,
+            "preco_unitario_sugerido": float(preco),
+            "preco_unitario_peca_nova": float(preco_novo),
+            "percentual_substituicao": 80,
+        }
+
+        valores["dados_tecnicos"] = dados
+        valores["calculo_producao_status"] = "SUBSTITUICAO_PENDENTE"
+
+        return
+
     if not hasattr(item, "preco_unitario_manual"):
         # PedidoCreate mantém o contrato anterior de precificação automática.
         return
@@ -151,6 +209,134 @@ def _validar_acessorios_rolo(db, itens, tenant_id, perfil):
             raise ValueError("Acessório incompatível com as persianas motorizadas do ambiente.")
 
 
+def _calcular_troca_tecido(db, item, perfil, tenant_id, valores):
+    from types import SimpleNamespace
+    from app.schemas.orcamento import OrcamentoItemInput
+    from unicodedata import normalize
+
+    dados = item.dados_tecnicos or {}
+    config = dados.get("troca_tecido") or {}
+
+    if not isinstance(config, dict):
+        raise ValueError("Configuracao de troca invalida.")
+
+    produto_id = config.get("produto_referencia_id")
+
+    if type(produto_id) is not int or produto_id <= 0:
+        raise ValueError("Selecione a persiana de referencia.")
+
+    if item.produto_id is not None or item.servico_id is not None:
+        raise ValueError("Troca de tecido exige referencia tecnica propria.")
+
+    produto = db.query(ProdutoDB).filter_by(
+        id=produto_id, empresa_id=tenant_id
+    ).first()
+
+    if produto is None:
+        raise ValueError("Persiana de referencia indisponivel.")
+
+    modelo = normalize(
+        "NFKD", str(produto.modelo_tecnico or "")
+    ).encode("ascii", "ignore").decode().upper().replace("_", " ")
+
+    if not modelo.startswith((
+        "ROLO", "ROMANA", "PAINEL", "DOUBLE VISION",
+        "SHANGRILA", "SHANGRI LA"
+    )):
+        raise ValueError("Modelo nao permitido para troca de tecido.")
+
+    quantidade = Decimal(str(item.quantidade))
+
+    if quantidade <= 0 or quantidade != quantidade.to_integral_value():
+        raise ValueError("Informe quantidade inteira de persianas.")
+
+    if item.largura <= 0 or item.altura <= 0:
+        raise ValueError("Informe largura e altura.")
+
+    if not str(item.cor or "").strip():
+        raise ValueError("Selecione a cor do tecido.")
+
+    tecnico = {"tipo_fornecimento": "SUBSTITUICAO_TECIDO"}
+
+    for chave in ("rolo", "romana_teto"):
+        if chave in dados:
+            tecnico[chave] = dados[chave]
+
+    referencia = OrcamentoItemInput(
+        tipo_item="PRODUTO",
+        produto_id=produto.id,
+        descricao=produto.nome,
+        modelo_tecnico=produto.modelo_tecnico,
+        grupo_tecnico=produto.grupo_tecnico,
+        unidade=produto.unidade_venda,
+        quantidade=item.quantidade,
+        largura=item.largura,
+        altura=item.altura,
+        cor=item.cor,
+        acionamento=item.acionamento,
+        lado_comando=item.lado_comando,
+        desconto=0,
+        preco_unitario_manual=False,
+        dados_tecnicos=tecnico
+    )
+
+    calculado = SimpleNamespace(itens=[])
+
+    calcular_itens(
+        db, calculado,
+        SimpleNamespace(
+            itens=[referencia],
+            perfil_comercial=perfil
+        ),
+        tenant_id,
+        SimpleNamespace
+    )
+
+    resultado = calculado.itens[0]
+
+    bruto = Decimal(str(resultado.subtotal))
+
+    if bruto <= 0:
+        raise ValueError("Preco da troca indisponivel.")
+
+    preco = (bruto / quantidade).quantize(
+        Decimal("0.0001"), rounding=ROUND_HALF_UP
+    )
+
+    subtotal = _dinheiro(max(
+        Decimal("0"),
+        bruto - Decimal(str(item.desconto or 0))
+    ))
+
+    valores.update(
+        tipo_item="SERVICO",
+        produto_id=None,
+        servico_id=None,
+        descricao="TROCA DE TECIDO - " + produto.nome,
+        modelo_tecnico=produto.modelo_tecnico,
+        grupo_tecnico=produto.grupo_tecnico,
+        unidade="UN",
+        area=resultado.area,
+        preco_unitario=preco,
+        subtotal=subtotal,
+        calculo_producao_status="SUBSTITUICAO_PENDENTE",
+        dados_tecnicos={
+            "tipo_fornecimento": "SUBSTITUICAO_TECIDO",
+            "troca_tecido": {
+                "produto_referencia_id": produto.id,
+                "percentual": 80,
+                "mao_obra_inclusa": True,
+                "consumo_permitido": "SOMENTE_TECIDO",
+                "referencia_calculo": resultado.dados_tecnicos,
+            },
+            "comercial": {
+                "preco_unitario_manual": False,
+                "preco_unitario_sugerido": float(preco),
+            }
+        }
+    )
+
+
 def calcular_itens(db, o, data, tenant_id, item_model):
     from types import SimpleNamespace
     from app.models.servico import ServicoDB
@@ -189,6 +375,18 @@ def calcular_itens(db, o, data, tenant_id, item_model):
             continue
         valores = item.dict(include=ITEM_PERSISTED_FIELDS)
         valores["empresa_id"] = tenant_id
+        if (
+            item.tipo_item == "SERVICO"
+            and (item.dados_tecnicos or {}).get("tipo_fornecimento")
+                == "SUBSTITUICAO_TECIDO"
+        ):
+            _calcular_troca_tecido(
+                db, item, data.perfil_comercial, tenant_id, valores
+            )
+            total += Decimal(str(valores["subtotal"]))
+            o.itens.append(item_model(**valores))
+            continue
+
         if item.tipo_item == "SERVICO":
             if item.produto_id is not None:
                 raise ValueError("Serviço não deve informar produto.")
@@ -241,6 +439,37 @@ def calcular_itens(db, o, data, tenant_id, item_model):
             continue
         if item.servico_id is not None:
             raise ValueError("Produto não deve informar serviço.")
+        if item.produto_id is not None:
+            from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor, calcular_produto_fornecedor
+            oferta = localizar_catalogo_fornecedor(db, tenant_id, item.produto_id)
+            if oferta:
+                produto_fornecedor = db.query(ProdutoDB).filter_by(id=item.produto_id, empresa_id=tenant_id).one_or_none()
+                if produto_fornecedor is None or str(produto_fornecedor.situacao).upper() != "ATIVO" or str(produto_fornecedor.status_comercial or "ATIVO").upper() in {"INATIVO", "INATIVA"}:
+                    raise ValueError("Produto de fornecedor indisponivel.")
+                entrada = item.dados_tecnicos or {}
+                if entrada.get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO" or entrada.get("acessorio_rolo") is not None:
+                    raise ValueError("Oferta de fornecedor nao se aplica a este servico ou acessorio.")
+                cor = str(item.cor or "").strip()
+                if oferta.get("cores") and cor not in oferta["cores"]:
+                    raise ValueError("Selecione uma cor da tabela do fornecedor.")
+                r = calcular_produto_fornecedor(oferta, oferta["descontos"], item.largura, item.altura, item.quantidade, MULTIPLICADORES[data.perfil_comercial])
+                preco = r["preco_unitario"]
+                base = r["base_faturavel"]
+                valores.update(modelo_tecnico=produto_fornecedor.modelo_tecnico,
+                    grupo_tecnico=produto_fornecedor.grupo_tecnico,
+                    unidade="M²" if oferta["unidade"] == "M2" else "UN",
+                    area=float(r["area_real_m2"]), preco_unitario=preco,
+                    subtotal=_dinheiro(max(Decimal("0"), base * preco - Decimal(str(item.desconto or 0)))),
+                    calculo_producao_status="FORNECEDOR_PRONTO",
+                    dados_tecnicos={"tipo_fornecimento": oferta["modalidade"],
+                        "fornecedor": {"fornecedor_id": oferta["fornecedor_id"], "tabela_id": oferta["tabela_id"],
+                            "condicao": oferta["condicao"], "descontos": oferta["descontos"],
+                            "preco_bruto": oferta["preco_bruto"], "custo_unitario": str(r["custo_unitario"]),
+                            "base_faturavel": str(base), "area_minima_m2": oferta.get("area_minima_m2")}})
+                _aplicar_preco_comercial(valores, item, preco, base)
+                total += Decimal(str(valores["subtotal"]))
+                o.itens.append(item_model(**valores))
+                continue
         if str(item.modelo_tecnico or '').strip().upper() == 'CORTINA':
             from app.services.cortina_simulacao import entrada_cortina_item, simular_cortina_catalogo
             simulacao = simular_cortina_catalogo(db, entrada_cortina_item(item, data.perfil_comercial), tenant_id)
@@ -305,7 +534,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                 o.itens.append(item_model(**valores))
                 continue
             from app.services.rolo_simulacao import _tipo_rolo, RoloSimulacaoInput
-            from app.services.romana_teto_simulacao import simular_romana_teto
+            from app.services.romana_teto_simulacao import simular_romana_teto_catalogo
             from app.schemas.orcamento import RomanaTetoSimulacaoInput
             from app.services.cortina_simulacao import _produto_cortina_fabricada, simular_cortina, CortinaSimulacaoInput
             modelo_tecnico = str(getattr(produto, 'modelo_tecnico', '') or '').strip().upper().replace('_', ' ')
@@ -347,14 +576,31 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                     }
             elif modelo_tecnico in {'ROMANA TETO', 'ROMANA DE TETO'}:
                 config = (item.dados_tecnicos or {}).get('romana_teto', {})
-                simulacao = simular_romana_teto(produto, RomanaTetoSimulacaoInput(
+                if not isinstance(config, dict):
+                    raise ValueError('Configuração técnica Romana Teto inválida.')
+                simulacao = simular_romana_teto_catalogo(db, produto, RomanaTetoSimulacaoInput(
                     produto_id=item.produto_id, largura_modulo_m=item.largura,
                     comprimento_avanco_m=item.altura, quantidade_modulos=int(item.quantidade),
                     perfil_comercial=data.perfil_comercial, desconto=item.desconto, cor=item.cor,
                     acionamento=config.get('acionamento') or getattr(item, 'acionamento_romana_teto', None) or item.acionamento or 'MANUAL_BASTAO',
                     lado_comando=config.get('lado_comando') or item.lado_comando,
                     comprimento_bastao_m=config.get('comprimento_bastao_m') or getattr(item, 'comprimento_bastao_m', None),
-                    comprimento_corrente_sem_fim_m=config.get('comprimento_corrente_sem_fim_m') or getattr(item, 'comprimento_corrente_sem_fim_m', None)))
+                    comprimento_corrente_sem_fim_m=config.get('comprimento_corrente_sem_fim_m') or getattr(item, 'comprimento_corrente_sem_fim_m', None)), tenant_id)
+                if 'receita_romana_teto' in simulacao:
+                    valores['dados_tecnicos'] = {
+                        **(valores.get('dados_tecnicos') or {}),
+                        'romana_teto': {
+                            **config,
+                            'acionamento': simulacao['fabricacao_por_modulo']['acionamento'],
+                            'comprimento_bastao_m': simulacao['fabricacao_por_modulo']['comprimento_bastao_m'],
+                            'resultado': {
+                                'receita_chave': simulacao['receita_romana_teto']['chave'],
+                                'composicao': simulacao['receita_romana_teto']['composicao'],
+                                'fabricacao_por_modulo': simulacao['fabricacao_por_modulo'],
+                                'origem_preco': simulacao['origem_preco'],
+                            },
+                        },
+                    }
             elif _produto_cortina_fabricada(produto):
                 config = (item.dados_tecnicos or {}).get('cortina')
                 if not config:
@@ -362,7 +608,18 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                 from app.services.cortina_simulacao import entrada_cortina_item, simular_cortina_catalogo
                 simulacao = simular_cortina_catalogo(db, entrada_cortina_item(item, data.perfil_comercial), tenant_id)
             if simulacao is not None:
-                if not simulacao['preco_disponivel']:
+                receita_teto = simulacao.get('receita_romana_teto') or {}
+                preco_manual_teto = (
+                    tenant_id == 1 and produto.id == 4175
+                    and receita_teto.get('chave') == '4175:manual_bastao:BRANCO'
+                    and receita_teto.get('composicao') is not None
+                    and getattr(item, 'preco_unitario_manual', False)
+                    and Decimal(str(item.preco_unitario)) > 0
+                    and (item.dados_tecnicos or {}).get('tipo_fornecimento') != 'SUBSTITUICAO_TECIDO'
+                )
+                if not simulacao['preco_disponivel'] and not preco_manual_teto:
+                    if "receita_romana_teto" in simulacao:
+                        raise ValueError("Romana Teto: " + ", ".join(simulacao["receita_romana_teto"]["pendencias"]))
                     raise ValueError('Preço técnico indisponível. Revise a cor, as medidas e o cadastro do produto.')
                 valores.update(preco_unitario=simulacao['preco_unitario'], subtotal=simulacao['subtotal'],
                                area=simulacao.get('area_real_m2', item.area), calculo_producao_status='SIMULACAO_RECALCULADA')

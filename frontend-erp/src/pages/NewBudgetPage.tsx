@@ -1,3 +1,4 @@
+import { montarItemTroca, trocaTecidoValida } from '../utils/technicalSimulation'
 import { commercialSubtotal } from '../types/budget'
 import { commercialNet } from '../utils/commercialDecimal'
 import { localToday } from '../utils/civilDate'
@@ -12,7 +13,7 @@ import { CommercialRegistrationDialog, CREATE_COMMERCIAL_VALUE, type CommercialR
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, PackagePlus, Plus, ReceiptText, Truck, WalletCards, X, Loader2, LayoutDashboard } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { romanaKind, romanaKey, type RomanaState } from '../types/romana'
-import { romanaTetoKind, romanaTetoKey, type RomanaTetoState } from '../types/romana_teto'
+import { romanaTetoKind, romanaTetoKey, romanaTetoPrecoManualPendente, type RomanaTetoState } from '../types/romana_teto'
 import { roloKind, roloKey, normalizeRoloDrive, type RoloState } from '../types/rolo'
 import { doubleVisionKind, doubleVisionKey, type DoubleVisionState } from '../types/double_vision'
 import { BudgetProductRow } from '../components/BudgetProductRow'
@@ -25,7 +26,7 @@ import { BudgetSummary } from '../components/BudgetSummary'
 import { BudgetPaymentSection, paymentPlanIsConsistent, type BudgetPaymentState } from '../components/BudgetPaymentSection'
 import { createBudget, getAllProducts, getBudget, getClients, updateBudget, createProduct, getProductGroups, getProductUnits, convertBudgetToOrder, getCommercialPartners, getRepresentatives, getFuncionariosCadastro, getCurrentCompany, type ApiOrder, type ApiCommercialPartner, type ApiRepresentative, type CadastroRecord } from '../services/api'
 import { listarServicos, precoServicoParaAltura, type Servico } from '../services/servicos'
-import { applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, formatClientCompletenessMessage, getClientCompleteness, formatProductCompletenessMessage, getProductCompleteness, type ApiBudget, type ApiClient, type ApiProduct, type BudgetPayload, type BudgetProduct, type BudgetService, type CommercialProfile } from '../types/budget'
+import { precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, formatClientCompletenessMessage, getClientCompleteness, formatProductCompletenessMessage, getProductCompleteness, type ApiBudget, type ApiClient, type ApiProduct, type BudgetPayload, type BudgetProduct, type BudgetService, type CommercialProfile } from '../types/budget'
 import type { CurtainState } from '../types/budget'
 
 type Props={onBack:()=>void; budgetId?:number|null; onSaved:(id:number,mode:'created'|'updated')=>void; onConverted?:()=>void}
@@ -217,7 +218,7 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
  const carregarItens=(b:ApiBudget,p:ApiProduct[])=>{
 if(b.itens.some(i=>!i.id))throw new Error('Orçamento contém item sem identidade persistida; não é possível editá-lo com segurança.');
 const pp=b.itens.filter(i=>i.tipo_item==='PRODUTO').map((i,index)=>{const found=p.find(x=>x.id===i.produto_id);
-return{...emptyProduct(index+1),historico:i,romanaKind:found?romanaKind(found):undefined,romanaTetoKind:found?romanaTetoKind(found):undefined,roloKind:found?roloKind(found):undefined,doubleVisionKind:found?doubleVisionKind(found):undefined,environment:i.ambiente??'',motorProdutoId:i.dados_tecnicos?.rolo?.motor_produto_id??undefined,kitProdutoId:i.dados_tecnicos?.rolo?.kit_produto_id??undefined,incluirKitInstalacao:i.dados_tecnicos?.rolo?.incluir_kit_instalacao??true,acessorioRolo:i.dados_tecnicos?.acessorio_rolo?.vinculo==='AMBIENTE',productId:i.produto_id||null,product:found?.nome||i.descricao,code:i.codigo_interno||'',family:found?.familia_tecnica||'',groupTechnical:i.grupo_tecnico||'',modelTechnical:i.modelo_tecnico||'',unit:i.unidade||'',color:i.cor||'',details:i.observacao_item||'',quantity:Number(i.quantidade),width:String(i.largura).replace('.',','),height:String(i.altura).replace('.',','),price:Number(i.preco_unitario),priceManual:i.preco_unitario_manual??true,suggestedPrice:i.preco_unitario_sugerido??undefined,discount:Number(i.desconto),acionamento:found && roloKind(found) ? normalizeRoloDrive(i.acionamento ?? (roloKind(found)==='MOTORIZADA'?'motorizado':'manual')) : undefined,acao_acionamento:i.dados_tecnicos?.romana_teto?.acionamento,lado_comando:i.dados_tecnicos?.romana_teto?.lado_comando,comprimento_bastao:i.dados_tecnicos?.romana_teto?.comprimento_bastao_m?.toString(),comprimento_corrente_sem_fim:i.dados_tecnicos?.romana_teto?.comprimento_corrente_sem_fim_m?.toString(),curtain:i.dados_tecnicos?.cortina ? {...i.dados_tecnicos.cortina,simulationKey:undefined,result:undefined,error:undefined} : undefined}});
+return{...emptyProduct(index+1),historico:i,substituicaoTecido:i.dados_tecnicos?.tipo_fornecimento==='SUBSTITUICAO_TECIDO',romanaKind:found?romanaKind(found):undefined,romanaTetoKind:found?romanaTetoKind(found):undefined,roloKind:found?roloKind(found):undefined,doubleVisionKind:found?doubleVisionKind(found):undefined,environment:i.ambiente??'',motorProdutoId:i.dados_tecnicos?.rolo?.motor_produto_id??undefined,kitProdutoId:i.dados_tecnicos?.rolo?.kit_produto_id??undefined,incluirKitInstalacao:i.dados_tecnicos?.rolo?.incluir_kit_instalacao??true,acessorioRolo:i.dados_tecnicos?.acessorio_rolo?.vinculo==='AMBIENTE',productId:i.produto_id||null,product:found?.nome||i.descricao,code:i.codigo_interno||'',family:found?.familia_tecnica||'',groupTechnical:i.grupo_tecnico||'',modelTechnical:i.modelo_tecnico||'',unit:i.unidade||'',color:i.cor||'',details:i.observacao_item||'',quantity:Number(i.quantidade),width:String(i.largura).replace('.',','),height:String(i.altura).replace('.',','),price:Number(i.preco_unitario),priceManual:i.preco_unitario_manual??true,suggestedPrice:i.preco_unitario_sugerido??undefined,discount:Number(i.desconto),acionamento:found && roloKind(found) ? normalizeRoloDrive(i.acionamento ?? (roloKind(found)==='MOTORIZADA'?'motorizado':'manual')) : undefined,acao_acionamento:i.dados_tecnicos?.romana_teto?.acionamento,lado_comando:i.dados_tecnicos?.romana_teto?.lado_comando,comprimento_bastao:i.dados_tecnicos?.romana_teto?.comprimento_bastao_m?.toString(),comprimento_corrente_sem_fim:i.dados_tecnicos?.romana_teto?.comprimento_corrente_sem_fim_m?.toString(),curtain:i.dados_tecnicos?.cortina ? {...i.dados_tecnicos.cortina,simulationKey:undefined,result:undefined,error:undefined} : undefined}});
 setProducts(pp.length?pp:[emptyProduct(1)]);
 setServices(b.itens.filter(i=>i.tipo_item==='SERVICO').map((i,index)=>({id:index+1,historico:i,serviceId:i.servico_id??null,service:i.descricao,details:i.observacao_item||'',quantity:Number(i.quantidade),unit:i.unidade||'UN',heightCm:Number(i.altura||0)*100,value:Number(i.preco_unitario),priceManual:i.dados_tecnicos?.comercial?.preco_unitario_manual??!i.servico_id,discount:Number(i.desconto)})));
  }
@@ -253,7 +254,7 @@ setSaved(b)}}catch(e){setError(e instanceof Error?e.message:String(e))}finally{s
     setProducts(rows => rows.map(row => row.id === id && (!row.historico || row.recalcular) && state.key === romanaKey(row,profileLabel[currentProfile.current]) ? {...applySuggestedProductPrice(row,state.result?.preco_unitario), romana:state} : row))
   }, [])
   const onRomanaTeto = useCallback((id:number, state:RomanaTetoState) => {
-    setProducts(rows => rows.map(row => row.id === id && (!row.historico || row.recalcular) && state.key === romanaTetoKey(row,profileLabel[currentProfile.current]) ? {...applySuggestedProductPrice(row,state.result?.preco_unitario), romanaTeto:state} : row))
+    setProducts(rows => rows.map(row => row.id === id && (!row.historico || row.recalcular) && state.key === romanaTetoKey(row,profileLabel[currentProfile.current]) ? {...applySuggestedProductPrice(row,state.result?.preco_disponivel ? state.result.preco_unitario : undefined), romanaTeto:state} : row))
   }, [])
   const onRolo = useCallback((id:number, state:RoloState) => {
     setProducts(rows => rows.map(row => row.id === id && (!row.historico || row.recalcular) && state.key === roloKey(row,profileLabel[currentProfile.current]) ? {...applySuggestedProductPrice(row,state.result?.preco_disponivel ? state.result.preco_unitario : undefined), rolo:state} : row))
@@ -280,6 +281,58 @@ setSaved(b)}}catch(e){setError(e instanceof Error?e.message:String(e))}finally{s
   }, [])
 
   const recalcularServico=(row:BudgetService)=>{
+    const h = row.historico
+    if (h?.dados_tecnicos?.tipo_fornecimento === 'SUBSTITUICAO_TECIDO') {
+      const dados = h.dados_tecnicos as unknown as Record<string, any>
+      const troca = dados.troca_tecido
+      const ref = troca?.referencia_calculo || {}
+      const found = catalog.find(p => p.id === troca?.produto_referencia_id)
+
+      if (!found) {
+        setError('Persiana de referencia indisponivel no catalogo.')
+        return
+      }
+
+      const produto: BudgetProduct = {
+        ...emptyProduct(row.id),
+        productId: found.id,
+        product: found.nome,
+        code: h.codigo_interno || '',
+        family: found.familia_tecnica || '',
+        groupTechnical: h.grupo_tecnico || '',
+        modelTechnical: h.modelo_tecnico || '',
+        unit: 'M2',
+        color: h.cor || '',
+        width: String(h.largura).replace('.', ','),
+        height: String(h.altura).replace('.', ','),
+        quantity: Number(h.quantidade),
+        environment: h.ambiente || '',
+        details: h.observacao_item || '',
+        discount: Number(h.desconto || 0),
+        price: 0,
+        priceManual: false,
+        substituicaoTecido: true,
+        romanaKind: romanaKind(found),
+        romanaTetoKind: romanaTetoKind(found),
+        roloKind: roloKind(found),
+        doubleVisionKind: doubleVisionKind(found),
+        acionamento: found && roloKind(found)
+          ? normalizeRoloDrive(h.acionamento || ref.rolo?.acionamento || 'manual')
+          : undefined,
+        lado_comando: ref.rolo?.lado_comando || ref.romana_teto?.lado_comando || undefined,
+        motorProdutoId: ref.rolo?.motor_produto_id,
+        kitProdutoId: ref.rolo?.kit_produto_id,
+        incluirKitInstalacao: ref.rolo?.incluir_kit_instalacao ?? true
+      }
+
+      setServices(rows => rows.map(r => r.id === row.id
+        ? {...r, recalcular:true, trocaPreview:produto, priceManual:false}
+        : r
+      ))
+
+      return
+    }
+
     const catalogado=serviceCatalog.find(item=>item.id===row.serviceId)
     if(row.serviceId && !catalogado){setError('Serviço indisponível no catálogo; não é possível recalcular.');return}
     let value=row.value
@@ -394,7 +447,11 @@ setSaved(b)}}catch(e){setError(e instanceof Error?e.message:String(e))}finally{s
   }
 
 const productTotal=decimalSum(products.map(i=>productLineSubtotal(i,profileLabel[profile])))
-const serviceTotal=decimalSum(services.map(i=>i.historico&&!i.recalcular?i.historico.subtotal:commercialSubtotal(i.quantity,i.value,i.discount)))
+const serviceTotal=decimalSum(services.map(i=>i.trocaPreview
+      ? productLineSubtotal(i.trocaPreview,profileLabel[profile])
+      : i.historico&&!i.recalcular
+        ? i.historico.subtotal
+        : commercialSubtotal(i.quantity,i.value,i.discount)))
 const linhasAtivas=products.filter(p=>p.historico || p.productId || p.curtain?.tecidoProdutoId)
 const itensInalterados=Boolean(saved && linhasAtivas.length+services.length===saved.itens.length
   && [...linhasAtivas,...services].every(row=>row.historico?.id && !row.recalcular
@@ -419,7 +476,7 @@ const makeItem = (p:BudgetProduct) => p.historico && !p.recalcular
   largura:parseDecimal(p.width),
   altura:parseDecimal(p.height),
   area:(p.romanaKind||p.romanaTetoKind||p.roloKind||p.doubleVisionKind)?Number(p.romana?.result?.area_real_m2||p.romanaTeto?.result?.area_real_m2||p.rolo?.result?.area_real_m2||p.doubleVision?.result?.area_real_m2||0):parseDecimal(p.width)*parseDecimal(p.height)*p.quantity,
-  preco_unitario:p.price,
+  preco_unitario:precoUnitarioFornecimento(p),
   preco_unitario_manual:Boolean(p.priceManual),
   desconto:p.discount,
   subtotal:productLineSubtotal(p,profileLabel[profile]),
@@ -508,7 +565,11 @@ const payload=useMemo<BudgetPayload>(()=>({
       .filter(p=>p.historico && !p.recalcular || p.productId || p.curtain?.tecidoProdutoId)
       .map(makeItem),
 
-    ...services.map(s=>s.historico && !s.recalcular ? {...s.historico,recalcular:false} : ({
+    ...services.map(s=>s.historico && !s.recalcular
+      ? {...s.historico,recalcular:false}
+      : s.trocaPreview
+        ? {...montarItemTroca(s,profileLabel[profile]),id:s.historico?.id,recalcular:Boolean(s.recalcular)}
+        : ({
       id:s.historico?.id,
       recalcular:Boolean(s.recalcular),
       tipo_item:'SERVICO' as const,
@@ -626,7 +687,7 @@ const serverPayload={
   perfil_comercial:profile
 }
 const romanaPending = products.some(p => (!p.historico || p.recalcular) && p.romanaKind && (p.romanaKind === 'MOTORIZADA' || p.romana?.key !== romanaKey(p,profileLabel[profile]) || p.romana?.error || !p.romana?.result?.preco_disponivel))
-const romanaTetoPending = products.some(p => (!p.historico || p.recalcular) && p.romanaTetoKind && (p.romanaTetoKind === 'MOTORIZADA' || p.romanaTeto?.key !== romanaTetoKey(p,profileLabel[profile]) || p.romanaTeto?.error || !p.romanaTeto?.result?.preco_disponivel))
+const romanaTetoPending = products.some(p => (!p.historico || p.recalcular) && p.romanaTetoKind && (p.romanaTetoKind === 'MOTORIZADA' || p.romanaTeto?.key !== romanaTetoKey(p,profileLabel[profile]) || p.romanaTeto?.error || !p.romanaTeto?.result || (!p.romanaTeto.result.preco_disponivel && !romanaTetoPrecoManualPendente(p))))
 const roloPending = products.some(p => (!p.historico || p.recalcular) && p.roloKind && (p.rolo?.key !== roloKey(p,profileLabel[profile]) || p.rolo?.error || !p.rolo?.result?.preco_disponivel))
 const doubleVisionPending = products.some(p => (!p.historico || p.recalcular) && p.doubleVisionKind && (p.doubleVisionKind === 'MOTORIZADA' || p.doubleVision?.key !== doubleVisionKey(p,profileLabel[profile]) || p.doubleVision?.error || !p.doubleVision?.result?.preco_disponivel || p.doubleVision?.result?.estado_validacao === 'requer_validacao' || p.doubleVision?.result?.estado_validacao === 'bloqueado'))
 
@@ -696,6 +757,12 @@ const save=async()=>{
       return
     }
   }
+  if(services.some(s=>s.trocaPreview &&
+      !trocaTecidoValida(s.trocaPreview,profileLabel[profile]))){
+    setError('Troca de tecido: confirme modelo, cor, medidas e calculo tecnico.')
+    return
+  }
+
 if(budgetId && !saved){setError('Não foi possível carregar o orçamento existente; reabra antes de salvar.');return}
   setValidationAttempted(true)
   if(!profileConfirmed){
@@ -713,7 +780,7 @@ if(budgetId && !saved){setError('Não foi possível carregar o orçamento existe
     )
   )
 
-  const invalidService = services.some(s =>
+  const invalidService = services.filter(s=>!s.trocaPreview).some(s =>
     !s.service.trim() || !Number.isFinite(s.quantity) || s.quantity <= 0 ||
     !Number.isFinite(s.value) || s.value < 0 || !Number.isFinite(s.discount) || s.discount < 0
   )
@@ -724,7 +791,7 @@ if(budgetId && !saved){setError('Não foi possível carregar o orçamento existe
   }
 
   if(curtainPending){setError('Cortina: aguarde a simulação e revise o tecido/forro antes de salvar.');return}
-  if(romanaPending){setError('Romana: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(romanaTetoPending){setError('Romana de teto: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(roloPending){setError('Rolô: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(doubleVisionPending){setError('Double Vision: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(serverPayload.itens.length===0){
+  if(romanaPending){setError('Romana: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(romanaTetoPending){setError('Romana de teto: verifique a simulação e o valor unitário. Quando indicado no item, informe o preço manual autorizado.');return}if(roloPending){setError('Rolô: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(doubleVisionPending){setError('Double Vision: resolva os avisos técnicos ou aguarde a simulação antes de salvar. Totais não confirmados.');return}if(serverPayload.itens.length===0){
   setError('Adicione ao menos um item.')
   return
 }
@@ -1468,7 +1535,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
 
         </div>
       </BudgetSection>
-      <BudgetSection icon={<PackagePlus size={17}/>} title="Produtos" subtitle={`${catalog.length} produtos carregados; somente ativos aparecem na busca.`} count={`${products.length} itens`}>{romanaPending && <div className="api-message error">Romana com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}{romanaTetoPending && <div className="api-message error">Romana de teto com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}{roloPending && <div className="api-message error">Rolô com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}{doubleVisionPending && <div className="api-message error">Double Vision com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}<div className="product-rows">{products.map(p=><BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={validationAttempted} allowPackageConversion allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onChange={n=>setProducts(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setProducts(rows=>rows.filter(r=>r.id!==p.id))} onCreateProduct={handleOpenProductModal}/>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setProducts(rows=>[...rows,emptyProduct(nextId(rows))])}><Plus size={16}/> Adicionar produto</button></BudgetSection>
+      <BudgetSection icon={<PackagePlus size={17}/>} title="Produtos" subtitle={`${catalog.length} produtos carregados; somente ativos aparecem na busca.`} count={`${products.length} itens`}>{romanaPending && <div className="api-message error">Romana com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}{romanaTetoPending && <div className="api-message error">Romana de teto: verifique a simulação e o valor unitário. Quando indicado no item, informe o preço manual autorizado. Salvamento bloqueado até a regularização.</div>}{roloPending && <div className="api-message error">Rolô com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}{doubleVisionPending && <div className="api-message error">Double Vision com simulação pendente, inválida ou indisponível: os totais ainda não estão confirmados e o salvamento está bloqueado.</div>}<div className="product-rows">{products.map(p=><BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={validationAttempted} allowPackageConversion allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onChange={n=>setProducts(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setProducts(rows=>rows.filter(r=>r.id!==p.id))} onCreateProduct={handleOpenProductModal}/>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setProducts(rows=>[...rows,emptyProduct(nextId(rows))])}><Plus size={16}/> Adicionar produto</button></BudgetSection>
       <RoloAccessoriesPanel products={products.filter(p=>!p.historico || p.recalcular)} profile={profile} onAdd={(item, ambiente)=>{
         try {
           const next=createRoloAccessoryProduct(item,catalog,profileLabel[profile],nextId(products),ambiente)
@@ -1476,7 +1543,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
         } catch(e) { setError(e instanceof Error?e.message:String(e)) }
       }}/>
 
-      <BudgetSection icon={<ReceiptText size={17}/>} title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." count={`${services.length} itens`}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s=><div key={s.id}>{s.historico && !s.recalcular && <div><span>Serviço salvo: valores preservados.</span><button type="button" className="secondary-button" onClick={()=>recalcularServico(s)}>Recalcular este serviço</button><button type="button" className="secondary-button" onClick={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}>Remover serviço</button></div>}<fieldset disabled={Boolean(s.historico && !s.recalcular)} style={{border:0,padding:0,margin:0,minWidth:0}}><BudgetServiceRow service={s} catalogServices={serviceCatalog} onChange={n=>setServices(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}/></fieldset></div>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setServices(rows=>[...rows,{id:nextId(rows),service:'',details:'',quantity:1,value:0,discount:0,unit:'UN',priceManual:true}])}><Plus size={16}/> Adicionar serviço</button></BudgetSection>
+      <BudgetSection icon={<ReceiptText size={17}/>} title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." count={`${services.length} itens`}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s=><div key={s.id}>{s.historico && !s.recalcular && <div><span>Serviço salvo: valores preservados.</span><button type="button" className="secondary-button" onClick={()=>recalcularServico(s)}>Recalcular este serviço</button><button type="button" className="secondary-button" onClick={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}>Remover serviço</button></div>}<fieldset disabled={Boolean(s.historico && !s.recalcular)} style={{border:0,padding:0,margin:0,minWidth:0}}><BudgetServiceRow service={s} catalogServices={serviceCatalog} catalogProducts={catalog} commercialType={profileLabel[profile]} onChange={n=>setServices(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}/></fieldset></div>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setServices(rows=>[...rows,{id:nextId(rows),service:'',details:'',quantity:1,value:0,discount:0,unit:'UN',priceManual:true}])}><Plus size={16}/> Adicionar serviço</button></BudgetSection>
       <BudgetSection icon={<Truck size={17}/>} title="Transporte" subtitle="Ainda sem campos próprios no contrato."><div className="form-grid relationship-grid"><Field label="Frete"><input type="number" value={freight} disabled/><small>Não persistido nesta fase</small></Field><Field label="Transportadora"><input disabled placeholder="Não persistida nesta fase"/></Field></div></BudgetSection>
       <BudgetSection icon={<WalletCards size={17}/>} title="Pagamento" subtitle="Condição estruturada e parcelas do orçamento."><BudgetPaymentSection total={roundHalfUp(clientTotalPreviewRaw)} value={payment} onChange={setPayment} alternative={paymentAlternative} onAlternativeChange={value=>{paymentAlternativeTouched.current=true;setPaymentAlternative(value)}}/></BudgetSection>
       <BudgetSection icon={<FileText size={17}/>} title="Observações" subtitle="Informações para o cliente e anotações internas da equipe."><div className="budget-observations-grid"><Field label="Observações para o cliente"><textarea value={observation} onChange={e=>setObservation(e.target.value)}/></Field><Field label="Observações internas"><textarea value={internalObservation} onChange={e=>setInternalObservation(e.target.value)}/></Field></div></BudgetSection>

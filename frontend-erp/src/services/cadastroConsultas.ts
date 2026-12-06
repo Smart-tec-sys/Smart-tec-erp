@@ -13,6 +13,7 @@ export type EnderecoPrincipal = {
 export type DadosConsultaCnpj = EnderecoPrincipal & {
   razao_social?: string | null
   nome_fantasia?: string | null
+  cnae_principal?: string | null
   situacao_cadastral?: string | null
   email?: string | null
   telefone_comercial?: string | null

@@ -7,7 +7,11 @@ const compiled = new Map()
 registerHooks({
   resolve(spec, context, next) {
     try { return next(spec, context) } catch (error) {
-      if (spec.startsWith('.') && !path.extname(spec)) return next(spec + '.ts', context)
+      if (spec.startsWith('.') && !path.extname(spec)) {
+        for (const extension of ['.ts', '.tsx']) {
+          try { return next(spec + extension, context) } catch {}
+        }
+      }
       throw error
     }
   },
@@ -21,7 +25,8 @@ registerHooks({
   const file = path.join(__dirname, '../src/components/CurtainSimulation.tsx')
   // Only effects/network are stubbed; render and actual catalog predicates run unchanged.
   const source = fs.readFileSync(file, 'utf8')
-    .replace("import { useEffect } from 'react'", 'const useEffect = () => {}')
+    .replace("import { CurtainComponents } from './CurtainComponents'", 'const CurtainComponents = () => null')
+    .replace("import { useEffect, useRef } from 'react'", 'const useEffect = () => {}; const useRef = value => ({ current: value })')
     .replace("import { simulateCurtain } from '../services/api'", 'const simulateCurtain = async () => { throw new Error("unexpected request") }')
   compiled.set(pathToFileURL(file).href, (await transformWithOxc(source, file, { jsx: { runtime: 'automatic' } })).code)
   const { CurtainSimulation } = await import(pathToFileURL(file))
@@ -72,7 +77,9 @@ registerHooks({
     assert.equal(h.getFabricDisplayName(p),display)
     assert.equal(h.getFabricVariant(p).name,reference)
     const state=h.fabricState(h.DEFAULT_CURTAIN,p)
-    assert.equal(state.tecido,p.nome);assert.equal(state.tecidoNome,p.nome);assert.equal(state.tecidoProdutoId,99)
+    assert.equal(state.tecido,p.nome)
+    assert.equal(state.tecidoNome,reference)
+    assert.equal(state.tecidoProdutoId,99)
   }
   for(const family of ['VOIL','LINHO','BLACKOUT','TERGAL']) {
     const select=nodes(render(family)).filter(n=>n.type==='select')[2]
