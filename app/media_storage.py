@@ -173,6 +173,14 @@ def validar_configuracao_media() -> str:
     modo = os.getenv("SMARTTEC_MEDIA_STORAGE", "local").strip().lower() or "local"
     if modo not in {"local", "supabase"}:
         raise RuntimeError("SMARTTEC_MEDIA_STORAGE inválido. Use 'local' ou 'supabase'.")
+    ambiente = os.getenv("SMARTTEC_ENV", "").strip().lower()
+    no_render = os.getenv("RENDER", "").strip().lower() == "true"
+
+    if (no_render or ambiente in {"prod", "production", "producao"}) and modo != "supabase":
+        raise RuntimeError(
+            "Ambiente publicado exige armazenamento persistente Supabase."
+        )
+
     if modo == "supabase":
         obrigatorias = ("SUPABASE_STORAGE_URL", "SUPABASE_STORAGE_SECRET_KEY", "SUPABASE_STORAGE_BUCKET")
         ausentes = [nome for nome in obrigatorias if not os.getenv(nome, "").strip()]

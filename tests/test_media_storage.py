@@ -422,3 +422,52 @@ def test_inicializacao_supabase_completa(tmp_path):
                                capture_output=True, text=True, timeout=60)
     assert resultado.returncode == 0, resultado.stderr
     assert json.loads(resultado.stdout.strip().splitlines()[-1]) == "SupabaseMediaStorage"
+
+
+def test_v4_bloqueia_midia_temporaria_em_producao(monkeypatch):
+    import pytest
+    from app.media_storage import validar_configuracao_media
+
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+
+    for modo in ("", "local"):
+        monkeypatch.setenv("SMARTTEC_MEDIA_STORAGE", modo)
+
+        with pytest.raises(RuntimeError, match="armazenamento persistente"):
+            validar_configuracao_media()
+
+
+def test_v4_render_exige_storage_persistente(monkeypatch):
+    import pytest
+    from app.media_storage import validar_configuracao_media
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("SMARTTEC_ENV", "local")
+    monkeypatch.setenv("SMARTTEC_MEDIA_STORAGE", "local")
+
+    with pytest.raises(RuntimeError, match="armazenamento persistente"):
+        validar_configuracao_media()
+
+
+def test_v4_permite_storage_local(monkeypatch):
+    from app.media_storage import validar_configuracao_media
+
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.setenv("SMARTTEC_ENV", "local")
+    monkeypatch.setenv("SMARTTEC_MEDIA_STORAGE", "local")
+
+    assert validar_configuracao_media() == "local"
+
+
+def test_v4_permite_supabase_em_producao(monkeypatch):
+    from app.media_storage import validar_configuracao_media
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+    monkeypatch.setenv("SMARTTEC_MEDIA_STORAGE", "supabase")
+    monkeypatch.setenv("SUPABASE_STORAGE_URL", "https://teste.invalid")
+    monkeypatch.setenv("SUPABASE_STORAGE_SECRET_KEY", "chave-ficticia")
+    monkeypatch.setenv("SUPABASE_STORAGE_BUCKET", "teste")
+
+    assert validar_configuracao_media() == "supabase"
