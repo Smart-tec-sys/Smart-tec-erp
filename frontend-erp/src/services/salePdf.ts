@@ -107,7 +107,10 @@ export async function prepareSavedSalePdf(
       throw new Error('Confira o cliente e a origem comercial da venda.')
     }
 
-    if (order.incluir_rt || order.incluir_taxa_bancaria ||
+    if (order.incluir_rt ||
+        (order.incluir_taxa_bancaria &&
+          !(decimal(order.valor_taxa_bancaria) === 0 &&
+            decimal(order.taxa_bancaria_percentual) === 0)) ||
         order.representante_id != null ||
         order.cliente_final_nome?.trim()) {
       throw new Error('Venda direta com composicao especial exige tratamento comercial especifico.')
