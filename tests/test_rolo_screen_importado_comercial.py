@@ -265,6 +265,32 @@ def motor_screen(screen):
     return db, produto, motor
 
 
+@pytest.fixture
+def motor_screen_56(screen):
+    db, produto = screen
+    empresa = db.get(EmpresaDB, 1)
+    config = copy.deepcopy(empresa.configuracoes)
+    receita = copy.deepcopy(config["receitas_rolo_v1"]["84:manual:BRANCO"])
+    tubo = insumo_sintetico(db, "TEST-84-TUBO56", "ML", 56, 20)
+    motor = insumo_sintetico(db, "TEST-84-EMTECO56", "UN", 56, 350)
+    db.query(ProdutoDB).filter_by(id=motor["produto_id"], empresa_id=1).one().nome = "Motor Emteco 6 Nm - teste sintético"
+    kit = insumo_sintetico(db, "TEST-84-KIT56", "KIT", 56, 20)
+    produto._kit_teste_56 = kit["produto_id"]
+    faixas = [{"diametro_mm": 56, "largura_min_m": 2.6, "largura_max_m": 3.2, "altura_max_m": 6.0,
+               "origem": "Faixa sintética de teste; não altera nem homologa vínculo de produção"}]
+    receita["tubos"] = {"56mm": tubo}
+    receita["conjuntos_motor"] = [{"motor": motor, "torque_nm": 6, "tecnologia": "RF",
+                                   "tubos": {"56mm": tubo}, "kits_motor": {"56mm": kit},
+                                   "faixas_tubo": faixas, "capacidade_kg": 10,
+                                   "peso_barra_kg": 1, "peso_estimado_kg_m2": 0.5,
+                                   "origem_carga": "Valores sintéticos de teste"}]
+    receita["faixas_tubo"] = faixas
+    config["receitas_rolo_v1"]["84:motorizado"] = receita
+    empresa.configuracoes = config
+    db.commit()
+    return db, produto, motor
+
+
 @pytest.mark.parametrize("perfil", tuple(TABELA))
 def test_motorizado_84_mantem_custo_da_composicao_vezes_multiplicador(motor_screen, perfil):
     db, produto, motor = motor_screen
@@ -282,6 +308,86 @@ def test_motorizado_84_mantem_custo_da_composicao_vezes_multiplicador(motor_scre
     assert result["componentes_tecnicos"]["motor"]["produto_id"] == motor["produto_id"]
     conferir_fabricacao(result, 1.2, 2, 2, 9)
     assert estado(db) == antes
+
+
+def test_preco_motor_negociado_no_caso_screen_importado_296x249(motor_screen_56):
+    db, produto, motor = motor_screen_56
+    entrada_tecnica = entrada(
+        produto, largura=2.96, altura=2.49, quantidade=1, cor="BRANCO",
+        perfil_comercial="DECORADOR", acionamento="motorizado",
+        motor_produto_id=motor["produto_id"], kit_produto_id=produto._kit_teste_56,
+    )
+    automatico = rolo_receita.simular_rolo_catalogo(db, produto, entrada_tecnica, 1)
+    preco_motor_sugerido = dinheiro(Decimal("350") * MULTIPLICADORES["DECORADOR"])
+    payload = OrcamentoInput(
+        cliente_id=9100, perfil_comercial="DECORADOR",
+        itens=[{
+            "produto_id": produto.id, "descricao": produto.nome, "unidade": "M2",
+            "largura": 2.96, "altura": 2.49, "quantidade": 1, "cor": "BRANCO",
+            "acionamento": "motorizado", "preco_unitario": 0,
+            "dados_tecnicos": {
+                "rolo": {"motor_produto_id": motor["produto_id"],
+                         "kit_produto_id": produto._kit_teste_56},
+                "comercial": {"preco_unitario_motor_manual": True,
+                              "preco_unitario_motor_negociado": 0},
+            },
+        }],
+    )
+    documento = SimpleNamespace(itens=[])
+    calcular_itens(db, documento, payload, 1, OrcamentoItemDB)
+    item = documento.itens[0]
+
+    assert automatico["bitola_tecnica"] == "56mm"
+    assert automatico["componentes_tecnicos"]["motor"]["produto_id"] == motor["produto_id"]
+    assert item.preco_unitario == automatico["preco_unitario"]
+    assert item.subtotal == dinheiro(max(
+        Decimal("0"), Decimal(str(automatico["subtotal"])) - preco_motor_sugerido,
+    ))
+    comercial = item.dados_tecnicos["comercial"]
+    assert comercial["preco_unitario_motor_manual"] is True
+    assert comercial["preco_unitario_motor_sugerido"] == float(preco_motor_sugerido)
+    assert comercial["preco_unitario_motor_negociado"] == 0
+    assert item.dados_tecnicos["rolo"]["receita"]["custos"] == automatico["receita"]["custos"]
+
+    dados_positivos = copy.deepcopy(payload.itens[0].dados_tecnicos)
+    dados_positivos["comercial"]["preco_unitario_motor_negociado"] = 700
+    payload_positivo = payload.model_copy(update={
+        "itens": [payload.itens[0].model_copy(update={"dados_tecnicos": dados_positivos})],
+    })
+    documento_positivo = SimpleNamespace(itens=[])
+    calcular_itens(db, documento_positivo, payload_positivo, 1, OrcamentoItemDB)
+    assert documento_positivo.itens[0].subtotal == dinheiro(
+        Decimal(str(automatico["subtotal"])) - preco_motor_sugerido + Decimal("700"),
+    )
+
+    desconto = Decimal(str(automatico["subtotal"])) + Decimal("100")
+    payload_desconto = payload_positivo.model_copy(update={
+        "itens": [payload_positivo.itens[0].model_copy(update={"desconto": desconto})],
+    })
+    documento_desconto = SimpleNamespace(itens=[])
+    calcular_itens(db, documento_desconto, payload_desconto, 1, OrcamentoItemDB)
+    assert documento_desconto.itens[0].subtotal == dinheiro(max(
+        Decimal("0"), Decimal("700") - preco_motor_sugerido - Decimal("100"),
+    ))
+
+    historico = db.get(OrcamentoDB, 9100)
+    historico.status = "APROVADO"
+    historico.itens.append(item)
+    historico.total = Decimal(str(historico.total)) + item.subtotal
+    db.commit()
+    salvo = orcamento_service._item_dict(item)
+    assert salvo["dados_tecnicos"]["comercial"] == comercial
+
+    from app.services import pedido_service
+    from app.models.pedido import PedidoParcelaDB
+    PedidoParcelaDB.__table__.create(db.get_bind(), checkfirst=True)
+    convertido = pedido_service.converter_orcamento(db, historico.id, TenantContext(empresa_id=1))
+    item_venda = next(
+        i for i in convertido["itens"]
+        if (i["dados_tecnicos"] or {}).get("rolo", {}).get("motor_produto_id") == motor["produto_id"]
+    )
+    assert item_venda["subtotal"] == item.subtotal
+    assert item_venda["dados_tecnicos"]["comercial"] == comercial
 
 
 @pytest.mark.parametrize("cor,tecido_id", [("BRANCO", 6001), ("BEGE", 6002), ("CINZA", 6003), ("PRETO", 6004)])

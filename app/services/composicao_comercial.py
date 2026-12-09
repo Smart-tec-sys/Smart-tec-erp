@@ -162,6 +162,59 @@ def _aplicar_preco_comercial(valores, item, preco_sugerido, base):
     valores["dados_tecnicos"] = dados
 
 
+def _aplicar_preco_motor_comercial(db, tenant_id, valores, item, simulacao, perfil):
+    componentes = simulacao.get("componentes_tecnicos") or {}
+    motor = componentes.get("motor")
+    if not isinstance(motor, dict) or not motor.get("produto_id"):
+        return
+
+    motor_id = int(motor["produto_id"])
+    cadastro = db.query(ProdutoDB).filter_by(
+        id=motor_id, empresa_id=tenant_id,
+    ).one_or_none()
+    if cadastro is None:
+        raise ValueError("Motor selecionado não encontrado para a empresa ativa.")
+
+    custo = Decimal(str(cadastro.custo_final or 0))
+    if custo <= 0:
+        custo = Decimal(str(cadastro.valor_custo or 0))
+    if not custo.is_finite() or custo <= 0:
+        raise ValueError("Motor selecionado sem custo cadastrado positivo.")
+
+    preco_sugerido = _dinheiro(custo * MULTIPLICADORES[perfil])
+    dados_entrada = item.dados_tecnicos or {}
+    comercial_entrada = dados_entrada.get("comercial") or {}
+    manual = bool(comercial_entrada.get("preco_unitario_motor_manual", False))
+    preco_negociado = preco_sugerido
+
+    if manual:
+        if bool(getattr(item, "preco_unitario_manual", False)):
+            raise ValueError("Negocie o preço do motor separadamente do preço total do produto.")
+        try:
+            preco_negociado = Decimal(str(comercial_entrada["preco_unitario_motor_negociado"]))
+        except (KeyError, ArithmeticError, TypeError, ValueError) as exc:
+            raise ValueError("Informe um valor válido para o preço negociado do motor.") from exc
+        if not preco_negociado.is_finite() or preco_negociado < 0:
+            raise ValueError("O preço negociado do motor não pode ser negativo.")
+
+        subtotal_automatico = (
+            Decimal(str(simulacao["preco_unitario"])) * Decimal(str(simulacao["area_faturavel_m2"]))
+            - Decimal(str(item.desconto))
+        )
+        delta_motor = (preco_negociado - preco_sugerido) * Decimal(str(item.quantidade))
+        valores["subtotal"] = _dinheiro(max(Decimal("0"), subtotal_automatico + delta_motor))
+
+    dados = dict(valores.get("dados_tecnicos") or {})
+    comercial = dict(dados.get("comercial") or {})
+    comercial.update(
+        preco_unitario_motor_manual=manual,
+        preco_unitario_motor_sugerido=float(preco_sugerido),
+        preco_unitario_motor_negociado=float(preco_negociado),
+    )
+    dados["comercial"] = comercial
+    valores["dados_tecnicos"] = dados
+
+
 def _validar_acessorios_rolo(db, itens, tenant_id, perfil):
     from app.services.rolo_receita import listar_acessorios_comando_rolo
     from app.services.rolo_simulacao import RoloSimulacaoInput, _tipo_rolo
@@ -555,6 +608,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                     acionamento=item.acionamento or ('motorizado' if rolo == 'MOTORIZADA' else 'manual'),
                     lado_comando=item.lado_comando, motor_produto_id=rolo_config.get('motor_produto_id'),
                     kit_produto_id=rolo_config.get('kit_produto_id'),
+                    comando_manual=rolo_config.get('comando_manual', 'CONVENCIONAL'),
                     incluir_kit_instalacao=rolo_config.get('incluir_kit_instalacao')), tenant_id)
                 if "receita" in simulacao:
                     valores["dados_tecnicos"] = {
@@ -563,6 +617,8 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                             "bitola": simulacao["bitola_tecnica"], "receita": simulacao["receita"],
                             "acionamento": simulacao["acionamento_permitido"],
                             "fabricacao": simulacao["fabricacao_por_peca"],
+                            **({"comando_manual": rolo_config.get("comando_manual", "CONVENCIONAL")}
+                               if simulacao["acionamento_permitido"] == "manual" else {}),
                             **({
                                 "motor_produto_id": simulacao["componentes_tecnicos"]["motor"]["produto_id"],
                                 "kit_produto_id": simulacao["componentes_tecnicos"]["acessorios"][0]["produto_id"],
@@ -625,6 +681,10 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                                area=simulacao.get('area_real_m2', item.area), calculo_producao_status='SIMULACAO_RECALCULADA')
                 base = item.quantidade if simulacao.get('modelo') == 'CORTINA' else simulacao['area_faturavel_m2']
                 _aplicar_preco_comercial(valores, item, simulacao['preco_unitario'], base)
+                if rolo in {'MANUAL', 'MOTORIZADA'} and (simulacao.get("componentes_tecnicos") or {}).get("motor") is not None:
+                    _aplicar_preco_motor_comercial(
+                        db, tenant_id, valores, item, simulacao, data.perfil_comercial,
+                    )
                 total += Decimal(str(valores['subtotal']))
                 o.itens.append(item_model(**valores))
                 continue

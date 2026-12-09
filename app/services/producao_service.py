@@ -352,6 +352,10 @@ def _calcular(db, dados, perfil, empresa_id):
         from app.services.rolo_receita import simular_rolo_catalogo
 
         parametros["cor"] = item.cor
+        rolo = (item.dados_tecnicos or {}).get("rolo") or {}
+        if not isinstance(rolo, dict):
+            return {}, ["Configuração técnica Rolô inválida."]
+        parametros["comando_manual"] = rolo.get("comando_manual", "CONVENCIONAL")
 
         resultado = simular_rolo_catalogo(
             db,

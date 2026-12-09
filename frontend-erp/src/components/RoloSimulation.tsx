@@ -11,10 +11,10 @@ export function RoloSimulation({ product, profile, onResult, compactMotorHelp = 
   useEffect(() => {
     if (kind === 'MANUAL' || kind === 'MOTORIZADA') {
       let cancelled = false
-      const [produto_id, width, height, quantidade, desconto, commercial, cor, acionamento, motorProdutoId, kitProdutoId, incluirKitInstalacao] = JSON.parse(key) as [number, string, string, number, number, CommercialType, string, string, number | null, number | null, boolean]
+      const [produto_id, width, height, quantidade, desconto, commercial, cor, acionamento, motorProdutoId, kitProdutoId, incluirKitInstalacao, comandoManual] = JSON.parse(key) as [number, string, string, number, number, CommercialType, string, string, number | null, number | null, boolean, 'CONVENCIONAL' | 'JETTA']
       if (!produto_id || parseDecimal(width) <= 0 || parseDecimal(height) <= 0 || !Number.isInteger(quantidade) || quantidade <= 0) return
       const timer = setTimeout(() => {
-        void simulateRolo({ produto_id, largura: parseDecimal(width), altura: parseDecimal(height), quantidade, desconto, perfil_comercial: profile === 'Decorador' ? 'DECORADOR' : profile === 'Varejo' ? 'VAREJO' : 'CONSUMIDOR_FINAL', cor: cor || undefined, acionamento: normalizeRoloDrive(acionamento), ...(motorProdutoId ? { motor_produto_id: motorProdutoId } : {}), ...(kitProdutoId ? { kit_produto_id: kitProdutoId } : {}), incluir_kit_instalacao: incluirKitInstalacao })
+        void simulateRolo({ produto_id, largura: parseDecimal(width), altura: parseDecimal(height), quantidade, desconto, perfil_comercial: profile === 'Decorador' ? 'DECORADOR' : profile === 'Varejo' ? 'VAREJO' : 'CONSUMIDOR_FINAL', cor: cor || undefined, acionamento: normalizeRoloDrive(acionamento), comando_manual: comandoManual, ...(motorProdutoId ? { motor_produto_id: motorProdutoId } : {}), ...(kitProdutoId ? { kit_produto_id: kitProdutoId } : {}), incluir_kit_instalacao: incluirKitInstalacao })
           .then(result => { if (!cancelled) onResult(id, { key, result }) })
           .catch(error => { if (!cancelled) onResult(id, { key, error: technicalSimulationError(error) }) })
       }, 350)
@@ -95,7 +95,7 @@ export function RoloSimulation({ product, profile, onResult, compactMotorHelp = 
             <dt>Componentes técnicos</dt>
             <dd>
               Tubo: {showNested(r.componentes_tecnicos, 'tubo.codigo')} ({showNested(r.componentes_tecnicos, 'tubo.diametro')}) · {showNested(r.componentes_tecnicos, 'tubo.quantidade_ml')} ml<br/>
-              {manual && <>Comando: {showNested(r.componentes_tecnicos, 'comando.tipo')} — {showNested(r.componentes_tecnicos, 'comando.observacao')}<br/></>}
+              {manual && <>Comando: {showNested(r.componentes_tecnicos, 'comando.tipo')} ({showNested(r.componentes_tecnicos, 'comando.bitola')}) — {showNested(r.componentes_tecnicos, 'comando.observacao')}<br/></>}
               Tecido: {showNested(r.componentes_tecnicos, 'tecido.quantidade_m2')} m² ({showNested(r.componentes_tecnicos, 'tecido.regra')})<br/>
               Base: {showNested(r.componentes_tecnicos, 'base.quantidade_ml')} ml<br/>
               {manual && <>

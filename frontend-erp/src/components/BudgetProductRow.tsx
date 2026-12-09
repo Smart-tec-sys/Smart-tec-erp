@@ -362,6 +362,7 @@ export function BudgetProductRow({
       ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
       groupTechnical: 'TECIDOS_CORTINA', modelTechnical: 'CORTINA', unit: 'M²',
       color: curtain.cor, curtain, price: 0, priceManual:false, suggestedPrice:undefined,
+      motorPrice:undefined, motorPriceManual:false, motorSuggestedPrice:undefined,
       romanaKind: undefined, romana: undefined, romanaTetoKind: undefined, romanaTeto: undefined,
       roloKind: undefined, rolo: undefined, motorProdutoId: undefined, kitProdutoId: undefined, doubleVisionKind: undefined, doubleVision: undefined,
       acessorioRolo: false,
@@ -401,6 +402,9 @@ export function BudgetProductRow({
       price: rKind ? 0 : rlKind ? 0 : dvKind ? 0 : rtKind ? 0 : commercialPrice(p, commercialType),
       priceManual:false,
       suggestedPrice:rKind || rlKind || dvKind || rtKind ? undefined : commercialPrice(p,commercialType),
+      motorPrice: preserveRoloDrive && p.id === product.productId ? product.motorPrice : undefined,
+      motorPriceManual: preserveRoloDrive && p.id === product.productId ? product.motorPriceManual : false,
+      motorSuggestedPrice: preserveRoloDrive && p.id === product.productId ? product.motorSuggestedPrice : undefined,
       romanaKind: rKind,
       romanaTetoKind: rtKind,
       romanaTeto: undefined,
@@ -412,6 +416,7 @@ export function BudgetProductRow({
       romana: undefined,
       roloKind: rlKind,
       rolo: undefined,
+      comandoManual: preserveRoloDrive && p.id === product.productId ? product.comandoManual : undefined,
       motorProdutoId: preserveRoloDrive && p.id === product.productId ? product.motorProdutoId : undefined,
       kitProdutoId: preserveRoloDrive && p.id === product.productId ? product.kitProdutoId : undefined,
       acessorioRolo: false,
@@ -444,6 +449,7 @@ export function BudgetProductRow({
 
   const subtotal = productLineSubtotal(product, commercialType)
   const suggestedPrice = suggestedProductPrice(product,commercialType)
+  const isMotorNegotiatedRolo = Boolean(product.roloKind && product.motorPriceManual)
   const solicitaPrecoManualTeto = product.productId === 4175
     && (!product.priceManual || !Number.isFinite(product.price) || product.price <= 0)
     && product.romanaTeto?.key === romanaTetoKey(product, commercialType)
@@ -462,8 +468,6 @@ export function BudgetProductRow({
           <input inputMode="decimal" placeholder="0,00" aria-invalid={heightInvalid || undefined} aria-describedby={compactMotorHelp && (product.roloKind || widthInvalid || heightInvalid) ? measureHelpId : undefined} value={zeroInputValue(product.height)} onChange={(e) => update('height', e.target.value)} />
         </label>
   </>
-
-
 
   return (
     <article className={`budget-product-row${product.acessorioRolo ? " product-accessory-row" : ""}`} onFocusCapture={selectZeroOnFocus}>
@@ -579,21 +583,36 @@ export function BudgetProductRow({
         {product.roloKind && (
           <div className="field product-field-drive">
           <label className="field">
-            <span>Motor?</span>
+            <span>Acionamento</span>
             <select aria-label={`Motor? de ${product.product || 'Rolô'}`}
               value={normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual'))}
-              onChange={e => onChange({ ...product, acionamento: normalizeRoloDrive(e.target.value), motorProdutoId: undefined, kitProdutoId: undefined, rolo: undefined, suggestedPrice: undefined })}>
-              <option value="manual">Não</option>
-              <option value="motorizado">Sim</option>
+              onChange={e => onChange({ ...product, acionamento: normalizeRoloDrive(e.target.value), comandoManual: undefined, motorProdutoId: undefined, kitProdutoId: undefined, rolo: undefined, suggestedPrice: undefined, motorPrice:undefined, motorPriceManual:false, motorSuggestedPrice:undefined })}>
+              <option value="manual">Manual</option>
+              <option value="motorizado">Motorizado</option>
             </select>
           </label>
           {compactMotorHelp && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
             && product.rolo?.key === roloKey(product, commercialType) && product.rolo.error && (
               <MotorHelp label="Detalhes do bloqueio técnico" message={`Não foi possível simular. Revise as medidas ou a conexão. Dados preservados; salvamento bloqueado. ${product.rolo.error}`} />
             )}
+            {product.roloKind && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'manual'
+              && (product.rolo?.result?.opcoes_comando_manual?.includes('JETTA') || product.comandoManual === 'JETTA') && (
+              <label className="field">
+                <span>Comando manual</span>
+                <select value={product.comandoManual ?? 'CONVENCIONAL'}
+                  onChange={e => onChange({ ...product, comandoManual: e.target.value === 'JETTA' ? 'JETTA' : 'CONVENCIONAL', suggestedPrice: undefined })}>
+                  <option value="CONVENCIONAL">Convencional</option>
+                  <option value="JETTA">Jetta 38 mm com redução</option>
+                </select>
+              </label>
+            )}
           </div>
         )}
-
+        {(!product.historico || product.recalcular) && product.roloKind
+          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
+          && <div className="product-field-motor">
+          <RoloMotorSelector product={product} catalog={catalog} commercialType={commercialType} allowManualPrice={allowManualPrice} onChange={onChange} />
+        </div>}
         <label className="field product-field-wide product-field-details">
           <span>Detalhe</span>
           <input value={product.details} onChange={(e) => update('details', e.target.value)} placeholder="Ex.: Sala - comando a direita" />
@@ -620,28 +639,16 @@ export function BudgetProductRow({
         </label>
         {compactMotorHelp ? <div className="product-field-measures">
           {measureFields}
-        {(!product.historico || product.recalcular) && product.roloKind
-          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
-          && <div className="product-field-motor">
-          <RoloMotorSelector product={product} catalog={catalog} onChange={onChange} />
-        </div>}
           {(product.roloKind || widthInvalid || heightInvalid) && <div className="product-measures-help" id={measureHelpId}>
           {(widthInvalid || heightInvalid) && <small role="alert" className="product-measure-error">{widthInvalid && heightInvalid ? 'Informe largura e altura maiores que zero.' : widthInvalid ? 'Informe largura maior que zero.' : 'Informe altura maior que zero.'}</small>}
 
         </div>}
-        </div> : <>
-          {measureFields}
-        {(!product.historico || product.recalcular) && product.roloKind
-          && normalizeRoloDrive(product.acionamento ?? (product.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado'
-          && <div className="product-field-motor">
-          <RoloMotorSelector product={product} catalog={catalog} onChange={onChange} />
-        </div>}
-        </>}
+        </div> : measureFields}
         <label className={`field product-field-price${validationAttempted && valueInvalid ? ' field-invalid' : ''}`}>
           <span>Valor unitário *</span>
-          <ZeroNumberInput min="0" step="0.01" aria-label={`Valor unitário de ${product.product || 'produto'}`} value={precoUnitarioFornecimento(product)} readOnly={product.substituicaoTecido || (!allowManualPrice && Boolean(product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind || product.curtain))} onValueChange={value => allowManualPrice ? onChange(negotiateProductPrice(product,value)) : update('price',value)} />
-          {allowManualPrice && !product.substituicaoTecido && <small>{solicitaPrecoManualTeto ? 'Preço automático indisponível. Informe o preço manual autorizado por m².' : product.priceManual ? 'Preço negociado neste orçamento.' : 'Preço sugerido.'} {suggestedPrice !== undefined && `Sugestão: ${formatCurrency(suggestedPrice)}`}</small>}
-          {allowManualPrice && !product.substituicaoTecido && product.priceManual && <button type="button" className="secondary-button" disabled={suggestedPrice === undefined} onClick={() => onChange(restoreSuggestedProductPrice(product,commercialType))}>Restaurar preço sugerido</button>}
+          <ZeroNumberInput min="0" step="0.01" aria-label={`Valor unitário de ${product.product || 'produto'}`} value={precoUnitarioFornecimento(product)} readOnly={product.substituicaoTecido || isMotorNegotiatedRolo || (!allowManualPrice && Boolean(product.romanaKind || product.romanaTetoKind || product.roloKind || product.doubleVisionKind || product.curtain))} onValueChange={value => allowManualPrice ? onChange(negotiateProductPrice(product,value)) : update('price',value)} />
+          {allowManualPrice && !product.substituicaoTecido && !isMotorNegotiatedRolo && <small>{solicitaPrecoManualTeto ? 'Preço automático indisponível. Informe o preço manual autorizado por m².' : product.priceManual ? 'Preço negociado neste orçamento.' : 'Preço sugerido.'} {suggestedPrice !== undefined && `Sugestão: ${formatCurrency(suggestedPrice)}`}</small>}
+          {allowManualPrice && !product.substituicaoTecido && !isMotorNegotiatedRolo && product.priceManual && <button type="button" className="secondary-button" disabled={suggestedPrice === undefined} onClick={() => onChange(restoreSuggestedProductPrice(product,commercialType))}>Restaurar preço sugerido</button>}
         </label>
         <div className="product-subtotal">
           <span>Subtotal estimado</span>

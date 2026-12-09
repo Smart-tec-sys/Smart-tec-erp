@@ -287,6 +287,12 @@ def _perfil_motor_rolo(configuracao, largura, altura, diametro=None):
         for dados in perfis:
             if not isinstance(dados, dict):
                 continue
+            try:
+                largura_minima = Decimal(str(dados.get("largura_min_m", 0)))
+                if not largura_minima.is_finite() or largura_minima < 0 or Decimal(str(largura)) <= largura_minima:
+                    continue
+            except (InvalidOperation, TypeError, ValueError):
+                continue
 
             perfil = _perfil_motor_configurado(
                 {**configuracao, "perfil_rolo": dados},
@@ -798,7 +804,7 @@ def _selecionar_tubo_receita(receita, entrada, tubo_manual_identidade=None):
             return legado
     elif not receita.faixas_tubo:
         raise ValueError("Motorizada sem faixas técnicas aprovadas para tubos 38/41/56/70 mm e altura. Configure a receita do fornecedor.")
-    permitidos = {32, 38, 43} if entrada.acionamento == "manual" else {32, 38, 41, 43, 53, 56, 70}
+    permitidos = {32, 38, 41, 43} if entrada.acionamento == "manual" else {32, 38, 41, 43, 53, 56, 70}
     if any(f.diametro_mm not in permitidos for f in receita.faixas_tubo):
         raise ValueError("Faixa de tubo incompatível com o acionamento da receita.")
     faixas = [f for f in receita.faixas_tubo
@@ -817,6 +823,61 @@ def _selecionar_tubo_receita(receita, entrada, tubo_manual_identidade=None):
         raise ValueError("Receita sem faixa técnica única aprovada para estas medidas e acionamento.")
     return TuboRoloSelecao(TuboRoloDiametro(f"{faixas[0].diametro_mm}mm"),
                           AcionamentoPermitido(entrada.acionamento))
+
+
+def _regra_manual_empresa(db, empresa_id, receita, entrada):
+    empresa = db.query(EmpresaDB).filter_by(id=empresa_id, status="ATIVA").one_or_none()
+    if empresa is None:
+        raise ValueError("Empresa ativa não encontrada.")
+    regra = (empresa.configuracoes or {}).get("regras_rolo_manual_v2")
+    if regra is None:
+        if entrada.comando_manual != "CONVENCIONAL":
+            raise ValueError("Comando Jetta não configurado para esta empresa.")
+        return receita, None, None, ["CONVENCIONAL"]
+    if not isinstance(regra, dict) or regra.get("ativo") is not True:
+        raise ValueError("Regra manual Rolô da empresa inválida ou inativa.")
+    if entrada.largura > 2.90:
+        raise ValueError("Largura acima de 2,90 m exige motorização.")
+    bitola = "32mm" if entrada.largura <= 1.80 else "38mm" if entrada.largura <= 2.60 else "41mm"
+    bitola_comando = "38mm" if bitola == "41mm" else bitola
+    try:
+        tubo = InsumoReceitaRolo.model_validate(regra["tubos"][bitola])
+        adaptador = InsumoReceitaRolo.model_validate(regra["adaptador_41mm"]) if bitola == "41mm" else None
+        jetta_id = regra["comandos_jetta"].get(_normalizar_cor(receita.acabamento))
+    except (KeyError, TypeError, ValidationError) as exc:
+        raise ValueError("Regra manual Rolô incompleta; revise os vínculos da empresa.") from exc
+    if tubo.diametro_mm != int(bitola.removesuffix("mm")):
+        raise ValueError("Tubo da regra manual tem bitola incompatível.")
+    if bitola_comando not in receita.comandos:
+        raise ValueError(f"Receita sem comando {bitola_comando} compatível com o acabamento.")
+    opcoes = ["CONVENCIONAL"]
+    if entrada.largura > 1.90 and jetta_id is not None:
+        opcoes.append("JETTA")
+    comandos = dict(receita.comandos)
+    if entrada.comando_manual == "JETTA":
+        if "JETTA" not in opcoes:
+            raise ValueError("Comando Jetta disponível somente acima de 1,90 m e para acabamento compatível.")
+        cadastro = db.query(ProdutoDB).filter_by(id=jetta_id, empresa_id=empresa_id).one_or_none()
+        if (
+            cadastro is None or "JETTA" not in _normalizar_cor(cadastro.nome)
+            or _normalizar_cor(cadastro.variacao_cor or cadastro.cor) != _normalizar_cor(receita.acabamento)
+        ):
+            raise ValueError("Comando Jetta sem vínculo de cor compatível.")
+        custos = _custos_positivos_produto(cadastro)
+        if not custos:
+            raise ValueError("Comando Jetta sem custo cadastrado válido.")
+        comandos[bitola_comando] = InsumoReceitaRolo.model_validate({
+            "produto_id": cadastro.id, "codigo_interno": cadastro.codigo_interno,
+            "unidade_tecnica": "KIT", "preco_compra": float(custos[0]),
+            "ipi_percentual": None, "unidades_por_compra": 1,
+            "origem": "Custo cadastrado; comando Jetta vinculado à empresa.",
+            "base_preco": "CUSTO_CADASTRADO", "diametro_mm": 38,
+        })
+    if entrada.comando_manual == "JETTA" and bitola_comando != "38mm":
+        raise ValueError("Comando Jetta exige comando de 38 mm.")
+    receita = receita.model_copy(update={"tubos": {**receita.tubos, bitola: tubo}, "comandos": comandos})
+    selecao = TuboRoloSelecao(TuboRoloDiametro(bitola), AcionamentoPermitido.MANUAL)
+    return receita, selecao, adaptador, opcoes
 
 
 def _tecido_screen_importado(db, empresa_id, cor, largura_corte):
@@ -1469,13 +1530,24 @@ def _pendencias_selecao_catalogo(db, empresa_id, entrada):
 def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulacaoInput, empresa_id: int):
     if entrada.acionamento == "manual" and (entrada.motor_produto_id is not None or entrada.kit_produto_id is not None):
         raise ValueError("Remova o motor e o kit antes de calcular o acionamento manual.")
+    if entrada.acionamento == "motorizado" and entrada.comando_manual != "CONVENCIONAL":
+        raise ValueError("Comando Jetta é exclusivo do acionamento manual.")
     if entrada.acionamento == "motorizado" and entrada.motor_produto_id is None:
         raise ValueError("Selecione um motor com torque e composição técnica comprovados para a Rolô motorizada.")
     receita = _obter_receita(db, produto, entrada, empresa_id)
     if receita is None:
         if entrada.acionamento == "motorizado":
             raise ValueError("Receita motorizada ausente: não é possível validar motor, tubo e kit.")
+        if entrada.comando_manual != "CONVENCIONAL":
+            raise ValueError("Receita mecânica Rolô não configurada para o comando selecionado.")
         return simular_rolo(produto, entrada)
+    selecao_manual = None
+    adaptador_manual = None
+    opcoes_comando = ["CONVENCIONAL"]
+    if entrada.acionamento == "manual":
+        receita, selecao_manual, adaptador_manual, opcoes_comando = _regra_manual_empresa(
+            db, empresa_id, receita, entrada
+        )
     conjunto = None
     conjunto_dinamico = None
     if entrada.acionamento == "motorizado" and receita.conjuntos_motor:
@@ -1583,19 +1655,29 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
             else:
                 selecao = _selecionar_tubo_receita(receita, entrada)
         else:
-            selecao = _selecionar_tubo_receita(receita, entrada)
+            selecao = selecao_manual or _selecionar_tubo_receita(receita, entrada)
     except MotorObrigatorioErro as exc:
         raise ValueError(str(exc)) from exc
     bitola = selecao.diametro.value
+    if not manual:
+        empresa = db.query(EmpresaDB).filter_by(id=empresa_id, status="ATIVA").one_or_none()
+        if empresa is None:
+            raise ValueError("Empresa ativa não encontrada.")
+        if ((empresa.configuracoes or {}).get("regras_rolo_manual_v2") is not None
+                and entrada.largura <= 2.90 and bitola != "41mm"):
+            raise ValueError("Motor sem conjunto homologado para o tubo 41 mm exigido nesta largura.")
     if bitola not in receita.tubos:
         raise ValueError(f"Receita sem tubo {bitola} validado para {entrada.acionamento}.")
-    if manual and bitola not in receita.comandos:
-        raise ValueError(f"Receita sem conjunto tubo/comando {bitola} validado. Orçamento bloqueado.")
+    bitola_comando = "38mm" if manual and adaptador_manual is not None else bitola
+    if manual and bitola_comando not in receita.comandos:
+        raise ValueError(f"Receita sem comando {bitola_comando} validado. Orçamento bloqueado.")
     if not manual and (bitola not in receita.motores or bitola not in receita.kits_motor):
         raise ValueError(f"Receita motorizada sem motor ou kit de montagem compatível com tubo {bitola}.")
     componentes_bitola = [receita.tubos[bitola]]
     if manual:
-        componentes_bitola.append(receita.comandos[bitola])
+        comando = receita.comandos[bitola_comando]
+        if comando.diametro_mm not in (None, int(bitola_comando.removesuffix("mm"))):
+            raise ValueError("Diâmetro do comando incompatível com a receita.")
     else:
         componentes_bitola.append(receita.kits_motor[bitola])
     diametro = int(bitola.replace("mm", ""))
@@ -1645,7 +1727,9 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
         raise ValueError("ConversÃ£o de tecido ML/MÂ² incompatÃ­vel com a largura da bobina.")
     catalogo = {"tecido": insumo(receita.tecido, "M2"), "tubo": insumo(receita.tubos[bitola], "ML")}
     if manual:
-        catalogo["comando"] = insumo(receita.comandos[bitola], "KIT")
+        catalogo["comando"] = insumo(receita.comandos[bitola_comando], "KIT")
+        if adaptador_manual is not None:
+            catalogo["acessorios_comando_rolo"] = [insumo(adaptador_manual, "UN")]
     else:
         catalogo["motor_rolo"] = insumo(receita.motores[bitola], "UN")
         catalogo["kit_motor_rolo"] = insumo(receita.kits_motor[bitola], "KIT")
@@ -1655,17 +1739,20 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
     diametro_chave = bitola.replace("mm", "")
     catalogo[f"tubo_{diametro_chave}"] = catalogo["tubo"]
     if manual:
-        catalogo[f"comando_{diametro_chave}"] = catalogo["comando"]
+        catalogo[f"comando_{bitola_comando.replace('mm', '')}"] = catalogo["comando"]
     opcoes = {"acionamento": entrada.acionamento, "perda_tecido_percentual": 5.0,
               "desconto_largura_tubo_base": 0.025, "desconto_largura_tecido": 0.03,
               "sobra_altura_tecido": 0.15}
-    if receita.faixas_tubo:
+    if selecao_manual is not None:
+        opcoes["selecao_tubo"] = selecao
+        opcoes["diametro_comando_mm"] = int(bitola_comando.removesuffix("mm"))
+    elif receita.faixas_tubo:
         opcoes["selecao_tubo"] = selecao
     calculo = calcular_produto_sob_medida(
         "RolÃ´", entrada.largura, entrada.altura, entrada.quantidade, catalogo=catalogo,
         opcoes=opcoes,
     )
-    quantidade_componentes = 10 if manual else 9
+    quantidade_componentes = (11 if adaptador_manual is not None else 10) if manual else 9
     if calculo.alertas or len(calculo.componentes) != quantidade_componentes or calculo.custo_total <= 0:
         raise ValueError("Receita RolÃ´ incompleta ou sem custo vÃ¡lido.")
     compra_tecido = None
@@ -1820,6 +1907,14 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
 
     if manual:
         componentes["comando"]["observacao"] = catalogo["comando"]["nome"]
+        componentes["comando"]["bitola"] = bitola_comando
+        componentes["comando"]["opcao"] = entrada.comando_manual
+        if adaptador_manual is not None:
+            componentes["adaptador_comando"] = {
+                "produto_id": adaptador_manual.produto_id,
+                "codigo": catalogo["acessorios_comando_rolo"][0]["codigo"],
+                "quantidade_un": 2 * entrada.quantidade,
+            }
     else:
         for chave_manual in ("comando", "corrente", "emenda_corrente"):
             componentes.pop(chave_manual, None)
@@ -1875,6 +1970,7 @@ def simular_rolo_catalogo(db: Session, produto: ProdutoDB, entrada: RoloSimulaca
         "componentes_tecnicos": componentes, "custo_tecnico": float(custo), "custo_cadastrado": float(custo_referencia) if custo_referencia is not None else None,
         "custo_base_comercial": float(custo_comercial),
         "incluir_kit_instalacao": incluir_kit,
+        "opcoes_comando_manual": opcoes_comando if manual else [],
         "preco_unitario": preco, "subtotal": subtotal, "preco_disponivel": True, "alertas": [],
         "origem_preco": origem_preco,
         "receita": {"versao": receita.versao, "acabamento": receita.acabamento, "custos": custos,
