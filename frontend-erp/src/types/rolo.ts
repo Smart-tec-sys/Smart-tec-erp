@@ -57,6 +57,7 @@ export type RoloResult = {
   subtotal: number
   preco_disponivel: boolean
   origem_preco: string
+  opcoes_comando_manual?: ('CONVENCIONAL' | 'JETTA')[]
   alertas: string[]
   aviso: string
 }
@@ -89,4 +90,4 @@ export type RoloMotor = {
 }
 
 export const roloKey = (p: BudgetProduct, profile: CommercialType) =>
-  JSON.stringify([p.productId, p.width, p.height, p.quantity, p.discount, profile, p.color || '', normalizeRoloDrive(p.acionamento ?? (p.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')), p.motorProdutoId ?? null, p.kitProdutoId ?? null, p.incluirKitInstalacao ?? false])
+  JSON.stringify([p.productId, p.width, p.height, p.quantity, p.discount, profile, p.color || '', normalizeRoloDrive(p.acionamento ?? (p.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')), p.motorProdutoId ?? null, p.kitProdutoId ?? null, p.incluirKitInstalacao ?? false, p.comandoManual ?? 'CONVENCIONAL'])

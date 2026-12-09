@@ -1,18 +1,21 @@
 
-import { type ApiProduct, type BudgetProduct } from '../types/budget'
+import { formatCurrency, negotiateMotorSalePrice, restoreSuggestedMotorSalePrice, suggestedMotorSalePrice, type ApiProduct, type BudgetProduct, type CommercialType } from '../types/budget'
 import { normalizeRoloDrive } from '../types/rolo'
 import { useEffect, useState } from 'react'
 import { getRoloMotors } from '../services/api'
 import type { RoloMotor } from '../types/rolo'
 import { parseDecimal } from '../types/budget'
+import { ZeroNumberInput } from './ZeroNumberInput'
 
 type Props = {
     product: BudgetProduct
     catalog: ApiProduct[]
+    commercialType: CommercialType
+    allowManualPrice: boolean
     onChange: (product: BudgetProduct) => void
 }
 
-export function RoloMotorSelector({ product, catalog, onChange }: Props) {
+export function RoloMotorSelector({ product, catalog, commercialType, allowManualPrice, onChange }: Props) {
     const [fornecedor, setFornecedor] = useState('')
 
     const motorized = normalizeRoloDrive(
@@ -80,8 +83,6 @@ export function RoloMotorSelector({ product, catalog, onChange }: Props) {
         }
     }, [chave])
 
-    if (!motorized) return null
-
     const atual = consulta?.chave === chave
         ? consulta
         : null
@@ -104,6 +105,23 @@ export function RoloMotorSelector({ product, catalog, onChange }: Props) {
             (p.nome_fornecedor || 'Fornecedor não informado') === fornecedor
         )
         : motores
+    const motorSelecionado = catalog.find(p => p.id === product.motorProdutoId)
+    const precoSugerido = motorSelecionado
+        ? suggestedMotorSalePrice(motorSelecionado, commercialType)
+        : undefined
+
+    useEffect(() => {
+        if (!motorized || precoSugerido === undefined) return
+        const precoAtual = product.motorPriceManual ? product.motorPrice : precoSugerido
+        if (product.motorSuggestedPrice === precoSugerido && product.motorPrice === precoAtual) return
+        onChange({
+            ...product,
+            motorSuggestedPrice: precoSugerido,
+            motorPrice: precoAtual,
+        })
+    }, [motorized, precoSugerido, product, onChange])
+
+    if (!motorized) return null
 
     return (
         <>
@@ -120,6 +138,9 @@ export function RoloMotorSelector({ product, catalog, onChange }: Props) {
                             kitProdutoId: undefined,
                             rolo: undefined,
                             suggestedPrice: undefined,
+                            motorPrice: undefined,
+                            motorPriceManual: false,
+                            motorSuggestedPrice: undefined,
                         })
                     }}
                 >
@@ -135,15 +156,21 @@ export function RoloMotorSelector({ product, catalog, onChange }: Props) {
                 <select
                     aria-label={`Motor de ${product.product || 'Rolô'}`}
                     value={product.motorProdutoId ?? ''}
-                    onChange={event => onChange({
-                        ...product,
-                        motorProdutoId: event.target.value
-                            ? Number(event.target.value)
-                            : undefined,
-                        kitProdutoId: undefined,
-                        rolo: undefined,
-                        suggestedPrice: undefined,
-                    })}
+                    onChange={event => {
+                        const motorProdutoId = event.target.value ? Number(event.target.value) : undefined
+                        const motor = catalog.find(p => p.id === motorProdutoId)
+                        const preco = motor ? suggestedMotorSalePrice(motor, commercialType) : undefined
+                        onChange({
+                            ...product,
+                            motorProdutoId,
+                            kitProdutoId: undefined,
+                            rolo: undefined,
+                            suggestedPrice: undefined,
+                            motorPrice: preco,
+                            motorPriceManual: false,
+                            motorSuggestedPrice: preco,
+                        })
+                    }}
                 >
                     <option value="">Selecione o motor</option>
                     {motoresFiltrados.map(p => (
@@ -177,21 +204,58 @@ export function RoloMotorSelector({ product, catalog, onChange }: Props) {
             </label>
 
             {product.motorProdutoId != null && (
-                <label className="field">
-                    <span>
-                        <input
-                            type="checkbox"
-                            checked={product.incluirKitInstalacao ?? false}
-                            onChange={event => onChange({
-                                ...product,
-                                incluirKitInstalacao: event.target.checked,
-                                rolo: undefined,
-                                suggestedPrice: undefined,
-                            })}
+                <>
+                    <label className="field">
+                        <span>Valor de venda do motor (R$)</span>
+                        <ZeroNumberInput
+                            min="0"
+                            step="0.01"
+                            aria-label="Valor de venda do motor (R$)"
+                            readOnly={!allowManualPrice || product.priceManual}
+                            value={product.motorPriceManual && product.motorPrice === 0
+                                ? '0,00'
+                                : product.motorPrice ?? precoSugerido ?? 0}
+                            onValueChange={value => onChange(negotiateMotorSalePrice(product, value))}
                         />
-                        {' '}Incluir conjunto de instalacao
-                    </span>
-                </label>
+                        <small>
+                            {product.motorPriceManual ? 'Preço do motor negociado por unidade.' : 'Preço sugerido por unidade.'}
+                            {precoSugerido !== undefined && ` Sugestão: ${formatCurrency(precoSugerido)}.`}
+                            {' '}Zero representa bonificação comercial.
+                        </small>
+                        {product.priceManual && <small>Restaure o preço sugerido do produto para negociar o motor separadamente.</small>}
+                        {allowManualPrice && !product.priceManual && product.motorPriceManual && (
+                            <button
+                                type="button"
+                                className="secondary-button"
+                                disabled={precoSugerido === undefined}
+                                onClick={() => onChange(restoreSuggestedMotorSalePrice({
+                                    ...product,
+                                    motorSuggestedPrice: precoSugerido,
+                                }))}
+                            >
+                                Restaurar preço sugerido
+                            </button>
+                        )}
+                        {precoSugerido === undefined && (
+                            <small role="alert">Custo cadastrado do motor indisponível para sugerir o preço comercial.</small>
+                        )}
+                    </label>
+                    <label className="field">
+                        <span>
+                            <input
+                                type="checkbox"
+                                checked={product.incluirKitInstalacao ?? false}
+                                onChange={event => onChange({
+                                    ...product,
+                                    incluirKitInstalacao: event.target.checked,
+                                    rolo: undefined,
+                                    suggestedPrice: undefined,
+                                })}
+                            />
+                            {' '}Incluir conjunto de instalacao
+                        </span>
+                    </label>
+                </>
             )}
         </>
     )

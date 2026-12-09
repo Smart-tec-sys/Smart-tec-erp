@@ -107,7 +107,7 @@ def _calcular_rolo(modelo: str, largura: float, altura: float, quantidade_produt
         return resultado
     selecao = opcoes.get("selecao_tubo")
     if selecao is not None:
-        permitidos = {32, 38, 43} if acionamento == "manual" else {32, 38, 41, 43, 53, 56, 70}
+        permitidos = {32, 38, 41, 43} if acionamento == "manual" else {32, 38, 41, 43, 53, 56, 70}
         if (not isinstance(selecao, TuboRoloSelecao)
                 or selecao.acionamento_permitido.value != acionamento
                 or int(selecao.diametro.value.replace("mm", "")) not in permitidos):
@@ -135,10 +135,11 @@ def _calcular_rolo(modelo: str, largura: float, altura: float, quantidade_produt
     comando = None
     motor = None
     if acionamento == "manual":
-        comando = _pegar(catalogo, f"comando_{diametro}", f"COMANDO_ROLO_{diametro}MM")
+        diametro_comando = str(opcoes.get("diametro_comando_mm") or diametro)
+        comando = _pegar(catalogo, f"comando_{diametro_comando}", f"COMANDO_ROLO_{diametro_comando}MM")
         if not comando:
             candidato = _pegar(catalogo, "comando")
-            codigo_esperado = f"COMANDO_ROLO_{diametro}MM"
+            codigo_esperado = f"COMANDO_ROLO_{diametro_comando}MM"
             if candidato and str(candidato.get("codigo_tecnico") or candidato.get("codigo") or "").strip().upper() == codigo_esperado:
                 comando = candidato
         if not comando:
@@ -162,6 +163,9 @@ def _calcular_rolo(modelo: str, largura: float, altura: float, quantidade_produt
     _add(resultado, _pegar(catalogo, "tampa_base"), "Tampa da base", "Fixo", 2 * quantidade_produto, "UN")
     if acionamento == "manual" and comando:
         _add(resultado, comando, "Comando", "Fixo • kit compatível com tubo", 1 * quantidade_produto, "KIT")
+        for acessorio in catalogo.get("acessorios_comando_rolo", []):
+            _add(resultado, acessorio, "Adaptador comando", "2 peças por persiana",
+                 2 * quantidade_produto, "UN")
     if acionamento == "motorizado" and motor:
         _add(resultado, motor, "Motor", "Motorizado • referência aprovada pelo fornecedor", 1 * quantidade_produto, "UN")
         acessorios = _pegar(catalogo, "kit_motor_rolo", "acessorio_motor_rolo")

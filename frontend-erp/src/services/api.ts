@@ -26,7 +26,7 @@ export const simulateRomanaTeto = (data: {
 }) =>
   request<RomanaTetoResult>('/orcamentos/simulacao-romana-teto', { method: 'POST', body: JSON.stringify(data) })
 
-export type RoloRequest = { produto_id: number; largura: number; altura: number; quantidade: number; perfil_comercial: CommercialProfile; desconto: number; cor?: string; acionamento?: 'manual' | 'motorizado'; lado_comando?: string; motor_produto_id?: number; kit_produto_id?: number; incluir_kit_instalacao?: boolean }
+export type RoloRequest = { produto_id: number; largura: number; altura: number; quantidade: number; perfil_comercial: CommercialProfile; desconto: number; cor?: string; acionamento?: 'manual' | 'motorizado'; lado_comando?: string; comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number; kit_produto_id?: number; incluir_kit_instalacao?: boolean }
 export type RoloAccessory = { produto_id: number; nome: string; codigo: string; tipo: 'CONTROLE_RF' | 'BOTAO' | 'INTERRUPTOR'; canais: 1 | 6 | 16 | null }
 export const simulateRolo = (data: RoloRequest) =>
   request<RoloResult>('/orcamentos/simulacao-rolo', { method: 'POST', body: JSON.stringify(data) })

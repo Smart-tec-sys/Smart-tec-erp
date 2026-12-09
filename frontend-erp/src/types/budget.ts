@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js'
 import { romanaKey } from './romana'
 import { romanaTetoKey } from './romana_teto'
-import { roloKey } from './rolo'
+import { normalizeRoloDrive, roloKey } from './rolo'
 import { doubleVisionKey } from './double_vision'
 import type { RomanaState } from './romana'
 import type { RomanaTetoState } from './romana_teto'
@@ -105,7 +105,7 @@ export type ApiClient = {
   permitir_exceder?: boolean | null
   observacoes?: string | null
 }
-export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO'; cortina?: CurtainState; rolo?: { motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
+export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO'; cortina?: CurtainState; rolo?: { comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number; preco_unitario_motor_manual?: boolean; preco_unitario_motor_sugerido?: number; preco_unitario_motor_negociado?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
 export type PaymentMode = 'AVISTA' | 'PARCELADO' | 'ENTRADA_SALDO'
 export type BudgetPaymentInstallment = {
   id?: number
@@ -286,7 +286,7 @@ export type CurtainState = {
   }
 }
 
-export type BudgetProduct = { ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
+export type BudgetProduct = { ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; motorPrice?:number; motorPriceManual?:boolean; motorSuggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; comandoManual?: 'CONVENCIONAL' | 'JETTA'; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
 export type BudgetService = { trocaPreview?: BudgetProduct; id:number; historico?:ApiBudgetItem; recalcular?:boolean; service:string; details:string; quantity:number; value:number; discount:number; serviceId?:number|null; unit?:string; heightCm?:number; priceManual?:boolean }
 export type BudgetInstallment = { id:number; dueDate:string; description:string; value:number; paymentMethod:string; note:string }
 export const formatCurrency = (value:number) => value.toLocaleString('pt-BR', { style:'currency', currency:'BRL' })
@@ -308,6 +308,15 @@ export const commercialPrice = (product:ApiProduct, type:CommercialType) => {
     .times(new Decimal(commercialPercent[type]).div(100).plus(1))
     .toString()) : roundHalfUp(Number(product.valor_venda || 0))
 }
+export const suggestedMotorSalePrice = (motor:ApiProduct, type:CommercialType):number|undefined => {
+  const costFinal = Number(motor.custo_final)
+  const cost = Number.isFinite(costFinal) && costFinal > 0
+    ? costFinal
+    : Number(motor.valor_custo || 0)
+  return Number.isFinite(cost) && cost > 0
+    ? roundHalfUp(new Decimal(cost).times(new Decimal(commercialPercent[type]).div(100).plus(1)).toString())
+    : undefined
+}
 export const usesArea = (model:string) => ['ROLO','ROLÔ','DOUBLE_VISION','DOUBLE VISION','ROMANA','ROMANA_TETO','ROMANA DE TETO'].some(value=>normalizeSearch(model).startsWith(normalizeSearch(value)))
 export const usesLinearMeter = (unit:string) => ['ML','M','METRO','METRO LINEAR'].includes(normalizeSearch(unit))
 export const usesSquareMeter = (unit:string) => ['M2','M²','METRO QUADRADO','MQ'].includes(normalizeSearch(unit))
@@ -323,6 +332,12 @@ export const applySuggestedProductPrice = (item:BudgetProduct, price:number|unde
     : item
 export const negotiateProductPrice = (item:BudgetProduct, price:number):BudgetProduct => ({
   ...item, price:roundHalfUp(price, 4), priceManual:true,
+})
+export const negotiateMotorSalePrice = (item:BudgetProduct, price:number):BudgetProduct => ({
+  ...item, priceManual:false, motorPrice:roundHalfUp(price), motorPriceManual:true,
+})
+export const restoreSuggestedMotorSalePrice = (item:BudgetProduct):BudgetProduct => ({
+  ...item, priceManual:false, motorPrice:item.motorSuggestedPrice, motorPriceManual:false,
 })
 export const suggestedProductPrice = (item:BudgetProduct, profile:CommercialType):number|undefined => {
   if(item.romanaKind) return item.romana?.key === romanaKey(item,profile) && !item.romana.error && item.romana.result?.preco_disponivel ? item.romana.result.preco_unitario : undefined
@@ -403,6 +418,18 @@ export const productLineSubtotal = (item:BudgetProduct, profile?:CommercialType)
     const result = item.romana?.result ?? item.romanaTeto?.result ?? item.rolo?.result ?? item.doubleVision?.result
     const base = item.curtain ? item.quantity : result ? Number(result.area_faturavel_m2) : commercialBase
     return commercialSubtotal(base, item.price, item.discount)
+  }
+  if(item.roloKind && normalizeRoloDrive(item.acionamento ?? (item.roloKind === 'MOTORIZADA' ? 'motorizado' : 'manual')) === 'motorizado' && item.motorProdutoId != null && item.rolo?.result) {
+    const suggested = item.motorSuggestedPrice
+    const negotiated = item.motorPriceManual ? item.motorPrice : suggested
+    if(suggested === undefined || negotiated === undefined) return 0
+    return Decimal.max(0, new Decimal(item.rolo.result.preco_unitario)
+      .times(item.rolo.result.area_faturavel_m2)
+      .minus(item.discount)
+      .minus(new Decimal(suggested).times(item.quantity))
+      .plus(new Decimal(negotiated).times(item.quantity)))
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      .toNumber()
   }
   return item.romanaKind ? Number(item.romana?.result?.subtotal || 0) : item.romanaTetoKind ? Number(item.romanaTeto?.result?.subtotal || 0) : item.roloKind ? Number(item.rolo?.result?.subtotal || 0) : item.doubleVisionKind ? Number(item.doubleVision?.result?.subtotal || 0) : item.curtain?.result?.preco_disponivel ? Number(item.curtain.result.subtotal || 0) : commercialSubtotal(commercialBase, item.price, item.discount)
 }

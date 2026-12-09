@@ -43,11 +43,12 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     return import(pathToFileURL(file))
   }
   const pricing = await import(pathToFileURL(path.join(root,'types/budget.ts')))
-  const { emptyProduct, commercialPrice, applySuggestedProductPrice, negotiateProductPrice, restoreSuggestedProductPrice, productLineSubtotal, curtainKey } = pricing
+  const { emptyProduct, commercialPrice, applySuggestedProductPrice, negotiateProductPrice, restoreSuggestedProductPrice, suggestedMotorSalePrice, negotiateMotorSalePrice, restoreSuggestedMotorSalePrice, productLineSubtotal, curtainKey } = pricing
   const { romanaKey } = await import(pathToFileURL(path.join(root,'types/romana.ts')))
   const { romanaTetoKey, romanaTetoPrecoManualPendente } = await import(pathToFileURL(path.join(root,'types/romana_teto.ts')))
   const { roloKey } = await import(pathToFileURL(path.join(root,'types/rolo.ts')))
   const { doubleVisionKey } = await import(pathToFileURL(path.join(root,'types/double_vision.ts')))
+  const { technicalItemData } = await import(pathToFileURL(path.join(root,'utils/technicalSimulation.ts')))
   const catalog = [{id:10,nome:'Acessório',modelo_tecnico:'ACESSORIO',unidade_venda:'UN',custo_final:100},{id:11,nome:'Romana',modelo_tecnico:'ROMANA',unidade_venda:'M2',custo_final:100}]
   assert.equal(commercialPrice({id:1,nome:'Sem custo',valor_venda:70},'Varejo'),70)
   assert.equal(commercialPrice(catalog[0],'Varejo'),200)
@@ -58,6 +59,29 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   assert.equal(restoreSuggestedProductPrice(applySuggestedProductPrice(manual,240),'Varejo').price,240)
   assert.equal(productLineSubtotal({...manual,unit:'ML',width:'1,25'},'Varejo'),92.81)
   assert.equal(productLineSubtotal({...manual,unit:'M2',width:'0,50',height:'0,50'},'Varejo'),111.38)
+  const motorized={...emptyProduct(30),productId:84,product:'Rolô motorizada',unit:'M2',quantity:2,
+    roloKind:'MOTORIZADA',acionamento:'motorizado',motorProdutoId:55,motorSuggestedPrice:525,motorPrice:0,motorPriceManual:true}
+  motorized.rolo={key:roloKey(motorized,'Decorador'),result:{preco_disponivel:true,preco_unitario:200,area_faturavel_m2:8,subtotal:1600}}
+  assert.equal(suggestedMotorSalePrice({id:55,nome:'Motor Emteco',custo_final:350},'Decorador'),525)
+  assert.equal(productLineSubtotal(motorized,'Decorador'),550,'substitui o sugerido de duas unidades por zero, sem multiplicar novamente')
+  assert.equal(productLineSubtotal({...motorized,motorPrice:600},'Decorador'),1750)
+  const convertedRolo={...motorized,roloKind:'MANUAL'}
+  convertedRolo.rolo={...motorized.rolo,key:roloKey(convertedRolo,'Decorador')}
+  assert.equal(productLineSubtotal(convertedRolo,'Decorador'),550)
+  const discountedMotor={...motorized,discount:1700,motorPrice:600}
+  discountedMotor.rolo={...motorized.rolo,key:roloKey(discountedMotor,'Decorador'),result:{...motorized.rolo.result,subtotal:0}}
+  assert.equal(productLineSubtotal(discountedMotor,'Decorador'),50)
+  const restoredMotor=restoreSuggestedMotorSalePrice(motorized)
+  assert.equal(restoredMotor.motorPrice,525)
+  assert.equal(restoredMotor.motorPriceManual,false)
+  assert.equal(productLineSubtotal(restoredMotor,'Decorador'),1600)
+  assert.deepEqual(technicalItemData(motorized),{
+    rolo:{motor_produto_id:55,incluir_kit_instalacao:false},
+    comercial:{preco_unitario_motor_manual:true,preco_unitario_motor_sugerido:525,preco_unitario_motor_negociado:0},
+  })
+  const manualRolo={...emptyProduct(31),productId:84,roloKind:'MANUAL',acionamento:'manual',comandoManual:'JETTA'}
+  assert.deepEqual(technicalItemData(manualRolo),{rolo:{comando_manual:'JETTA'}})
+  assert.notEqual(roloKey(manualRolo,'Varejo'),roloKey({...manualRolo,comandoManual:'CONVENCIONAL'},'Varejo'))
   for (const [field,kind,key] of [['romana','romanaKind',romanaKey],['romanaTeto','romanaTetoKind',romanaTetoKey],['rolo','roloKind',roloKey],['doubleVision','doubleVisionKind',doubleVisionKey]]) {
     const row={...manual,modelTechnical:'ROMANA',unit:'M2',width:'0,50',height:'0,50',[kind]:'MANUAL'}
     row[field]={key:key(row,'Varejo'),result:{area_faturavel_m2:3,preco_disponivel:true,preco_unitario:200,subtotal:600}}
@@ -88,10 +112,39 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     .replace("import { MotorHelp } from './MotorHelp'",'function MotorHelp(){}')
     .replace(/import \{ ZeroNumberInput, zeroInputValue \} from '[^']+'/,'const ZeroNumberInput=()=>null;const zeroInputValue=v=>v')
     .replace(/import \{ (\w+Simulation) \} from '[^']+'/g,'const $1=()=>null'))
+  const {RoloMotorSelector}=await compile('components/RoloMotorSelector.tsx',source=>source
+    .replace("import { useEffect, useState } from 'react'",'const useEffect=()=>{};const useState=v=>[v,()=>{}]')
+    .replace("import { getRoloMotors } from '../services/api'",'const getRoloMotors=async()=>[]')
+    .replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
   const {BudgetServiceRow}=await compile('components/BudgetServiceRow.tsx',source=>source
     .replace("import { useState } from 'react'",'const useState=v=>[v,()=>{}]')
     .replace("import { FloatingProductSuggestions } from './FloatingProductSuggestions'",'function FloatingProductSuggestions(){}')
     .replace("import { ZeroNumberInput } from './ZeroNumberInput'",'const ZeroNumberInput=()=>null'))
+  const motorCatalog=[{id:55,nome:'Motor Emteco',custo_final:350,unidade_venda:'UN'}]
+  let motorChanged
+  const selector=RoloMotorSelector({product:{...motorized,motorPrice:525,motorPriceManual:false},
+    catalog:motorCatalog,commercialType:'Decorador',allowManualPrice:true,onChange:p=>motorChanged=p})
+  const motorValue=nodes(selector).find(n=>n.props?.['aria-label']==='Valor de venda do motor (R$)')
+  assert.equal(motorValue.props.value,525)
+  motorValue.props.onValueChange(0)
+  assert.equal(motorChanged.motorPrice,0)
+  assert.equal(motorChanged.motorPriceManual,true)
+  const negotiatedSelector=RoloMotorSelector({product:{...motorized,motorPrice:0,motorPriceManual:true},
+    catalog:motorCatalog,commercialType:'Decorador',allowManualPrice:true,onChange:p=>motorChanged=p})
+  const zeroMotorInput=nodes(negotiatedSelector).find(n=>n.props?.['aria-label']==='Valor de venda do motor (R$)')
+  assert.equal(zeroMotorInput.props.value,'0,00')
+  const restoreMotor=nodes(negotiatedSelector).find(n=>n.type==='button'&&text(n)==='Restaurar preço sugerido')
+  assert.ok(restoreMotor)
+  restoreMotor.props.onClick()
+  assert.equal(motorChanged.motorPrice,525)
+  assert.equal(motorChanged.motorPriceManual,false)
+  const lockedSelector=RoloMotorSelector({product:{...motorized,motorPrice:0,motorPriceManual:true},
+    catalog:motorCatalog,commercialType:'Decorador',allowManualPrice:false,onChange:p=>motorChanged=p})
+  assert.equal(nodes(lockedSelector).find(n=>n.props?.['aria-label']==='Valor de venda do motor (R$)').props.readOnly,true)
+  assert.ok(!nodes(lockedSelector).some(n=>n.type==='button'&&text(n)==='Restaurar preço sugerido'))
+  const manualTotalSelector=RoloMotorSelector({product:{...motorized,priceManual:true,motorPriceManual:false},
+    catalog:motorCatalog,commercialType:'Decorador',allowManualPrice:true,onChange:p=>motorChanged=p})
+  assert.equal(nodes(manualTotalSelector).find(n=>n.props?.['aria-label']==='Valor de venda do motor (R$)').props.readOnly,true)
   const historicalService=BudgetServiceRow({service:{id:1,service:'Instalação',quantity:1,value:81,discount:0,
     historico:{id:400,subtotal:80.99}},onChange(){},onRemove(){}})
   assert.ok(text(nodes(historicalService).find(n=>n.props?.className==='service-subtotal')).includes('80,99'))
@@ -263,5 +316,5 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   await findComponent('BudgetSummary').props.onSave();await settle()
   assert.deepEqual(savedEvents,[[5,'updated']])
   assert.equal(apiCalls[0].payload.itens[0].preco_unitario,80)
-  console.log('Liberdade comercial: cálculo UN/ML/M² e cinco motores, edição/restauração, catálogo, respostas assíncronas, criação, legado, falha de API e parcelas aprovados.')
+  console.log('Liberdade comercial: cálculo UN/ML/M², negociação de motor com zero/restauração, cinco motores, edição, catálogo, persistência, falha de API e parcelas aprovados.')
 })().catch(error=>{console.error(error);process.exitCode=1})

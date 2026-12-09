@@ -31,6 +31,7 @@ class RoloSimulacaoInput(BaseModel):
     cor: Optional[str] = None
     acionamento: Literal['manual', 'motorizado'] = 'manual'
     lado_comando: Optional[str] = None
+    comando_manual: Literal['CONVENCIONAL', 'JETTA'] = 'CONVENCIONAL'
     motor_produto_id: Optional[int] = Field(default=None, gt=0)
     kit_produto_id: Optional[int] = Field(default=None, gt=0)
     incluir_kit_instalacao: Optional[bool] = None

@@ -5,8 +5,6 @@ export function compactTechnicalReason(message: string): string {
   return message.split(/(?<=[.!?])\s+/u)[0]
 }
 
-
-
 export function technicalSimulationError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   const match = /^API (\d+):\s*([\s\S]*)$/.exec(message)
@@ -34,11 +32,23 @@ export function technicalSimulationError(error: unknown): string {
 function technicalItemDataBase(product: BudgetProduct) {
   if (product.acessorioRolo) return { acessorio_rolo: { vinculo: 'AMBIENTE' as const } }
   if (product.curtain) return { cortina: { ...product.curtain, result: undefined, error: undefined, simulationKey: undefined } }
-  if (product.roloKind && product.motorProdutoId) return { rolo: {
-    motor_produto_id: product.motorProdutoId,
-    ...(product.kitProdutoId ? { kit_produto_id: product.kitProdutoId } : {}),
-    incluir_kit_instalacao: product.incluirKitInstalacao ?? false,
-  } }
+  if (product.roloKind && product.motorProdutoId) return {
+    rolo: {
+      motor_produto_id: product.motorProdutoId,
+      ...(product.kitProdutoId ? { kit_produto_id: product.kitProdutoId } : {}),
+      incluir_kit_instalacao: product.incluirKitInstalacao ?? false,
+    },
+    comercial: {
+      preco_unitario_motor_manual: Boolean(product.motorPriceManual),
+      ...(product.motorSuggestedPrice === undefined ? {} : {
+        preco_unitario_motor_sugerido: product.motorSuggestedPrice,
+      }),
+      ...(product.motorPrice === undefined ? {} : {
+        preco_unitario_motor_negociado: product.motorPrice,
+      }),
+    },
+  }
+  if (product.roloKind) return { rolo: { comando_manual: product.comandoManual ?? 'CONVENCIONAL' } }
   if (product.romanaTetoKind) return { romana_teto: {
     acionamento: product.acao_acionamento || 'MANUAL_BASTAO',
     lado_comando: product.lado_comando || 'ESQUERDA',
