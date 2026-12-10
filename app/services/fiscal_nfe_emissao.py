@@ -1,0 +1,192 @@
+"""Emissão exclusivamente de homologação, sem retransmissão automática."""
+import base64
+import json
+import os
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography import x509
+from signxml import DigestAlgorithm, SignatureConfiguration, SignatureMethod, XMLVerifier
+from signxml.exceptions import InvalidInput, InvalidSignature
+from sqlalchemy import inspect
+
+from app.models.fiscal import CertificadoFiscalDB, EmissaoFiscalDB
+from app.services import fiscal_documentos, fiscal_service
+from app.services.fiscal_crypto import CofreFiscal, DS_NS, InfraFiscalIndisponivel, ler_xml, validar_a1, validar_xsd
+from app.services.fiscal_infra import (
+    abrir_certificado_kms_empresa, auditar, contexto_certificado, estabelecimento,
+)
+from app.services.fiscal_nfe_autorizacao_sp import (
+    RetornoAutorizacaoInconclusivo, autorizar_homologacao_sp, consultar_homologacao_sp,
+    montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao,
+)
+from app.services.fiscal_sefaz_status_sp import _contexto_tls, consulta_status_disponivel
+
+_REJEICOES_FINAIS = {"297", "301", "302"}
+_REJEICOES_REEMITIR = {"297"}
+
+
+def _disponivel(tenant):
+    return os.getenv("SMARTTEC_FISCAL_HOMOLOGACAO_ENVIO") == "1" and consulta_status_disponivel(tenant)
+
+
+def _exigir_tabela(db):
+    if "fiscal_emissoes" not in inspect(db.connection()).get_table_names():
+        raise InfraFiscalIndisponivel("Migration da emissão de homologação não instalada.")
+
+
+def _resumo(emissao):
+    resumo = {"documento_id": emissao.documento_id, "status": emissao.status,
+              "codigo_sefaz": emissao.codigo_sefaz, "motivo_sefaz": emissao.motivo_sefaz,
+              "protocolo": emissao.protocolo,
+              "autorizado": emissao.status == "AUTORIZADA",
+              "pode_reemitir": (
+                  emissao.status == "REJEITADA"
+                  and emissao.codigo_sefaz in _REJEICOES_REEMITIR
+              )}
+    if emissao.status == "INCONCLUSIVA":
+        duplicidade = emissao.codigo_sefaz in {"204", "539"}
+        resumo["aviso"] = (
+            "SEFAZ informou duplicidade; consulte a chave e não retransmita."
+            if duplicidade else "Resultado inconclusivo; consulte a chave e não retransmita."
+        )
+    elif emissao.status == "REJEITADA":
+        resumo["aviso"] = (
+            "Rejeição registrada. Uma nova revisão corrigida pode ser preparada."
+            if resumo["pode_reemitir"] else
+            "Rejeição/denegação registrada; reemissão automática não está habilitada."
+        )
+    return resumo
+
+
+def _contexto(db, tenant, row, est):
+    cert = db.query(CertificadoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, estabelecimento_id=est.id,
+    ).one_or_none()
+    if cert is None:
+        pacote = abrir_certificado_kms_empresa(db, tenant, est)
+        if pacote is None:
+            raise ValueError("Certificado A1 ausente.")
+        pfx, senha = pacote
+    else:
+        pacote = json.loads(CofreFiscal().abrir(cert.envelope, contexto_certificado(est)))
+        pfx, senha = base64.b64decode(pacote["pfx"], validate=True), pacote["senha"]
+    validar_a1(pfx, senha, est.cnpj)
+    if validar_xsd(row.xml_assinado, assinado=True) != row.schema_hash:
+        raise ValueError("Schema mudou após a assinatura. A transmissão está bloqueada.")
+    root = ler_xml(row.xml_assinado)
+    certificados = root.findall(f".//{{{DS_NS}}}X509Certificate")
+    if len(certificados) != 1 or not certificados[0].text:
+        raise ValueError("Certificado da assinatura ausente ou ambíguo.")
+    try:
+        dados_certificado = "".join(certificados[0].text.split())
+        certificado_assinatura = x509.load_der_x509_certificate(base64.b64decode(dados_certificado, validate=True))
+    except ValueError as exc:
+        raise ValueError("Certificado da assinatura inválido.") from exc
+    if certificado_assinatura.fingerprint(hashes.SHA256()).hex() != row.certificado_fingerprint:
+        raise ValueError("Certificado da assinatura diverge do registro fiscal.")
+    config = SignatureConfiguration(
+        signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
+        digest_algorithms=frozenset([DigestAlgorithm.SHA1]), expect_references=1, location="./",
+    )
+    try:
+        verificado = XMLVerifier().verify(
+            row.xml_assinado, x509_cert=certificado_assinatura.public_bytes(serialization.Encoding.PEM),
+            expect_config=config, id_attribute="Id",
+        )
+    except (InvalidInput, InvalidSignature) as exc:
+        raise ValueError("Assinatura fiscal inválida.") from exc
+    if verificado.signed_xml.get("Id") != "NFe" + row.chave:
+        raise ValueError("Assinatura não corresponde à chave do documento.")
+    return _contexto_tls(pfx, senha.encode("utf-8"))
+
+
+def _preparar(db, tenant, documento_id, consulta=False):
+    if not (consulta_status_disponivel(tenant) if consulta else _disponivel(tenant)):
+        raise InfraFiscalIndisponivel("Operação SEFAZ-SP de homologação não habilitada.")
+    _exigir_tabela(db)
+    row = fiscal_documentos.documento(db, tenant, documento_id, bloquear=True)
+    if row.tipo != "NFE" or row.ambiente != "HOMOLOGACAO" or row.status != "ASSINADO":
+        raise ValueError("Operação exige NF-e assinada em homologação.")
+    est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
+    if not consulta:
+        if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+            raise ValueError("Configuração fiscal alterada após a assinatura.")
+        atual = fiscal_service.preparar_venda(
+            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
+            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
+            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
+        ).model_dump(mode="json")
+        if atual != row.snapshot["venda"]:
+            raise ValueError("Venda ou cadastros alterados após a assinatura.")
+        _montar_requisicao(row.xml_assinado, str(row.id))
+    return row, est
+
+
+def consultar_estado(db, tenant, documento_id):
+    row = fiscal_documentos.documento(db, tenant, documento_id)
+    if "fiscal_emissoes" not in inspect(db.connection()).get_table_names():
+        return {"habilitada": False, "consulta_habilitada": False, "emissao": None,
+                "aviso": "Migration de emissão não instalada."}
+    emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+    adequado = row.ambiente == "HOMOLOGACAO" and row.status == "ASSINADO"
+    return {"habilitada": _disponivel(tenant) and adequado,
+            "consulta_habilitada": consulta_status_disponivel(tenant) and adequado,
+            "emissao": _resumo(emissao) if emissao else None,
+            "aviso": "Somente homologação SEFAZ-SP; produção bloqueada."}
+
+
+def transmitir(db, tenant, documento_id):
+    row, est = _preparar(db, tenant, documento_id)
+    anterior = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+    if anterior:
+        return {**_resumo(anterior), "aviso": "Tentativa já registrada; consulte a chave antes de qualquer ação."}
+    contexto = _contexto(db, tenant, row, est)
+    emissao = EmissaoFiscalDB(empresa_id=row.empresa_id, documento_id=row.id, pedido_id=row.pedido_id,
+                              ambiente=row.ambiente, status="INCONCLUSIVA")
+    db.add(emissao)
+    db.flush()
+    auditar(db, tenant, "EMISSAO_HOMOLOGACAO_INICIADA", {"chave": row.chave}, row.id)
+    xml_assinado, lote = bytes(row.xml_assinado), str(row.id)
+    db.commit()
+    try:
+        retorno = autorizar_homologacao_sp(xml_assinado, lote, contexto)
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Retorno inconclusivo. Consulte a chave; não retransmita."}
+    return _registrar(db, tenant, emissao.id, row, retorno, consulta=False)
+
+
+def consultar(db, tenant, documento_id):
+    row, est = _preparar(db, tenant, documento_id, consulta=True)
+    emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).with_for_update().one_or_none()
+    if emissao is None:
+        raise ValueError("Não existe tentativa de emissão para este documento.")
+    if emissao.status in ("AUTORIZADA", "REJEITADA"):
+        return _resumo(emissao)
+    contexto = _contexto(db, tenant, row, est)
+    try:
+        retorno = consultar_homologacao_sp(row.chave, contexto)
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Consulta inconclusiva. Não retransmita."}
+    return _registrar(db, tenant, emissao.id, row, retorno, consulta=True)
+
+
+def _registrar(db, tenant, emissao_id, row, retorno, consulta):
+    emissao = db.query(EmissaoFiscalDB).filter_by(id=emissao_id, empresa_id=row.empresa_id).with_for_update().one()
+    if emissao.status != "INCONCLUSIVA":
+        return _resumo(emissao)
+    codigo = retorno.status if consulta else retorno.status_nfe or retorno.status_lote
+    motivo = retorno.motivo if consulta else retorno.motivo_nfe or retorno.motivo_lote
+    if retorno.autorizada:
+        proc = (montar_nfe_proc_consulta if consulta else montar_nfe_proc)(row.xml_assinado, retorno.xml_resposta)
+        if validar_xsd(proc, processado=True) != row.schema_hash:
+            raise ValueError("Schema mudou após assinatura. Resultado não pode ser confirmado.")
+        emissao.status, emissao.protocolo, emissao.xml_autorizado = "AUTORIZADA", retorno.protocolo, proc
+    elif (
+        not consulta and retorno.status_lote == "104"
+        and retorno.status_nfe in _REJEICOES_FINAIS
+    ) or (consulta and retorno.status in {"301", "302"}):
+        emissao.status = "REJEITADA"
+    emissao.codigo_sefaz, emissao.motivo_sefaz, emissao.resposta_xml = codigo, motivo, retorno.xml_resposta
+    auditar(db, tenant, "RETORNO_HOMOLOGACAO", {"codigo": codigo, "status": emissao.status}, row.id)
+    db.commit()
+    return _resumo(emissao)

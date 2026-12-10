@@ -285,7 +285,7 @@ def test_configuracao_por_empresa_nao_habilita_emissao(fiscal, tipo):
 
 def test_nao_ha_endpoints_de_gravacao_ou_transmissao(fiscal):
     client = fiscal[-1]
-    assert client.post("/fiscal/vendas/1/preparacao").status_code == 405
+    assert client.post("/fiscal/vendas/1/preparacao", json={}).status_code == 422
     for caminho in ["/transmitir", "/autorizar", "/numeracao", "/importar"]:
         assert client.post("/fiscal" + caminho, json={}).status_code == 404
     assert client.get("/fiscal/vendas/0/preparacao").status_code == 422

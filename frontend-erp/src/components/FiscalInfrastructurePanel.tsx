@@ -2,10 +2,19 @@ import { useRef, useState } from 'react'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
-  updateFiscalEstablishment, configureFiscalNumbering,
-  type FiscalEstablishment, type NcmAnalysis, type NcmCharacteristics,
+  updateFiscalEstablishment, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
+  fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
+  type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
 } from '../services/fiscalInfrastructure'
-import { prepareSaleFiscal, type FiscalDocumentType, type FiscalPreparation } from '../services/fiscal'
+import {
+  prepareSaleFiscal, type FiscalDestinationInput, type FiscalDocumentType, type FiscalPreparation,
+  type FiscalServiceReviewInput,
+} from '../services/fiscal'
+
+function tipoComReemissaoNfe(tipo: FiscalDocumentType): 'NFE' | 'NFCE' {
+  if (tipo === 'NFSE') throw new Error('Reemissão de NFS-e ainda não está disponível.')
+  return tipo
+}
 
 export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   saleId: number; type: FiscalDocumentType; preparation: FiscalPreparation
@@ -21,6 +30,10 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [scopedPreparation, setScopedPreparation] = useState<FiscalPreparation | null>(null)
   const [preparingSale, setPreparingSale] = useState(false)
   const [document, setDocument] = useState<{ id: number; status: string; numero: number | null } | null>(null)
+  const [xmlDraft, setXmlDraft] = useState<{ draft: FiscalXmlDraft; fundamento: string; itens: FiscalTaxReview[] } | null>(null)
+  const [emission, setEmission] = useState<FiscalEmissionState | null>(null)
+  const [fiscalDestination, setFiscalDestination] = useState<FiscalDestinationInput | null>(null)
+  const [serviceReviews, setServiceReviews] = useState<FiscalServiceReviewInput[]>([])
   const selectionRequest = useRef(0)
   const selectedRef = useRef('')
   const current = establishments.find(est => String(est.id) === selected)
@@ -35,6 +48,10 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     setSelected(value)
     setScopedPreparation(null)
     setDocument(null)
+    setXmlDraft(null)
+    setEmission(null)
+    setFiscalDestination(null)
+    setServiceReviews([])
     const requestId = ++selectionRequest.current
     if (!value) return
     setPreparingSale(true)
@@ -50,7 +67,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   }
   return <details>
     <summary>Infraestrutura fiscal — configuração autorizada</summary>
-    <p>Somente OWNER/ADMIN. Requer instalação da migration aprovada. Não transmite notas.
+    <p>Somente OWNER/ADMIN. Requer instalação das migrations aprovadas. Envio restrito à homologação quando habilitado.
       Certificado A3 e emissão NFS-e/NFC-e ainda dependem de adaptadores próprios.</p>
     <button type="button" disabled={busy} onClick={() => void run(async () => {
       setEstablishments(await listFiscalEstablishments()); return 'Estabelecimentos consultados.'
@@ -160,6 +177,84 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       referência {scopedPreparation.referencia_preparacao.slice(0, 12)}… · {scopedPreparation.pendencias.length} pendência(s).
       Nenhuma numeração foi reservada.
     </p>}
+    {scopedPreparation?.pendencias.some(item => item.codigo === 'DESTINATARIO_REQUER_ESCOLHA') &&
+      scopedPreparation.estabelecimento_id === Number(selected) && <form onSubmit={e => {
+        e.preventDefault(); const data = new FormData(e.currentTarget)
+        void run(async () => {
+          const destinatario: FiscalDestinationInput = {
+            nome: value(data, 'dest_nome'), documento: value(data, 'dest_documento'),
+            logradouro: value(data, 'dest_logradouro'), numero: value(data, 'dest_numero'),
+            bairro: value(data, 'dest_bairro'), cidade: value(data, 'dest_cidade'),
+            estado: value(data, 'dest_estado'), cep: value(data, 'dest_cep'),
+            complemento: value(data, 'dest_complemento') || null,
+            codigo_municipio: value(data, 'dest_codigo_municipio'),
+            indicador_ie: value(data, 'dest_indicador_ie') as FiscalDestinationInput['indicador_ie'],
+            inscricao_estadual: value(data, 'dest_ie') || null,
+          }
+          const preparada = await prepareSaleFiscal(
+            saleId, type, Number(selected), destinatario, serviceReviews,
+          )
+          setFiscalDestination(destinatario); setScopedPreparation(preparada)
+          setDocument(null); setXmlDraft(null); setEmission(null)
+          return 'Destinatário fiscal revisado sem alterar cliente, comissão ou valores comerciais.'
+        })
+      }}>
+        <h4>Destinatário fiscal da revenda</h4>
+        <p>Informe e confira os dados fiscais do destinatário. Esta revisão não altera o cliente comercial, comissão, itens ou valores da venda.</p>
+        <label>Razão social<input name="dest_nome" required maxLength={255} /></label>
+        <label>CPF/CNPJ<input name="dest_documento" required minLength={11} maxLength={18} /></label>
+        <label>Logradouro<input name="dest_logradouro" required maxLength={255} /></label>
+        <label>Número<input name="dest_numero" required maxLength={30} /></label>
+        <label>Complemento<input name="dest_complemento" maxLength={150} /></label>
+        <label>Bairro<input name="dest_bairro" required maxLength={100} /></label>
+        <label>Cidade<input name="dest_cidade" required maxLength={100} /></label>
+        <label>UF<input name="dest_estado" required pattern="[A-Z]{2}" maxLength={2} /></label>
+        <label>CEP<input name="dest_cep" required pattern="[0-9]{5}-?[0-9]{3}" /></label>
+        <label>Código IBGE do município<input name="dest_codigo_municipio" required pattern="[0-9]{7}" maxLength={7} /></label>
+        <label>Condição perante a IE<select name="dest_indicador_ie" required defaultValue="">
+          <option value="" disabled>Selecione após conferência</option>
+          <option value="1">Contribuinte ICMS</option><option value="2">Contribuinte isento</option>
+          <option value="9">Não contribuinte</option>
+        </select></label>
+        <label>Inscrição estadual, quando aplicável<input name="dest_ie" maxLength={14} /></label>
+        <label><input type="checkbox" required />Confirmei os dados do destinatário com a documentação fiscal.</label>
+        <button type="submit" disabled={busy || preparingSale}>Revisar destinatário fiscal</button>
+      </form>}
+    {scopedPreparation && scopedPreparation.itens_fora_escopo_detalhes.length > 0 &&
+      scopedPreparation.estabelecimento_id === Number(selected) && <form onSubmit={e => {
+        e.preventDefault(); const data = new FormData(e.currentTarget)
+        void run(async () => {
+          const revisao = scopedPreparation.itens_fora_escopo_detalhes.map(item => ({
+            item_id: item.item_id,
+            encaminhamento: value(data, `instalacao_${item.item_id}`) as FiscalServiceReviewInput['encaminhamento'],
+            fundamento: value(data, `fundamento_${item.item_id}`),
+          }))
+          const preparada = await prepareSaleFiscal(
+            saleId, type, Number(selected), fiscalDestination ?? undefined, revisao,
+          )
+          setServiceReviews(revisao); setScopedPreparation(preparada)
+          setDocument(null); setXmlDraft(null); setEmission(null)
+          return 'Revisão das instalações registrada na preparação; classificação tributária e emissão de NFS-e continuam pendentes.'
+        })
+      }}>
+        <h4>Revisão fiscal das instalações</h4>
+        <p>Selecione o encaminhamento após análise responsável. Isso não define NCM, CFOP, ISS, retenção ou tributação e não inclui os serviços no XML de NF-e.</p>
+        {scopedPreparation.itens_fora_escopo_detalhes.map(item => {
+          const antiga = serviceReviews.find(review => review.item_id === item.item_id)
+          return <fieldset key={item.item_id}>
+            <legend>Item #{item.item_id} · {item.descricao ?? 'Instalação'} · subtotal comercial {item.subtotal_comercial ?? 'não informado'}</legend>
+            <label>Encaminhamento<select name={`instalacao_${item.item_id}`} required defaultValue={antiga?.encaminhamento ?? item.encaminhamento_revisado ?? ''}>
+              <option value="" disabled>Selecione após revisão</option>
+              <option value="PENDENTE">Aguardando decisão do responsável fiscal</option>
+              <option value="MERCADORIA_NFE">Avaliar como mercadoria em NF-e</option>
+              <option value="SERVICO_NFSE">Avaliar como serviço em NFS-e</option>
+            </select></label>
+            <label>Fundamento da revisão<input name={`fundamento_${item.item_id}`} required minLength={20} maxLength={2000}
+              defaultValue={antiga?.fundamento ?? item.fundamento_revisao ?? ''} /></label>
+          </fieldset>
+        })}
+        <button type="submit" disabled={busy || preparingSale}>Salvar revisão sem alterar valores da venda</button>
+      </form>}
     {type !== 'NFSE' ? <button type="button" disabled={busy || preparingSale || !selected || !scopedPreparation ||
       scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
       scopedPreparation.tipo_documento !== type || preparation.pedido_id !== saleId ||
@@ -168,12 +263,121 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         if (!scopedPreparation || scopedPreparation.estabelecimento_id !== Number(selected)) {
           throw new Error('Atualize a preparação para o estabelecimento selecionado antes de salvar.')
         }
-        const result = await saveFiscalDraft(saleId, Number(selected), type, scopedPreparation.referencia_preparacao)
+        const result = await saveFiscalDraft(
+          saleId, Number(selected), type, scopedPreparation.referencia_preparacao,
+          fiscalDestination ?? undefined, serviceReviews,
+        )
         setDocument(result)
-        return `Documento fiscal #${result.id} preparado e persistido (${result.status}). Sem XML, numeração reservada, assinatura ou autorização.`
+        return `Documento fiscal #${result.id} consultado (${result.status}).`
       })}>{document ? `Documento #${document.id} preparado` : `Salvar preparação ${type === 'NFE' ? 'NF-e' : 'NFC-e'} auditável`}</button>
       : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>}
-    {document && <p>Documento #{document.id} · {document.status} · número não reservado · transmissão desabilitada.</p>}
+    {document && <p>Documento #{document.id} · {document.status} · {document.numero === null ? 'número não reservado' : `número ${document.numero}`} · produção bloqueada.</p>}
+    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation?.ambiente_configurado === 'HOMOLOGACAO' &&
+      <form onSubmit={e => {
+        e.preventDefault(); const data = new FormData(e.currentTarget)
+        const doc = document
+        void run(async () => {
+          setXmlDraft(null)
+          const parsed: unknown = JSON.parse(value(data, 'revisao'))
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Revisão fiscal deve ser um objeto JSON.')
+          const input = parsed as Record<string, unknown>
+          if (input.revisao_fiscal_confirmada !== true || typeof input.fundamento_revisao !== 'string' || !Array.isArray(input.itens)) {
+            throw new Error('Informe confirmação, fundamento e tributação de todos os itens.')
+          }
+          const itens: FiscalTaxReview[] = input.itens.map((item: unknown) => {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Revisão de item inválida.')
+            const x = item as Record<string, unknown>
+            if (typeof x.item_id !== 'number' || typeof x.cfop !== 'string' ||
+                typeof x.cst_csosn !== 'string' || typeof x.origem !== 'string') {
+              throw new Error('Informe item_id, CFOP, CST/CSOSN e origem de cada item.')
+            }
+            return { item_id: x.item_id, cfop: x.cfop, cst_csosn: x.cst_csosn, origem: x.origem }
+          })
+          const draft = await generateFiscalXml(doc.id, input, String(scopedPreparation.empresa_id))
+          setXmlDraft({ draft, fundamento: input.fundamento_revisao, itens })
+          return 'Rascunho gerado. Confira integralmente o XML e os tributos antes de validar.'
+        })
+      }}>
+        <h4>Gerar XML NF-e para revisão</h4>
+        <p>Informe a revisão fiscal estruturada, inclusive grupos de impostos, totais e pagamento. Não serão presumidos tributos.
+          A operação com serviços ou destinatário de revenda permanece bloqueada para revisão.</p>
+        <label>Revisão fiscal (JSON, sem senhas)<textarea name="revisao" required rows={10} /></label>
+        <button type="submit" disabled={busy}>Gerar rascunho de homologação</button>
+      </form>}
+    {document && xmlDraft && document.status === 'PREPARADO' && scopedPreparation &&
+      <form onSubmit={e => {
+        e.preventDefault(); const doc = document
+        void run(async () => {
+          const result = await validateFiscalXml(doc.id, xmlDraft.draft, xmlDraft.fundamento, xmlDraft.itens, String(scopedPreparation.empresa_id))
+          setDocument(result); setXmlDraft(null)
+          return 'XML validado e número reservado. Ainda não foi assinado nem transmitido.'
+        })
+      }}>
+        <label>XML não assinado para conferência<textarea readOnly rows={12} value={xmlDraft.draft.xml} /></label>
+        <p>SHA-256: <code>{xmlDraft.draft.xml_sha256}</code> · Número sugerido: {xmlDraft.draft.numero_sugerido}</p>
+        <label><input type="checkbox" required />Conferi o XML completo e assumo a revisão tributária da operação.</label>
+        <button type="submit" disabled={busy}>Validar e reservar número</button>
+      </form>}
+    {document && document.status === 'VALIDADO' && scopedPreparation &&
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const result = await signFiscalXml(document.id, String(scopedPreparation.empresa_id))
+        setDocument(result)
+        return 'XML assinado. A nota ainda não foi transmitida ou autorizada.'
+      })}>Assinar XML de homologação</button>}
+    {document && ['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(document.status) && scopedPreparation && <>
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
+        setEmission(estado); return estado.aviso
+      })}>Verificar emissão em homologação</button>
+      {emission && <p role="status">{emission.aviso}
+        {emission.emissao && ` Situação: ${emission.emissao.status} · ${emission.emissao.motivo_sefaz || 'sem resposta conclusiva'}.`}
+      </p>}
+      {emission?.habilitada && !emission.emissao && <form onSubmit={e => {
+        e.preventDefault()
+        void run(async () => {
+          const resultado = await emitFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
+          setEmission({ ...emission, emissao: resultado })
+          return resultado.aviso || `Retorno SEFAZ: ${resultado.status}.`
+        })
+      }}>
+        <label><input type="checkbox" required />Autorizo o envio desta NF-e exclusivamente à homologação da SEFAZ-SP.</label>
+        <button type="submit" disabled={busy}>Emitir NF-e em homologação</button>
+      </form>}
+      {emission?.consulta_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          const resultado = await consultFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
+          setEmission({ ...emission, emissao: resultado })
+          return resultado.aviso || `Consulta SEFAZ: ${resultado.status}.`
+        })}>Consultar chave sem retransmitir</button>}
+      {emission?.emissao?.status === 'AUTORIZADA' && <>
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          await downloadFiscalAuthorizedXml(document.id, String(scopedPreparation.empresa_id))
+          return 'XML autorizado em homologação baixado.'
+        })}>Baixar XML autorizado</button>
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          await downloadFiscalDanfe(document.id, String(scopedPreparation.empresa_id))
+          return 'DANFE de homologação baixado.'
+        })}>Baixar DANFE</button>
+      </>}
+      {emission?.emissao?.pode_reemitir && document && scopedPreparation && type !== 'NFSE' && <form onSubmit={e => {
+        e.preventDefault(); const data = new FormData(e.currentTarget)
+        const fundamento = value(data, 'fundamento_reemissao')
+        void run(async () => {
+          const reissueType = tipoComReemissaoNfe(type)
+          const nova = await saveFiscalDraft(
+            saleId, Number(selected), reissueType, scopedPreparation.referencia_preparacao,
+            fiscalDestination ?? undefined, serviceReviews,
+            { documentoId: document.id, fundamento },
+          )
+          setDocument(nova); setXmlDraft(null); setEmission(null)
+          return `Nova revisão fiscal preparada como documento #${nova.id}; o documento rejeitado foi preservado.`
+        })
+      }}>
+        <label>Correção realizada para tratar a rejeição<input name="fundamento_reemissao" required minLength={20} maxLength={2000} /></label>
+        <label><input type="checkbox" required />Confirmei a causa da rejeição e revisei a correção antes de preparar outra tentativa.</label>
+        <button type="submit" disabled={busy}>Preparar reemissão após rejeição corrigível</button>
+      </form>}
+    </>}
     {busy && <p role="status">Processando operação fiscal...</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="api-message error">{error}</p>}

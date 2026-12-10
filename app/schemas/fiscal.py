@@ -69,6 +69,17 @@ class ItemPreparacaoFiscal(BaseModel):
     ncm_versao_id: int | None = None
 
 
+class ItemForaEscopoFiscal(BaseModel):
+    item_id: int
+    tipo_item: str
+    descricao: str | None
+    quantidade: Decimal | None
+    preco_unitario: Decimal | None
+    subtotal_comercial: Decimal | None
+    encaminhamento_revisado: Literal["PENDENTE", "MERCADORIA_NFE", "SERVICO_NFSE"] | None = None
+    fundamento_revisao: str | None = None
+
+
 class PreparacaoFiscal(BaseModel):
     empresa_id: int
     pedido_id: int
@@ -87,5 +98,8 @@ class PreparacaoFiscal(BaseModel):
     total_comercial_itens_selecionados: Decimal | None
     itens: list[ItemPreparacaoFiscal]
     itens_fora_escopo: list[int]
+    itens_fora_escopo_detalhes: list[ItemForaEscopoFiscal] = Field(default_factory=list)
+    destinatario_fiscal: dict | None = None
+    revisao_itens_servico: list[dict] = Field(default_factory=list)
     pendencias: list[PendenciaFiscal]
     limites: list[str]

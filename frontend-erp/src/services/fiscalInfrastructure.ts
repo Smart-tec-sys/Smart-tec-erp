@@ -1,5 +1,6 @@
 import { request, apiConfig } from './api'
 import { getApiAuthHeaders } from './auth'
+import type { FiscalDestinationInput, FiscalServiceReviewInput } from './fiscal'
 
 export type FiscalEstablishment = { id: number; empresa_id: number; cnpj: string; nome: string; configuracao: Record<string, unknown> }
 export type NcmCharacteristics = { descricao: string; composicao: string; finalidade: string; tipo: string; funcionamento: string }
@@ -54,20 +55,23 @@ export type FiscalDocumentSummary = {
   pedido_id: number
   tipo: 'NFE' | 'NFCE'
   referencia_preparacao: string
-  status: 'PREPARADO'
-  numero: null
+  status: 'PREPARADO' | 'VALIDADO' | 'ASSINADO' | 'TRANSMITIDO' | 'AUTORIZADO' | 'REJEITADO' | 'CANCELADO'
+  numero: number | null
   serie: number
   ambiente: 'HOMOLOGACAO' | 'PRODUCAO'
   modelo: '55' | '65'
-  autorizado: false
+  autorizado: boolean
   persistido: true
   transmissao_disponivel: false
+  reemitido_de_documento_id: number | null
   pendencias: { codigo: string; campo: string; mensagem: string }[]
   pendencias_preparacao: { codigo: string; campo: string; mensagem: string }[]
 }
 
 export async function saveFiscalDraft(
   pedidoId: number, establishmentId: number, type: 'NFE' | 'NFCE', reference: string,
+  destinatarioFiscal?: FiscalDestinationInput, revisaoItensServico: FiscalServiceReviewInput[] = [],
+  reemitir?: { documentoId: number; fundamento: string },
 ): Promise<FiscalDocumentSummary> {
   if (!Number.isSafeInteger(pedidoId) || pedidoId <= 0 ||
       !Number.isSafeInteger(establishmentId) || establishmentId <= 0 ||
@@ -75,20 +79,87 @@ export async function saveFiscalDraft(
     throw new Error('Preparação fiscal ou estabelecimento inválido.')
   }
   const companyId = (await company()).id
-  const idempotencia = `sale_${pedidoId}_${type}_${establishmentId}_${reference}`
+  const idempotencia = reemitir
+    ? `reissue_${reemitir.documentoId}_${crypto.randomUUID()}`
+    : `sale_${pedidoId}_${type}_${establishmentId}_${reference}`
   const result = await call<FiscalDocumentSummary>('/documentos', 'POST', {
     pedido_id: pedidoId, estabelecimento_id: establishmentId, tipo: type,
     referencia_preparacao: reference, idempotencia,
+    destinatario_fiscal: destinatarioFiscal,
+    revisao_itens_servico: revisaoItensServico,
+    reemitir_documento_id: reemitir?.documentoId,
+    fundamento_reemissao: reemitir?.fundamento,
   })
   if (String(result.empresa_id) !== companyId || result.pedido_id !== pedidoId ||
       result.estabelecimento_id !== establishmentId || result.tipo !== type ||
-      result.referencia_preparacao !== reference || result.status !== 'PREPARADO' ||
-      result.numero !== null || result.autorizado !== false || result.persistido !== true ||
-      result.transmissao_disponivel !== false) {
+      result.referencia_preparacao !== reference ||
+      (result.status === 'PREPARADO' ? result.numero !== null : !Number.isSafeInteger(result.numero) || Number(result.numero) <= 0) ||
+      result.autorizado !== (result.status === 'AUTORIZADO') || result.persistido !== true ||
+      result.transmissao_disponivel !== false ||
+      result.reemitido_de_documento_id !== (reemitir?.documentoId ?? null)) {
     throw new Error('Documento retornado não corresponde à preparação fiscal solicitada.')
   }
   return result
 }
+
+export type FiscalXmlDraft = {
+  xml: string; xml_sha256: string; numero_sugerido: number; chave: string; aviso: string
+}
+export type FiscalTaxReview = { item_id: number; cfop: string; cst_csosn: string; origem: string }
+
+export const generateFiscalXml = (id: number, input: Record<string, unknown>, empresaEsperada: string) =>
+  call<FiscalXmlDraft>(`/documentos/${id}/gerar-xml`, 'POST', input, empresaEsperada)
+
+export const validateFiscalXml = (
+  id: number, draft: FiscalXmlDraft, fundamento: string, itens: FiscalTaxReview[], empresaEsperada: string,
+) => call<{ id: number; status: string; numero: number; autorizado: boolean }>(
+  `/documentos/${id}/validar`, 'POST', {
+    xml: draft.xml, xml_sha256_conferido: draft.xml_sha256, revisao_fiscal_confirmada: true,
+    fundamento_revisao: fundamento, tributacao_itens: itens,
+  }, empresaEsperada,
+)
+
+export const signFiscalXml = (id: number, empresaEsperada: string) =>
+  call<{ id: number; status: string; numero: number; autorizado: boolean }>(
+    `/documentos/${id}/assinar`, 'POST', undefined, empresaEsperada,
+  )
+
+export type FiscalEmission = {
+  documento_id: number; status: 'INCONCLUSIVA' | 'REJEITADA' | 'AUTORIZADA'
+  codigo_sefaz: string | null; motivo_sefaz: string | null; protocolo: string | null
+  autorizado: boolean; pode_reemitir: boolean; aviso?: string
+}
+export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; emissao: FiscalEmission | null; aviso: string }
+
+export const fiscalEmissionState = (id: number, empresaEsperada: string) =>
+  call<FiscalEmissionState>(`/documentos/${id}/emissao`, 'GET', undefined, empresaEsperada)
+export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
+  call<FiscalEmission>(`/documentos/${id}/emitir-homologacao`, 'POST', undefined, empresaEsperada)
+export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
+  call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
+
+async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe') {
+  const { headers, id: empresa } = await company()
+  if (empresa !== empresaEsperada) throw new Error('A empresa ativa mudou. Reabra a emissão.')
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/infra/documentos/${id}/${tipo}`, {
+    headers, cache: 'no-store', redirect: 'error',
+  })
+  await sameCompany(empresa)
+  if (!response.ok) throw new Error(`Arquivo fiscal indisponível (${response.status}).`)
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  try {
+    const link = window.document.createElement('a')
+    link.href = url
+    link.download = tipo === 'danfe' ? `danfe-${id}-homologacao.pdf` : `nfe-${id}-homologacao-autorizada.xml`
+    link.click()
+  } finally { URL.revokeObjectURL(url) }
+}
+
+export const downloadFiscalAuthorizedXml = (id: number, empresaEsperada: string) =>
+  downloadFiscalFile(id, empresaEsperada, 'xml-autorizado')
+export const downloadFiscalDanfe = (id: number, empresaEsperada: string) =>
+  downloadFiscalFile(id, empresaEsperada, 'danfe')
 
 export async function uploadFiscalCertificate(establishmentId: number, file: File, password: string) {
   const { headers, id } = await company()

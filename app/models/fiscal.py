@@ -1,7 +1,7 @@
 """Estruturas fiscais aditivas. Nunca criar tabelas durante o startup."""
 from sqlalchemy import (
     JSON, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
-    Integer, LargeBinary, String, Text, UniqueConstraint, func,
+    Index, Integer, LargeBinary, String, Text, UniqueConstraint, func, text,
 )
 
 from app.database import Base
@@ -97,8 +97,13 @@ class DocumentoFiscalDB(Base):
         ForeignKeyConstraint(["estabelecimento_id", "empresa_id"],
                              ["fiscal_estabelecimentos.id", "fiscal_estabelecimentos.empresa_id"]),
         ForeignKeyConstraint(["empresa_id", "usuario_id"], ["empresa_usuarios.empresa_id", "empresa_usuarios.usuario_id"]),
+        ForeignKeyConstraint(["reemitido_de_documento_id", "empresa_id"],
+                             ["fiscal_documentos.id", "fiscal_documentos.empresa_id"]),
         UniqueConstraint("empresa_id", "idempotencia", name="uq_fiscal_doc_idempotencia"),
         UniqueConstraint("estabelecimento_id", "empresa_id", "ambiente", "modelo", "serie", "numero", name="uq_fiscal_doc_numero"),
+        Index("uq_fiscal_doc_reemissao", "empresa_id", "reemitido_de_documento_id", unique=True,
+              postgresql_where=text("reemitido_de_documento_id IS NOT NULL"),
+              sqlite_where=text("reemitido_de_documento_id IS NOT NULL")),
         CheckConstraint("status IN ('PREPARADO','VALIDADO','ASSINADO','TRANSMITIDO','AUTORIZADO','REJEITADO','CANCELADO')",
                         name="ck_fiscal_doc_status"),
     )
@@ -107,6 +112,7 @@ class DocumentoFiscalDB(Base):
     estabelecimento_id = Column(Integer, nullable=False)
     pedido_id = Column(Integer, nullable=False)
     usuario_id = Column(Integer, nullable=False)
+    reemitido_de_documento_id = Column(Integer, nullable=True)
     idempotencia = Column(String(100), nullable=False)
     requisicao_hash = Column(String(64), nullable=False)
     snapshot = Column(JSON, nullable=False)
@@ -121,6 +127,32 @@ class DocumentoFiscalDB(Base):
     chave = Column(String(44), nullable=True)
     schema_hash = Column(String(64), nullable=True)
     certificado_fingerprint = Column(String(64), nullable=True)
+    criado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class EmissaoFiscalDB(Base):
+    __tablename__ = "fiscal_emissoes"
+    __table_args__ = (
+        ForeignKeyConstraint(["documento_id", "empresa_id"], ["fiscal_documentos.id", "fiscal_documentos.empresa_id"]),
+        ForeignKeyConstraint(["pedido_id", "empresa_id"], ["pedidos.id", "pedidos.empresa_id"]),
+        UniqueConstraint("empresa_id", "documento_id", name="uq_fiscal_emissao_documento"),
+        Index("uq_fiscal_emissao_venda_ativa", "empresa_id", "pedido_id", "ambiente", unique=True,
+              postgresql_where=text("status IN ('INCONCLUSIVA','AUTORIZADA')"),
+              sqlite_where=text("status IN ('INCONCLUSIVA','AUTORIZADA')")),
+        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_fiscal_emissao_homologacao"),
+        CheckConstraint("status IN ('INCONCLUSIVA','REJEITADA','AUTORIZADA')", name="ck_fiscal_emissao_status"),
+    )
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, nullable=False)
+    documento_id = Column(Integer, nullable=False)
+    pedido_id = Column(Integer, nullable=False)
+    ambiente = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False)
+    codigo_sefaz = Column(String(3), nullable=True)
+    motivo_sefaz = Column(String(255), nullable=True)
+    protocolo = Column(String(20), nullable=True)
+    resposta_xml = Column(LargeBinary, nullable=True)
+    xml_autorizado = Column(LargeBinary, nullable=True)
     criado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

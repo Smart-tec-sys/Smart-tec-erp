@@ -6,6 +6,9 @@ export type FiscalDocumentType = 'NFE' | 'NFSE' | 'NFCE'
 export const fiscalDocumentLabels: Record<FiscalDocumentType, string> = {
   NFE: 'NF-e · modelo 55', NFSE: 'NFS-e', NFCE: 'NFC-e · modelo 65',
 }
+export type FiscalServiceReviewInput = {
+  item_id: number; encaminhamento: 'PENDENTE' | 'MERCADORIA_NFE' | 'SERVICO_NFSE'; fundamento: string
+}
 export type FiscalPreparation = {
   empresa_id: number
   pedido_id: number
@@ -29,8 +32,18 @@ export type FiscalPreparation = {
     ncm: string | null; cest: string | null; origem: string | null
   }[]
   itens_fora_escopo: number[]
+  itens_fora_escopo_detalhes: {
+    item_id: number; tipo_item: 'SERVICO'; descricao: string | null
+    quantidade: string | null; preco_unitario: string | null; subtotal_comercial: string | null
+    encaminhamento_revisado: FiscalServiceReviewInput['encaminhamento'] | null; fundamento_revisao: string | null
+  }[]
   pendencias: { codigo: string; campo: string; mensagem: string }[]
   limites: string[]
+}
+export type FiscalDestinationInput = {
+  nome: string; documento: string; logradouro: string; numero: string; bairro: string
+  cidade: string; estado: string; cep: string; complemento?: string | null
+  codigo_municipio: string; indicador_ie: '1' | '2' | '9'; inscricao_estadual?: string | null
 }
 
 async function activeCompanyId() {
@@ -49,6 +62,7 @@ async function assertActiveCompany(companyId: string) {
 
 export async function prepareSaleFiscal(
   saleId: number, type: FiscalDocumentType, establishmentId?: number,
+  destinatarioFiscal?: FiscalDestinationInput, revisaoItensServico: FiscalServiceReviewInput[] = [],
 ): Promise<FiscalPreparation> {
   if (!Number.isSafeInteger(saleId) || saleId <= 0 || !Object.hasOwn(fiscalDocumentLabels, type)) {
     throw new Error('Venda ou tipo de documento fiscal inválido.')
@@ -56,10 +70,21 @@ export async function prepareSaleFiscal(
   if (establishmentId !== undefined && (!Number.isSafeInteger(establishmentId) || establishmentId <= 0)) {
     throw new Error('Estabelecimento fiscal inválido.')
   }
-  const query = new URLSearchParams({ tipo_documento: type })
-  if (establishmentId !== undefined) query.set('estabelecimento_id', String(establishmentId))
   const companyId = await activeCompanyId()
-  const data = await request<FiscalPreparation>(`/fiscal/vendas/${saleId}/preparacao?${query}`)
+  const data = destinatarioFiscal || revisaoItensServico.length
+    ? await request<FiscalPreparation>(`/fiscal/vendas/${saleId}/preparacao`, {
+      method: 'POST',
+      headers: await getApiAuthHeaders(),
+      body: JSON.stringify({
+        tipo_documento: type, estabelecimento_id: establishmentId,
+        destinatario_fiscal: destinatarioFiscal,
+        revisao_itens_servico: revisaoItensServico,
+      }),
+    })
+    : await request<FiscalPreparation>(`/fiscal/vendas/${saleId}/preparacao?${new URLSearchParams({
+      tipo_documento: type,
+      ...(establishmentId === undefined ? {} : { estabelecimento_id: String(establishmentId) }),
+    })}`)
   await assertActiveCompany(companyId)
   if (String(data.empresa_id) !== companyId || data.pedido_id !== saleId || data.tipo_documento !== type) {
     throw new Error('Preparação fiscal incompatível com a venda e empresa ativas.')

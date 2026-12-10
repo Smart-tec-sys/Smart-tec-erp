@@ -77,7 +77,10 @@ def obter_configuracao(db, tenant):
     }
 
 
-def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabelecimento_fiscal=None):
+def preparar_venda(
+    db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *,
+    estabelecimento_fiscal=None, destinatario_fiscal=None, revisao_itens_servico=None,
+):
     empresa_id = contexto_fiscal(tenant)
     pendencias = []
 
@@ -145,9 +148,33 @@ def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabele
             pendencia("CREDENCIAL_NAO_CONFIGURADA", "configuracao.certificado", "Certificado/credencial não configurado. Exigências dependem da modalidade e do adaptador.")
 
         destinatario = None
+        destinatario_fiscal_dados = None
+        if destinatario_fiscal is not None:
+            destinatario_fiscal_dados = (
+                destinatario_fiscal.model_dump(mode="json")
+                if hasattr(destinatario_fiscal, "model_dump") else dict(destinatario_fiscal)
+            )
         if pedido.parceiro_id is not None:
-            pendencia("DESTINATARIO_REQUER_ESCOLHA", "destinatario", "Venda por revenda: confirmar destinatário fiscal e operação, sem presumir revenda ou cliente final.")
+            if destinatario_fiscal_dados is None:
+                pendencia("DESTINATARIO_REQUER_ESCOLHA", "destinatario", "Venda por revenda: informe explicitamente os dados do destinatário fiscal.")
+            else:
+                from app.services.fiscal_nfe_preparacao import _valid_document
+                documento = re.sub(r"\D", "", destinatario_fiscal_dados.get("documento") or "")
+                if not _valid_document(documento):
+                    pendencia("DESTINATARIO_DOCUMENTO", "destinatario.documento", "CPF/CNPJ fiscal inválido.")
+                else:
+                    destinatario = {
+                        **destinatario_fiscal_dados,
+                        "documento": documento,
+                        "cep": re.sub(r"\D", "", destinatario_fiscal_dados["cep"]),
+                        "origem": "REVISAO_FISCAL_EXPLICITA",
+                    }
+                    if (destinatario["indicador_ie"] == "1") != bool(destinatario["inscricao_estadual"]):
+                        pendencia("DESTINATARIO_IE", "destinatario.inscricao_estadual",
+                                  "Informe IE somente quando a condição de contribuinte foi confirmada.")
         elif pedido.cliente_id:
+            if destinatario_fiscal_dados is not None:
+                raise ValueError("Destinatário alternativo só pode ser informado após confirmação de venda por revenda.")
             cliente = db.query(ClienteDB).filter(
                 ClienteDB.id == pedido.cliente_id, ClienteDB.empresa_id == empresa_id,
             ).one_or_none()
@@ -168,6 +195,17 @@ def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabele
             pendencia("DESTINATARIO_AUSENTE", "destinatario", "Destinatário fiscal não definido.")
 
         itens, fora, analises_catalogo = [], [], {}
+        servicos_venda = [item for item in pedido.itens if item.tipo_item == "SERVICO"]
+        revisoes_servico = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            for item in (revisao_itens_servico or [])
+        ]
+        if len({item["item_id"] for item in revisoes_servico}) != len(revisoes_servico):
+            raise ValueError("Revisão de instalação contém itens duplicados.")
+        if {item["item_id"] for item in revisoes_servico} - {item.id for item in servicos_venda}:
+            raise ValueError("Revisão de instalação referencia item que não é serviço desta venda.")
+        revisoes_servico_por_id = {item["item_id"]: item for item in revisoes_servico}
+        fora_detalhes = []
         for item in sorted(pedido.itens, key=lambda linha: linha.id):
             campo = f"itens.{item.id}"
             if item.empresa_id != empresa_id:
@@ -178,6 +216,24 @@ def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabele
                 continue
             if (tipo == "NFSE") != (item.tipo_item == "SERVICO"):
                 fora.append(item.id)
+                if item.tipo_item == "SERVICO":
+                    revisao = revisoes_servico_por_id.get(item.id)
+                    fora_detalhes.append({
+                        "item_id": item.id, "tipo_item": item.tipo_item,
+                        "descricao": item.descricao,
+                        "quantidade": valor(item.quantidade, f"{campo}.quantidade", positivo=True),
+                        "preco_unitario": valor(item.preco_unitario, f"{campo}.preco_unitario"),
+                        "subtotal_comercial": valor(item.subtotal, f"{campo}.subtotal"),
+                        "encaminhamento_revisado": revisao["encaminhamento"] if revisao else None,
+                        "fundamento_revisao": revisao["fundamento"] if revisao else None,
+                    })
+                    if tipo == "NFE" and (
+                        revisao is None or revisao["encaminhamento"] == "PENDENTE"
+                    ):
+                        pendencia(
+                            "CLASSIFICACAO_INSTALACAO_PENDENTE", campo,
+                            "Confirme com o responsável fiscal se a instalação é serviço sujeito a NFS-e ou mercadoria sujeita a NF-e; não será presumido.",
+                        )
                 continue
             produto = None
             cadastro_id = item.servico_id if tipo == "NFSE" else item.produto_id
@@ -249,10 +305,13 @@ def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabele
             pendencia("TOTAIS_REQUEREM_CONCILIACAO", "venda.total_final", "Total da venda difere da soma dos itens. Revisar desconto geral, acréscimos e rateios antes da preparação fiscal; nenhum valor foi recalculado.")
         referencia = {
             "empresa_id": empresa_id, "pedido_id": pedido.id, "tipo": tipo,
+            "parceiro_id": pedido.parceiro_id,
             "estabelecimento_id": estabelecimento_fiscal.id if estabelecimento_fiscal else None,
             "configuracao": cfg.model_dump(mode="json"), "emitente": [nome_emitente, documento_emitente],
             "destinatario": destinatario, "status_venda": pedido.status, "itens": itens,
+            "destinatario_fiscal": destinatario_fiscal_dados,
             "fora_escopo": fora, "total": total, "desconto_venda": pedido.desconto,
+            "revisao_itens_servico": revisoes_servico,
         }
         if analises_catalogo:
             referencia["analises_catalogo"] = analises_catalogo
@@ -266,5 +325,26 @@ def preparar_venda(db, pedido_id, tipo: TipoDocumentoFiscal, tenant, *, estabele
             ambiente_configurado=operacao.ambiente if operacao else None,
             referencia_preparacao=digest, total_comercial_venda=total,
             total_comercial_itens_selecionados=soma, itens=itens,
-            itens_fora_escopo=fora, pendencias=pendencias, limites=LIMITES,
+            itens_fora_escopo=fora, itens_fora_escopo_detalhes=fora_detalhes,
+            destinatario_fiscal=destinatario_fiscal_dados,
+            revisao_itens_servico=revisoes_servico,
+            pendencias=pendencias, limites=LIMITES,
         )
+
+
+def destinatario_para_emissao(db, empresa_id, pedido_id, preparacao):
+    revisado = preparacao.get("destinatario_fiscal")
+    if revisado is not None:
+        return revisado
+    pedido = db.query(PedidoDB).filter_by(id=pedido_id, empresa_id=empresa_id).one_or_none()
+    if pedido is None or pedido.parceiro_id is not None or pedido.cliente_id is None:
+        return None
+    cliente = db.query(ClienteDB).filter_by(
+        id=pedido.cliente_id, empresa_id=empresa_id,
+    ).one_or_none()
+    if cliente is None:
+        return None
+    return {
+        campo: getattr(cliente, campo) for campo in
+        ("id", "nome", "documento", "cep", "logradouro", "numero", "bairro", "cidade", "estado")
+    }

@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -156,6 +157,42 @@ def test_a1_valida_chave_cnpj_cadeia_e_senha(a1):
     for senha, cnpj in [("errada", "11222333000181"), ("senha-sintetica", "00000000000000")]:
         with pytest.raises(ValueError):
             fiscal_crypto.validar_a1(pfx, senha, cnpj)
+
+
+def test_schema_oficial_valida_antes_e_depois_da_assinatura(a1, monkeypatch):
+    from pathlib import Path
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    pasta = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+    xml = gerar_xml_ficticio_nao_assinado()
+    schema_hash = fiscal_crypto.validar_xsd(xml)
+    assert b"Signature" not in xml
+    root = fiscal_crypto.ler_xml(xml)
+    referencia = root.find(f"{{{fiscal_crypto.NFE_NS}}}infNFe").get("Id")
+    assinado = fiscal_crypto.AssinadorA1(a1[0], "senha-sintetica", "11222333000181").assinar(xml, referencia)
+    assert fiscal_crypto.validar_xsd(assinado, assinado=True) == schema_hash
+    with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
+        fiscal_crypto.validar_xsd(xml, assinado=True)
+    with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
+        fiscal_crypto.validar_xsd(xml.replace(b"<mod>55</mod>", b"<mod>99</mod>"))
+
+
+def test_schema_oficial_alterado_falha_fechado(tmp_path, monkeypatch):
+    from pathlib import Path
+    from shutil import copytree
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    origem = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    pasta = copytree(origem, tmp_path / "schema")
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+    (pasta / "nfe_v4.00.xsd").write_bytes(b"alterado")
+    with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
+        fiscal_crypto.validar_xsd(gerar_xml_ficticio_nao_assinado())
 
 
 def test_a1_expirado_recusado(a1):
@@ -357,8 +394,9 @@ def test_rollback_preparacao_nao_afeta_venda(infra):
 
 def test_sem_rotas_transmissao_autorizacao(infra):
     client = infra[-1]
-    for rota in ["transmitir", "autorizar", "cancelar", "danfe"]:
+    for rota in ["transmitir", "autorizar", "cancelar"]:
         assert client.post(f"/fiscal/infra/documentos/1/{rota}").status_code == 404
+    assert client.post("/fiscal/infra/documentos/1/danfe").status_code == 405
     assert "private" not in client.get("/fiscal/infra/estabelecimentos").text.lower()
 
 
@@ -374,7 +412,7 @@ def documento_sintetico(infra, a1):
     """XML intencionalmente mínimo; teste de fluxo não substitui XSD oficial."""
     db, venda, tenant, _, _ = infra
     venda.itens = [venda.itens[0]]
-    venda.total_final = 90
+    venda.total_final = Decimal("90.00")
     from app.models.cliente import ClienteDB
     cliente = db.get(ClienteDB, 1)
     for k, v in {"cep": "01001000", "logradouro": "Rua Sintética", "numero": "1",
@@ -432,6 +470,375 @@ def test_fluxo_validacao_reserva_assinatura_e_download(documento_sintetico):
     with pytest.raises(ValueError, match="preparado"):
         fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))
     assert "XML_ASSINADO" in [e["acao"] for e in fiscal_documentos.historico(db, tenant, doc_id)]
+
+
+def test_certificado_kms_da_empresa_pode_validar_e_assinar(documento_sintetico, a1, monkeypatch):
+    from app.services import fiscal_cofre_a1, fiscal_cofre_a1_repository, fiscal_importacao_a1_empresa
+
+    infra, doc_id, xml = documento_sintetico
+    db, _, tenant, _, _ = infra
+    db.delete(db.query(CertificadoFiscalDB).one())
+    db.flush()
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "importacao_empresa_disponivel", lambda _: True)
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "criar_provedor_kms_empresa", lambda _: object())
+    monkeypatch.setattr(fiscal_cofre_a1_repository, "consultar_envelope_interno", lambda *_: object())
+    monkeypatch.setattr(fiscal_cofre_a1, "abrir_a1_interno", lambda *_: (a1[0], b"senha-sintetica"))
+
+    with patch("app.services.fiscal_documentos.validar_xsd", return_value="a" * 64):
+        assert fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))["status"] == "VALIDADO"
+        assert fiscal_documentos.assinar(db, tenant, doc_id)["status"] == "ASSINADO"
+    row = db.get(DocumentoFiscalDB, doc_id)
+    assert row.certificado_fingerprint == a1[1].fingerprint(hashes.SHA256()).hex()
+    assert row.xml_assinado
+
+
+def test_fluxo_kms_com_schema_oficial_sem_mocks_de_xsd(documento_sintetico, a1, monkeypatch):
+    from pathlib import Path
+    from lxml import etree
+    from app.services import fiscal_cofre_a1, fiscal_cofre_a1_repository, fiscal_importacao_a1_empresa
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, _, _ = infra
+    db.delete(db.query(CertificadoFiscalDB).one())
+    db.flush()
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "importacao_empresa_disponivel", lambda _: True)
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "criar_provedor_kms_empresa", lambda _: object())
+    monkeypatch.setattr(fiscal_cofre_a1_repository, "consultar_envelope_interno", lambda *_: object())
+    monkeypatch.setattr(fiscal_cofre_a1, "abrir_a1_interno", lambda *_: (a1[0], b"senha-sintetica"))
+    pasta = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+
+    root = fiscal_crypto.ler_xml(gerar_xml_ficticio_nao_assinado(
+        quantidade="1.0000", preco_unitario="100.0000", subtotal="100.00"))
+    ns = {"n": fiscal_crypto.NFE_NS}
+    tag = lambda nome: f"{{{fiscal_crypto.NFE_NS}}}{nome}"
+    dest = root.find(".//n:dest", ns)
+    dest.find("n:CPF", ns).tag = tag("CNPJ")
+    dest.find("n:CNPJ", ns).text = "11222333000181"
+    prod = root.find(".//n:det/n:prod", ns)
+    prod.find("n:xProd", ns).text = "Descrição congelada da venda"
+    prod.find("n:NCM", ns).text = "01012100"
+    prod.insert(list(prod).index(prod.find("n:indTot", ns)), etree.Element(tag("vDesc")))
+    prod.find("n:vDesc", ns).text = "10.00"
+    icms = root.find(".//n:det/n:imposto/n:ICMS", ns)
+    icms.remove(icms[0])
+    grupo = etree.SubElement(icms, tag("ICMS00"))
+    for nome, valor in (("orig", "0"), ("CST", "00"), ("modBC", "3"), ("vBC", "100.00"),
+                        ("pICMS", "0.0000"), ("vICMS", "0.00")):
+        etree.SubElement(grupo, tag(nome)).text = valor
+    total = root.find(".//n:ICMSTot", ns)
+    total.find("n:vDesc", ns).text = "10.00"
+    total.find("n:vNF", ns).text = "90.00"
+    xml = etree.tostring(root, encoding="unicode")
+    assert fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))["status"] == "VALIDADO"
+    assert fiscal_documentos.assinar(db, tenant, doc_id)["status"] == "ASSINADO"
+    assert fiscal_crypto.validar_xsd(db.get(DocumentoFiscalDB, doc_id).xml_assinado, assinado=True)
+
+
+def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sintetico, a1, monkeypatch):
+    from pathlib import Path
+    from lxml import etree
+    from app.schemas.fiscal_infra import GerarXmlNfeInput
+    from app.services import fiscal_cofre_a1, fiscal_cofre_a1_repository, fiscal_importacao_a1_empresa
+    from app.services import fiscal_nfe_emissao, fiscal_nfe_geracao
+    from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacaoInconclusivo, interpretar_consulta
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, _, client = infra
+    pasta = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+    raiz = fiscal_crypto.ler_xml(gerar_xml_ficticio_nao_assinado(
+        quantidade="1.0000", preco_unitario="100.0000", subtotal="100.00"))
+    ns = {"n": fiscal_crypto.NFE_NS}
+    tag = lambda nome: f"{{{fiscal_crypto.NFE_NS}}}{nome}"
+    imposto = raiz.find(".//n:imposto", ns)
+    icms = imposto.find("n:ICMS", ns)
+    icms.remove(icms[0])
+    grupo = etree.SubElement(icms, tag("ICMS00"))
+    for nome, valor in (("orig", "0"), ("CST", "00"), ("modBC", "3"), ("vBC", "100.00"),
+                        ("pICMS", "0.0000"), ("vICMS", "0.00")):
+        etree.SubElement(grupo, tag(nome)).text = valor
+    total = raiz.find(".//n:total", ns)
+    total.find("n:ICMSTot/n:vDesc", ns).text = "10.00"
+    total.find("n:ICMSTot/n:vNF", ns).text = "90.00"
+    pag = raiz.find(".//n:pag", ns)
+    pag.find("n:detPag/n:tPag", ns).text = "17"
+    pag.find("n:detPag/n:vPag", ns).text = "90.00"
+    dados = GerarXmlNfeInput(
+        revisao_fiscal_confirmada=True, fundamento_revisao="Revisão exclusivamente sintética da operação",
+        codigo_municipio_destinatario="3550308", indicador_ie_destinatario="9",
+        tipo_operacao="1", destino_operacao="1", finalidade="1", consumidor_final="1",
+        presenca="1", formato_danfe="1", modalidade_frete="9",
+        itens=[{"item_id": 1, "cfop": "5102", "cst_csosn": "00", "origem": "0",
+                "gtin": "SEM GTIN", "gtin_tributavel": "SEM GTIN", "unidade_tributavel": "UN",
+                "quantidade_tributavel": "1.0000", "valor_unitario_tributavel": "100.0000",
+                "imposto_xml": etree.tostring(imposto, encoding="unicode")}],
+        total_xml=etree.tostring(total, encoding="unicode"), pagamento_xml=etree.tostring(pag, encoding="unicode"),
+    )
+    errado = dados.model_copy(update={"itens": [dados.itens[0].model_copy(update={"origem": "1"})]})
+    with pytest.raises(ValueError, match="origem"):
+        fiscal_nfe_geracao.gerar_xml(db, tenant, doc_id, errado)
+    errado = dados.model_copy(update={"total_xml": dados.total_xml.replace("<vProd>100.00</vProd>", "<vProd>99.00</vProd>")})
+    with pytest.raises(ValueError, match="Totais fiscais"):
+        fiscal_nfe_geracao.gerar_xml(db, tenant, doc_id, errado)
+    resposta = client.post(f"/fiscal/infra/documentos/{doc_id}/gerar-xml", json=dados.model_dump(mode="json"))
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.headers["cache-control"] == "no-store"
+    resultado = resposta.json()
+    xml = resultado["xml"]
+    assert "Descrição congelada da venda" in xml
+    assert resultado["xml_sha256"] == hashlib.sha256(xml.encode()).hexdigest()
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == 1
+    assert fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))["status"] == "VALIDADO"
+    assert fiscal_documentos.assinar(db, tenant, doc_id)["status"] == "ASSINADO"
+    db.commit()
+    from app.services import fiscal_service
+    registro = db.get(DocumentoFiscalDB, doc_id)
+    atual = fiscal_service.preparar_venda(db, 1, "NFE", tenant,
+        estabelecimento_fiscal=fiscal_infra.estabelecimento(db, tenant, registro.estabelecimento_id)).model_dump(mode="json")
+    assert atual == registro.snapshot["venda"], [(k, atual[k], registro.snapshot["venda"][k]) for k in atual if atual[k] != registro.snapshot["venda"][k]]
+    bloqueado = client.post(f"/fiscal/infra/documentos/{doc_id}/emitir-homologacao")
+    assert bloqueado.status_code == 503
+    assert client.get(f"/fiscal/infra/documentos/{doc_id}/danfe").status_code == 409
+    db.delete(db.query(CertificadoFiscalDB).one())
+    db.commit()
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "importacao_empresa_disponivel", lambda _: True)
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "criar_provedor_kms_empresa", lambda _: object())
+    monkeypatch.setattr(fiscal_cofre_a1_repository, "consultar_envelope_interno", lambda *_: object())
+    monkeypatch.setattr(fiscal_cofre_a1, "abrir_a1_interno", lambda *_: (a1[0], b"senha-sintetica"))
+    monkeypatch.setattr(fiscal_nfe_emissao, "_disponivel", lambda _: True)
+    monkeypatch.setattr(fiscal_nfe_emissao, "consulta_status_disponivel", lambda _: True)
+    monkeypatch.setattr(fiscal_nfe_emissao, "_contexto_tls", lambda *_: object())
+    with patch.object(fiscal_nfe_emissao, "autorizar_homologacao_sp",
+                      side_effect=RetornoAutorizacaoInconclusivo("timeout")) as enviar:
+        registro.ambiente = "PRODUCAO"
+        db.flush()
+        assert client.post(f"/fiscal/infra/documentos/{doc_id}/emitir-homologacao").status_code == 409
+        registro.ambiente = "HOMOLOGACAO"
+        db.flush()
+        enviar.assert_not_called()
+        resultado = client.post(f"/fiscal/infra/documentos/{doc_id}/emitir-homologacao")
+        assert resultado.status_code == 200, resultado.text
+        assert resultado.json()["status"] == "INCONCLUSIVA"
+        assert client.get(f"/fiscal/infra/documentos/{doc_id}/danfe").status_code == 409
+        assert client.post(f"/fiscal/infra/documentos/{doc_id}/emitir-homologacao").json()["status"] == "INCONCLUSIVA"
+        enviar.assert_called_once()
+
+    row = db.get(DocumentoFiscalDB, doc_id)
+    assinado = fiscal_crypto.ler_xml(row.xml_assinado)
+    ds = {"ds": fiscal_crypto.DS_NS}
+    digest = assinado.findtext("ds:Signature/ds:SignedInfo/ds:Reference/ds:DigestValue", namespaces=ds)
+    resposta = f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+      <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>2</tpAmb><cStat>100</cStat>
+      <xMotivo>Autorizado o uso da NF-e</xMotivo><chNFe>{row.chave}</chNFe>
+      <protNFe versao="4.00"><infProt><tpAmb>2</tpAmb><verAplic>SP_TESTE</verAplic>
+      <chNFe>{row.chave}</chNFe><dhRecbto>2026-12-10T10:00:00-03:00</dhRecbto>
+      <nProt>135261000000001</nProt><digVal>{digest}</digVal><cStat>100</cStat>
+      <xMotivo>Autorizado o uso da NF-e</xMotivo></infProt></protNFe></retConsSitNFe>
+      </Body></Envelope>""".encode()
+    consulta = interpretar_consulta(resposta, row.chave)
+    with patch.object(fiscal_nfe_emissao, "consultar_homologacao_sp", return_value=consulta) as consultar:
+        result = client.post(f"/fiscal/infra/documentos/{doc_id}/consultar-homologacao")
+        assert result.status_code == 200, result.text
+        assert result.json()["status"] == "AUTORIZADA"
+        assert client.post(f"/fiscal/infra/documentos/{doc_id}/consultar-homologacao").json()["status"] == "AUTORIZADA"
+        consultar.assert_called_once()
+    download = client.get(f"/fiscal/infra/documentos/{doc_id}/xml-autorizado")
+    assert download.status_code == 200 and b"nfeProc" in download.content
+    danfe = client.get(f"/fiscal/infra/documentos/{doc_id}/danfe")
+    assert danfe.status_code == 200, danfe.text
+    assert danfe.headers["content-type"] == "application/pdf"
+    assert danfe.headers["cache-control"] == "no-store"
+    assert danfe.content.startswith(b"%PDF-")
+    from app.models.fiscal import EmissaoFiscalDB
+    emissao = db.query(EmissaoFiscalDB).filter_by(documento_id=doc_id).one()
+    protocolo = emissao.protocolo
+    emissao.protocolo = "135261000000002"
+    db.flush()
+    assert client.get(f"/fiscal/infra/documentos/{doc_id}/danfe").status_code == 409
+    emissao.protocolo = protocolo
+    original = emissao.xml_autorizado
+    alterado = original.replace(b"5102", b"5103", 1)
+    assert alterado != original
+    emissao.xml_autorizado = alterado
+    db.flush()
+    assert client.get(f"/fiscal/infra/documentos/{doc_id}/danfe").status_code == 409
+    emissao.xml_autorizado = original
+    db.flush()
+    detalhe = client.get(f"/fiscal/infra/documentos/{doc_id}").json()
+    assert detalhe["status"] == "AUTORIZADO" and detalhe["autorizado"] is True
+    assert fiscal_crypto.validar_xsd(download.content, processado=True)
+    proc = fiscal_crypto.ler_xml(download.content)
+    XMLVerifier().verify(
+        etree.tostring(proc[0]), x509_cert=a1[1].public_bytes(serialization.Encoding.PEM),
+        expect_config=SignatureConfiguration(signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
+                                             digest_algorithms=frozenset([DigestAlgorithm.SHA1]),
+                                             expect_references=1, location="./"), id_attribute="Id",
+    )
+    from sqlalchemy.exc import IntegrityError
+    outra = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=1, estabelecimento_id=row.estabelecimento_id, idempotencia="outra-emissao-mesma-venda",
+    ))
+    db.add(EmissaoFiscalDB(empresa_id=1, documento_id=outra["id"], pedido_id=1,
+                          ambiente="HOMOLOGACAO", status="INCONCLUSIVA"))
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+@pytest.mark.parametrize("codigo, esperado", [
+    ("297", "REJEITADA"), ("204", "INCONCLUSIVA"), ("105", "INCONCLUSIVA"),
+    ("301", "REJEITADA"), ("302", "REJEITADA"), ("999", "INCONCLUSIVA"),
+])
+def test_retorno_rejeicao_e_duplicidade_nao_autorizam(documento_sintetico, codigo, esperado):
+    from app.models.fiscal import EmissaoFiscalDB
+    from app.services import fiscal_nfe_emissao
+    from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacao
+
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, *_ = infra
+    row = db.get(DocumentoFiscalDB, doc_id)
+    emissao = EmissaoFiscalDB(empresa_id=1, documento_id=doc_id, pedido_id=1,
+                              ambiente="HOMOLOGACAO", status="INCONCLUSIVA")
+    db.add(emissao)
+    db.flush()
+    retorno = RetornoAutorizacao("104", "Lote processado", codigo, "Resposta sintética",
+                                  None, None, b"<retorno/>")
+    resultado = fiscal_nfe_emissao._registrar(db, tenant, emissao.id, row, retorno, consulta=False)
+    assert resultado["status"] == esperado and resultado["autorizado"] is False
+    assert resultado["codigo_sefaz"] == codigo
+    assert resultado["aviso"]
+    assert infra[-1].get(f"/fiscal/infra/documentos/{doc_id}/danfe").status_code == 409
+
+
+def test_destinatario_revenda_revisado_sem_alterar_total_ou_comissao(documento_sintetico):
+    from app.schemas.fiscal_infra import DestinatarioFiscalInput, PrepararDocumentoInput
+
+    infra, documento_id, _ = documento_sintetico
+    db, venda, tenant, _, client = infra
+    anterior = db.get(DocumentoFiscalDB, documento_id)
+    venda.parceiro_id = 1
+    venda.valor_parceiro = Decimal("12.00")
+    db.commit()
+    destinatario = DestinatarioFiscalInput(
+        nome="Destinatário sintético", documento="11222333000181",
+        logradouro="Rua Teste", numero="10", bairro="Centro", cidade="São Paulo",
+        estado="SP", cep="01001-000", codigo_municipio="3550308",
+        indicador_ie="9",
+    )
+    pendente = client.get(
+        f"/fiscal/vendas/1/preparacao?tipo_documento=NFE&estabelecimento_id={anterior.estabelecimento_id}"
+    ).json()
+    assert any(p["codigo"] == "DESTINATARIO_REQUER_ESCOLHA" for p in pendente["pendencias"])
+    resposta = client.post("/fiscal/vendas/1/preparacao", json={
+        "tipo_documento": "NFE", "estabelecimento_id": anterior.estabelecimento_id,
+        "destinatario_fiscal": destinatario.model_dump(mode="json"),
+    })
+    assert resposta.status_code == 200, resposta.text
+    preparada = resposta.json()
+    assert preparada["destinatario_fiscal"]["documento"] == "11222333000181"
+    assert "DESTINATARIO_REQUER_ESCOLHA" not in {p["codigo"] for p in preparada["pendencias"]}
+    criada = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=1, estabelecimento_id=anterior.estabelecimento_id, tipo="NFE",
+        idempotencia="documento-revenda-sintetico-0002",
+        referencia_preparacao=preparada["referencia_preparacao"],
+        destinatario_fiscal=destinatario,
+    ))
+    salva = db.get(DocumentoFiscalDB, criada["id"])
+    assert salva.snapshot["venda"]["destinatario_fiscal"]["documento"] == "11222333000181"
+    assert venda.total_final == Decimal("90.00") and venda.valor_parceiro == Decimal("12.00")
+
+
+def test_revisao_instalacao_persistida_sem_presumir_tributacao(infra):
+    from app.schemas.fiscal_infra import PrepararDocumentoInput, RevisaoItemServicoInput
+    from app.services import fiscal_infra as service_infra, fiscal_service
+
+    db, venda, tenant, _, _ = infra
+    pendente = fiscal_service.preparar_venda(db, 1, "NFE", tenant)
+    assert [item.item_id for item in pendente.itens_fora_escopo_detalhes] == [2]
+    assert any(p.codigo == "CLASSIFICACAO_INSTALACAO_PENDENTE" for p in pendente.pendencias)
+    revisao = RevisaoItemServicoInput(
+        item_id=2, encaminhamento="SERVICO_NFSE",
+        fundamento="Encaminhado ao responsável para validar a incidência municipal.",
+    )
+    conferida = fiscal_service.preparar_venda(
+        db, 1, "NFE", tenant, revisao_itens_servico=[revisao],
+    )
+    assert conferida.itens_fora_escopo == [2]
+    assert conferida.itens_fora_escopo_detalhes[0].encaminhamento_revisado == "SERVICO_NFSE"
+    assert not any(p.codigo == "CLASSIFICACAO_INSTALACAO_PENDENTE" for p in conferida.pendencias)
+    assert conferida.total_comercial_venda == Decimal("140.00")
+    assert venda.total_final == Decimal("140.00")
+    estabelecimento_id = est(infra)
+    estabelecimento = service_infra.estabelecimento(db, tenant, estabelecimento_id)
+    revisao_atualizada = fiscal_service.preparar_venda(
+        db, 1, "NFE", tenant, estabelecimento_fiscal=estabelecimento,
+        revisao_itens_servico=[revisao],
+    )
+    criada = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=1, estabelecimento_id=estabelecimento_id, tipo="NFE",
+        idempotencia="revisao-instalacao-sintetica-0001",
+        referencia_preparacao=revisao_atualizada.referencia_preparacao,
+        revisao_itens_servico=[revisao],
+    ))
+    snapshot = db.get(DocumentoFiscalDB, criada["id"]).snapshot["venda"]
+    assert snapshot["revisao_itens_servico"][0]["encaminhamento"] == "SERVICO_NFSE"
+    assert snapshot["itens_fora_escopo"] == [2]
+    assert snapshot["total_comercial_venda"] == "140.00"
+
+
+def test_reemissao_restrita_a_rejeicao_corrigivel(documento_sintetico):
+    from app.models.fiscal import EmissaoFiscalDB
+    from app.schemas.fiscal_infra import PrepararDocumentoInput
+
+    infra, documento_id, _ = documento_sintetico
+    db, _, tenant, *_ = infra
+    anterior = db.get(DocumentoFiscalDB, documento_id)
+    anterior.status = "ASSINADO"
+    db.add(EmissaoFiscalDB(
+        empresa_id=anterior.empresa_id, documento_id=anterior.id,
+        pedido_id=anterior.pedido_id, ambiente=anterior.ambiente,
+        status="REJEITADA", codigo_sefaz="297", resposta_xml=b"<retorno/>",
+    ))
+    db.commit()
+    nova = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=anterior.pedido_id, estabelecimento_id=anterior.estabelecimento_id,
+        tipo="NFE", idempotencia="reemissao-corrigivel-sintetica-0002",
+        referencia_preparacao=anterior.snapshot["venda"]["referencia_preparacao"],
+        reemitir_documento_id=anterior.id,
+        fundamento_reemissao="Assinatura revisada e causa técnica corrigida para o novo envio.",
+    ))
+    assert nova["reemitido_de_documento_id"] == anterior.id
+    salva = db.get(DocumentoFiscalDB, nova["id"])
+    assert salva.snapshot["reemissao"]["documento_anterior_id"] == anterior.id
+    with pytest.raises(ValueError, match="Já existe documento de reemissão"):
+        fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+            pedido_id=anterior.pedido_id, estabelecimento_id=anterior.estabelecimento_id,
+            tipo="NFE", idempotencia="reemissao-corrigivel-sintetica-0003",
+            referencia_preparacao=anterior.snapshot["venda"]["referencia_preparacao"],
+            reemitir_documento_id=anterior.id,
+            fundamento_reemissao="Uma segunda reemissão duplicada deve permanecer bloqueada.",
+        ))
+
+
+def test_certificado_kms_nao_serve_estabelecimento_de_outro_cnpj(infra, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import fiscal_cofre_a1_repository, fiscal_importacao_a1_empresa
+
+    db, _, tenant, _, _ = infra
+    monkeypatch.setattr(fiscal_importacao_a1_empresa, "importacao_empresa_disponivel", lambda _: True)
+    monkeypatch.setattr(
+        fiscal_cofre_a1_repository, "consultar_envelope_interno",
+        lambda *_: pytest.fail("Não deve abrir certificado de outro CNPJ"),
+    )
+    with pytest.raises(ValueError, match="CNPJ"):
+        fiscal_infra.abrir_certificado_kms_empresa(db, tenant, SimpleNamespace(empresa_id=1, cnpj="00000000000000"))
 
 
 @pytest.mark.parametrize("antigo,novo", [

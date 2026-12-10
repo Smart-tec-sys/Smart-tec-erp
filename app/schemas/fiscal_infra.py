@@ -5,6 +5,27 @@ from pydantic import Field
 from app.schemas.fiscal import ConfiguracaoFiscal, DadosFiscais
 
 
+class RevisaoItemServicoInput(DadosFiscais):
+    item_id: int = Field(gt=0)
+    encaminhamento: Literal["PENDENTE", "MERCADORIA_NFE", "SERVICO_NFSE"]
+    fundamento: str = Field(min_length=20, max_length=2000)
+
+
+class DestinatarioFiscalInput(DadosFiscais):
+    nome: str = Field(min_length=2, max_length=255)
+    documento: str = Field(min_length=11, max_length=18)
+    logradouro: str = Field(min_length=1, max_length=255)
+    numero: str = Field(min_length=1, max_length=30)
+    bairro: str = Field(min_length=1, max_length=100)
+    cidade: str = Field(min_length=1, max_length=100)
+    estado: str = Field(pattern=r"^[A-Z]{2}$")
+    cep: str = Field(pattern=r"^[0-9]{5}-?[0-9]{3}$")
+    complemento: str | None = Field(default=None, max_length=150)
+    codigo_municipio: str = Field(pattern=r"^[0-9]{7}$")
+    indicador_ie: Literal["1", "2", "9"]
+    inscricao_estadual: str | None = Field(default=None, min_length=2, max_length=14)
+
+
 class EstabelecimentoInput(DadosFiscais):
     cnpj: str = Field(pattern=r"^[0-9]{14}$")
     nome: str = Field(min_length=2, max_length=255)
@@ -40,6 +61,17 @@ class PrepararDocumentoInput(DadosFiscais):
     tipo: Literal["NFE", "NFCE"] = "NFE"
     idempotencia: str = Field(min_length=16, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
     referencia_preparacao: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    destinatario_fiscal: DestinatarioFiscalInput | None = None
+    revisao_itens_servico: list[RevisaoItemServicoInput] = Field(default_factory=list, max_length=990)
+    reemitir_documento_id: int | None = Field(default=None, gt=0)
+    fundamento_reemissao: str | None = Field(default=None, min_length=20, max_length=2000)
+
+
+class PrepararVendaFiscalInput(DadosFiscais):
+    tipo_documento: Literal["NFE", "NFSE", "NFCE"] = "NFE"
+    estabelecimento_id: int = Field(gt=0)
+    destinatario_fiscal: DestinatarioFiscalInput | None = None
+    revisao_itens_servico: list[RevisaoItemServicoInput] = Field(default_factory=list, max_length=990)
 
 
 class ValidarXmlInput(DadosFiscais):
@@ -55,6 +87,34 @@ class TributacaoItemRevisada(DadosFiscais):
     cfop: str = Field(pattern=r"^[1-7][0-9]{3}$")
     cst_csosn: str = Field(pattern=r"^([0-9]{2}|[0-9]{3})$")
     origem: str = Field(pattern=r"^[0-8]$")
+
+
+class ItemXmlNfeRevisado(TributacaoItemRevisada):
+    gtin: str = Field(min_length=8, max_length=14)
+    gtin_tributavel: str = Field(min_length=8, max_length=14)
+    unidade_tributavel: str = Field(min_length=1, max_length=6)
+    quantidade_tributavel: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,4})?$")
+    valor_unitario_tributavel: str = Field(pattern=r"^[0-9]{1,11}(\.[0-9]{1,10})?$")
+    imposto_xml: str = Field(min_length=20, max_length=100000)
+
+
+class GerarXmlNfeInput(DadosFiscais):
+    revisao_fiscal_confirmada: Literal[True]
+    fundamento_revisao: str = Field(min_length=20, max_length=2000)
+    codigo_municipio_destinatario: str = Field(pattern=r"^[0-9]{7}$")
+    indicador_ie_destinatario: Literal["1", "2", "9"]
+    ie_destinatario: str | None = Field(default=None, min_length=2, max_length=14)
+    tipo_operacao: Literal["0", "1"]
+    destino_operacao: Literal["1", "2"]
+    finalidade: Literal["1", "2", "3", "4"]
+    consumidor_final: Literal["0", "1"]
+    presenca: Literal["0", "1", "2", "3", "4", "5", "9"]
+    intermediador: Literal["0", "1"] | None = None
+    formato_danfe: Literal["1", "2"]
+    modalidade_frete: Literal["0", "1", "2", "3", "4", "9"]
+    itens: list[ItemXmlNfeRevisado] = Field(min_length=1, max_length=990)
+    total_xml: str = Field(min_length=20, max_length=100000)
+    pagamento_xml: str = Field(min_length=20, max_length=100000)
 
 
 ValidarXmlInput.model_rebuild()

@@ -1,6 +1,7 @@
 """Persistência fiscal isolada; transação pertence à rota/chamador."""
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import inspect
@@ -126,7 +127,14 @@ def status_certificado(db, tenant, identificador):
     row = db.query(CertificadoFiscalDB).filter_by(empresa_id=est.empresa_id,
                                                  estabelecimento_id=est.id).one_or_none()
     if row is None:
-        return {"situacao": "AUSENTE"}
+        pacote = abrir_certificado_kms_empresa(db, tenant, est)
+        if pacote is None:
+            return {"situacao": "AUSENTE"}
+        pfx, senha = pacote
+        _, cert, _ = validar_a1(pfx, senha, est.cnpj)
+        from cryptography.hazmat.primitives import hashes
+        return {"situacao": "VALIDO", "valido_ate": cert.not_valid_after_utc,
+                "fingerprint": cert.fingerprint(hashes.SHA256()).hex()}
     validade = row.valido_ate.replace(tzinfo=timezone.utc) if row.valido_ate.tzinfo is None else row.valido_ate
     if validade <= datetime.now(timezone.utc):
         return {"situacao": "EXPIRADO", "valido_ate": validade}
@@ -135,3 +143,23 @@ def status_certificado(db, tenant, identificador):
     pacote = json.loads(cofre.abrir(row.envelope, contexto_certificado(est)))
     validar_a1(base64.b64decode(pacote["pfx"], validate=True), pacote["senha"], est.cnpj)
     return {"situacao": "VALIDO", "valido_ate": validade, "fingerprint": row.fingerprint}
+
+
+def abrir_certificado_kms_empresa(db, tenant, est):
+    from app.services.fiscal_cofre_a1 import CofreIndisponivel, abrir_a1_interno
+    from app.services.fiscal_cofre_a1_repository import consultar_envelope_interno
+    from app.services.fiscal_importacao_a1_empresa import criar_provedor_kms_empresa, importacao_empresa_disponivel
+
+    if not importacao_empresa_disponivel(tenant):
+        return None
+    empresa = db.query(EmpresaDB).filter_by(id=est.empresa_id, status="ATIVA").one()
+    if re.sub(r"\D", "", empresa.documento or "") != est.cnpj:
+        raise ValueError("Certificado da empresa não corresponde ao CNPJ do estabelecimento.")
+    envelope = consultar_envelope_interno(db, tenant)
+    if envelope is None:
+        return None
+    try:
+        pfx, senha = abrir_a1_interno(est.empresa_id, envelope, criar_provedor_kms_empresa(est.empresa_id))
+        return pfx, senha.decode("utf-8")
+    except (CofreIndisponivel, UnicodeDecodeError) as exc:
+        raise InfraFiscalIndisponivel("Não foi possível abrir o certificado no cofre KMS.") from exc

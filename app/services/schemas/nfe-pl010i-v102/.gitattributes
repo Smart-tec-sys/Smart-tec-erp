@@ -1,0 +1,2 @@
+*.xsd -text -whitespace
+manifest.json -text -whitespace

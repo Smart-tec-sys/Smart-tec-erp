@@ -8,13 +8,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.fiscal import EstabelecimentoFiscalDB
+from app.models.fiscal import EmissaoFiscalDB, EstabelecimentoFiscalDB
 from app.schemas.fiscal_infra import (
-    AprovarNcmInput, CaracteristicasNcm, EstabelecimentoInput, NumeracaoInput,
+    AprovarNcmInput, CaracteristicasNcm, EstabelecimentoInput, GerarXmlNfeInput, NumeracaoInput,
     PrepararDocumentoInput, ValidarXmlInput,
 )
-from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm
+from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_geracao
 from app.services.fiscal_crypto import InfraFiscalIndisponivel
+from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacaoInconclusivo
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 
@@ -75,6 +76,9 @@ def executar(db: Session, tenant: TenantContext, acao: Callable[[], T], escrita=
     except InfraFiscalIndisponivel as exc:
         db.rollback()
         raise HTTPException(503, str(exc)) from exc
+    except RetornoAutorizacaoInconclusivo as exc:
+        db.rollback()
+        raise HTTPException(502, "Retorno SEFAZ inconclusivo. Consulte a chave; não retransmita.") from exc
     except (ValueError, IntegrityError) as exc:
         db.rollback()
         # Erros SQL contêm parâmetros; não devolver detalhes ao navegador.
@@ -168,9 +172,46 @@ def validar(documento_id: int, dados: ValidarXmlInput, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.validar(db, tenant, documento_id, dados), True)
 
 
+@router.post("/infra/documentos/{documento_id}/gerar-xml")
+def gerar_xml(documento_id: int, dados: GerarXmlNfeInput, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_geracao.gerar_xml(db, tenant, documento_id, dados))
+
+
 @router.post("/infra/documentos/{documento_id}/assinar")
 def assinar(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.assinar(db, tenant, documento_id), True)
+
+
+@router.get("/infra/documentos/{documento_id}/emissao")
+def estado_emissao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.consultar_estado(db, tenant, documento_id))
+
+
+@router.post("/infra/documentos/{documento_id}/emitir-homologacao")
+def emitir_homologacao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.transmitir(db, tenant, documento_id))
+
+
+@router.post("/infra/documentos/{documento_id}/consultar-homologacao")
+def consultar_homologacao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.consultar(db, tenant, documento_id))
+
+
+@router.get("/infra/documentos/{documento_id}/xml-autorizado")
+def xml_autorizado(documento_id: int, db: Db, tenant: Tenant):
+    def obter():
+        row = fiscal_documentos.documento(db, tenant, documento_id)
+        fiscal_nfe_emissao._exigir_tabela(db)
+        emissao = db.query(EmissaoFiscalDB).filter_by(
+            empresa_id=row.empresa_id, documento_id=row.id, status="AUTORIZADA",
+        ).one_or_none()
+        if emissao is None or not emissao.xml_autorizado:
+            raise ValueError("Não há XML autorizado para este documento.")
+        return Response(emissao.xml_autorizado, media_type="application/xml", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="nfe-{row.id}-homologacao-autorizada.xml"',
+        })
+    return executar(db, tenant, obter)
 
 
 @router.get("/infra/documentos/{documento_id}/xml")
@@ -182,4 +223,15 @@ def xml(documento_id: int, db: Db, tenant: Tenant):
         return Response(row.xml_assinado, media_type="application/xml",
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                                  "Content-Disposition": f'attachment; filename="nfe-{row.id}-assinado-nao-autorizado.xml"'})
+    return executar(db, tenant, obter)
+
+
+@router.get("/infra/documentos/{documento_id}/danfe")
+def danfe(documento_id: int, db: Db, tenant: Tenant):
+    def obter():
+        pdf = fiscal_nfe_danfe.gerar(db, tenant, documento_id)
+        return Response(pdf, media_type="application/pdf", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="danfe-{documento_id}-homologacao.pdf"',
+        })
     return executar(db, tenant, obter)

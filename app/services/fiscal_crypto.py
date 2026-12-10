@@ -131,7 +131,33 @@ def ler_xml(xml: bytes):
         raise ValueError("XML fiscal malformado.") from exc
 
 
-def validar_xsd(xml: bytes, assinado=False):
+def _assinatura_estrutural_temporaria(root):
+    if root.tag != f"{{{NFE_NS}}}NFe" or root.findall(f".//{{{DS_NS}}}Signature"):
+        raise ValueError("A validação preliminar exige NF-e sem assinatura.")
+    infos = root.findall(f"{{{NFE_NS}}}infNFe")
+    if len(infos) != 1 or not re.fullmatch(r"NFe[0-9]{44}", infos[0].get("Id", "")):
+        raise ValueError("Identificador de NF-e inválido.")
+    assinatura = etree.fromstring(f"""<ds:Signature xmlns:ds="{DS_NS}">
+      <ds:SignedInfo>
+        <ds:CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+        <ds:SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"/>
+        <ds:Reference URI="#{infos[0].get("Id")}">
+          <ds:Transforms>
+            <ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
+            <ds:Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+          </ds:Transforms>
+          <ds:DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>
+          <ds:DigestValue>AA==</ds:DigestValue>
+        </ds:Reference>
+      </ds:SignedInfo>
+      <ds:SignatureValue>AA==</ds:SignatureValue>
+      <ds:KeyInfo><ds:X509Data><ds:X509Certificate>AA==</ds:X509Certificate></ds:X509Data></ds:KeyInfo>
+    </ds:Signature>""".encode())
+    root.append(assinatura)
+    return root
+
+
+def validar_xsd(xml: bytes, assinado=False, processado=False):
     pasta = os.getenv("FISCAL_NFE_SCHEMA_DIR")
     if not pasta:
         raise InfraFiscalIndisponivel("Pacote XSD oficial versionado não configurado.")
@@ -144,7 +170,7 @@ def validar_xsd(xml: bytes, assinado=False):
         if not manifest["origem"].startswith(("https://www.nfe.fazenda.gov.br/", "https://dfe-portal.svrs.rs.gov.br/")):
             raise ValueError("Origem XSD não oficial")
         arquivos = manifest["arquivos"]
-        principal = manifest["principal_assinado" if assinado else "principal"]
+        principal = manifest["principal_processado" if processado else "principal_assinado" if assinado else "principal"]
         if principal not in arquivos or not manifest["versao"]:
             raise ValueError("Manifesto incompleto")
         for nome, sha in arquivos.items():
@@ -154,7 +180,15 @@ def validar_xsd(xml: bytes, assinado=False):
 
         class ResolverLocal(etree.Resolver):
             def resolve(self, url, pubid, context):
-                path = Path(url).resolve()
+                from urllib.parse import urlsplit
+                from urllib.request import url2pathname
+                if url.startswith("file:"):
+                    partes = urlsplit(url)
+                    if partes.netloc:
+                        raise ValueError("Dependência XSD remota não permitida")
+                    path = Path(url2pathname(partes.path)).resolve()
+                else:
+                    path = Path(url).resolve()
                 if not path.is_relative_to(diretorio) or path.relative_to(diretorio).as_posix() not in arquivos:
                     raise ValueError("Dependência XSD fora do manifesto")
                 return self.resolve_filename(str(path), context)
@@ -162,7 +196,13 @@ def validar_xsd(xml: bytes, assinado=False):
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
         parser.resolvers.add(ResolverLocal())
         schema = etree.XMLSchema(etree.parse(str(diretorio / principal), parser))
-        schema.assertValid(ler_xml(xml))
+        root = ler_xml(xml)
+        if not assinado and not processado and manifest.get("validacao_pre_assinatura") == "assinatura_estrutural_temporaria":
+            # A assinatura sintética existe somente na cópia em memória para validar o leiaute.
+            if principal != manifest["principal_assinado"]:
+                raise ValueError("Schema preliminar incompatível.")
+            root = _assinatura_estrutural_temporaria(root)
+        schema.assertValid(root)
     except (OSError, KeyError, TypeError, ValueError, etree.LxmlError) as exc:
         raise InfraFiscalIndisponivel("XML/pacote XSD inválido ou não conferido. Nenhum documento autorizado.") from exc
     return hashlib.sha256(manifest_bytes).hexdigest()
