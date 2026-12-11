@@ -40,7 +40,21 @@ export function CertificadoDigitalPage() {
     </header>
     <section className="fiscal-v1-panel">
       <h2>Certificado A1</h2>
-      {laboratorioAtivo ? <FiscalA1Laboratorio /> : <>
+      {laboratorioAtivo ? <>
+        <p>Ambiente exclusivo de testes.</p>
+        {session?.empresas
+          .filter(empresa => empresa.id !== EMPRESA_LAB_A1)
+          .map(empresa => <button
+            key={empresa.id}
+            className="fiscal-v1-add"
+            type="button"
+            onClick={() => {
+              setEmpresaId(empresa.id)
+              window.location.reload()
+            }}
+          >Voltar à empresa #{empresa.id}</button>)}
+        <FiscalA1Laboratorio />
+      </> : <>
         {!podeGerenciar && <p>O proprietário ou administrador da empresa pode gerenciar o certificado.</p>}
         {podeGerenciar && !status && !erro && <p role="status">Consultando certificado…</p>}
         {podeGerenciar && erro && <p className="fiscal-v1-error" role="alert">{erro}</p>}
