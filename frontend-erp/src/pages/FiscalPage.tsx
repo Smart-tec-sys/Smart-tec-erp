@@ -262,7 +262,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
         onClick={()=>{void selectProduct(p.id);setQuery(p.nome)}}>{p.nome} · #{p.id}</button>)}</div>}
       {selectedId!==null&&<><p className="fiscal-v1-muted">Produto selecionado: #{selectedId}</p>
         <div className="fiscal-v1-grid">{productFields.map(field=><label key={field.id}>
-          <span>{field.label}</span><input disabled={loading||saving||!canEdit} value={product[field.id as keyof FiscalProdutoDados]||''}
+          <span>{field.label}</span><input disabled={loading||saving||!canEdit} value={product[field.id as keyof FiscalProdutoDados]??''}
             onChange={e=>setProduct(v=>({...v,[field.id]:e.target.value||null}))}/>
         </label>)}</div>
         <button type="button" className="fiscal-v1-save" disabled={loading||saving||!canEdit} onClick={saveProduct}>{saving?'Salvando...':'Salvar classificação fiscal'}</button>
