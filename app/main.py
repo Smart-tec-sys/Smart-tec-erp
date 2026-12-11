@@ -51,6 +51,52 @@ async def lifespan(app: FastAPI):
         get_commercial_mode_setting()
     )
     try:
+        import os
+
+        if (
+            os.getenv("SMARTTEC_ENV") == "staging"
+            and os.getenv("SMARTTEC_AUTH_MODE") == "authenticated"
+            and os.getenv("SMARTTEC_FISCAL_A1_SMOKE_TEST") == "1"
+            and os.getenv("SMARTTEC_FISCAL_HOMOLOGACAO_ENVIO") == "0"
+            and os.getenv("SMARTTEC_FISCAL_A1_IMPORTACAO_EMPRESA") == "0"
+        ):
+            try:
+                import secrets
+                import hmac
+                from app.services.fiscal_kms_lambda import (
+                    lambda_configurado,
+                    criar_provedor_kms_via_lambda,
+                )
+
+                empresa_id = 1
+
+                if not lambda_configurado(empresa_id):
+                    raise RuntimeError("Configuracao Lambda invalida")
+
+                print("COFRE_A1_CONFIGURACAO_OK", flush=True)
+
+                provedor = criar_provedor_kms_via_lambda(empresa_id)
+                amostra = secrets.token_bytes(32)
+                contexto = b"smarttec:a1:tenant:1:v1"
+
+                chave, envelope = provedor.envelopar(
+                    amostra, contexto=contexto
+                )
+
+                print("COFRE_A1_CRIPTOGRAFIA_OK", flush=True)
+
+                recuperado = provedor.desenvelopar(
+                    chave, envelope, contexto=contexto
+                )
+
+                if not hmac.compare_digest(amostra, recuperado):
+                    raise RuntimeError("Integridade invalida")
+
+                print("COFRE_A1_VALIDADO", flush=True)
+
+            except Exception:
+                print("COFRE_A1_TESTE_FALHOU", flush=True)
+
         yield
     finally:
         app.state.integracao_comercial.encerrar()
