@@ -107,5 +107,14 @@ def consultar_status_sefaz_sp(db, tenant) -> dict:
         raise HTTPException(422, "Não foi possível usar o A1 cadastrado para autenticar a consulta.") from None
     try:
         return _consultar(contexto)
-    except (URLError, OSError, ValueError, etree.XMLSyntaxError):
+    except (URLError, OSError, ValueError, etree.XMLSyntaxError) as exc:
+        import logging
+        motivo = getattr(exc, "reason", exc)
+        logging.getLogger(__name__).warning(
+            "SEFAZ_STATUS_FALHA tipo=%s causa=%s codigo_http=%s codigo_tls=%s",
+            type(exc).__name__,
+            type(motivo).__name__,
+            getattr(exc, "code", None),
+            getattr(motivo, "verify_code", None),
+        )
         raise HTTPException(502, "A consulta de status da SEFAZ-SP falhou em homologação.") from None
