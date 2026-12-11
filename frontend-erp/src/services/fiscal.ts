@@ -229,3 +229,18 @@ export const importarFiscalA1Laboratorio = (arquivo: File, senha: string) =>
 
 export const importarFiscalA1Empresa = (arquivo: File, senha: string, empresaId: number) =>
   importarCertificadoA1('/fiscal/cadastros/certificado-a1/importar', arquivo, senha, empresaId)
+
+
+export type FiscalStatusSefazSP = {
+  tpAmb: 2
+  cStat: number
+  xMotivo: string
+}
+
+export const consultarStatusSefazSP = (empresaId: number) =>
+  fiscalRequest<FiscalStatusSefazSP>(
+    '/fiscal/cadastros/nfe/homologacao/sp/status-servico',
+    'POST',
+    undefined,
+    empresaId,
+  )

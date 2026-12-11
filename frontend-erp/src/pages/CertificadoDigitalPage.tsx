@@ -1,3 +1,4 @@
+import { consultarStatusSefazSP } from '../services/fiscal'
 import { useEffect, useState } from 'react'
 import { useAuthSession } from '../components/AuthGate'
 import { setEmpresaId } from '../services/auth'
@@ -64,6 +65,24 @@ export function CertificadoDigitalPage() {
               importarArquivo={(arquivo, senha) => importarFiscalA1Empresa(arquivo, senha, status.empresa_id)}
             />
           : <p>A importação do certificado da empresa ainda não está disponível.</p>)}
+        {podeGerenciar && status?.certificado_armazenado && status.importacao_habilitada && <button
+          className="fiscal-v1-add"
+          type="button"
+          onClick={async (event) => {
+            const botao = event.currentTarget
+            botao.disabled = true
+            botao.textContent = 'Consultando SEFAZ...'
+            try {
+              const resposta = await consultarStatusSefazSP(status.empresa_id)
+              window.alert(`SEFAZ-SP - Homologação\nCódigo: ${resposta.cStat}\n${resposta.xMotivo}`)
+            } catch (erro) {
+              window.alert(erro instanceof Error ? erro.message : 'Falha na consulta SEFAZ.')
+            } finally {
+              botao.disabled = false
+              botao.textContent = 'Consultar SEFAZ'
+            }
+          }}
+        >Consultar SEFAZ</button>}
         {laboratorio && <button className="fiscal-v1-add" type="button" onClick={() => {
           setEmpresaId(laboratorio.id)
           window.location.reload()
