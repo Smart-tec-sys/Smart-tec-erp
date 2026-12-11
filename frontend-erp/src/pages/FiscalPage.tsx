@@ -1,3 +1,5 @@
+import { getApiAuthHeaders } from '../services/auth'
+import { indexProduct, normalizeProductSearch } from './productFilters'
 import { useEffect, useRef, useState } from 'react'
 import { getAllProducts } from '../services/api'
 import type { ApiProduct } from '../types/budget'
@@ -60,6 +62,8 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
   useEffect(() => () => { selectionVersion.current += 1 }, [companyId])
   const [catalog,setCatalog]=useState<ApiProduct[]>([])
   const [query,setQuery]=useState('')
+  const [catalogLoading,setCatalogLoading]=useState(false)
+  const [catalogError,setCatalogError]=useState('')
   const [loading,setLoading]=useState(false)
   const [saving,setSaving]=useState(false)
   const [error,setError]=useState('')
@@ -86,7 +90,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
   },[companyId,modoHomologacao])
 
   useEffect(()=>{
-    if(tab!=='produto'||catalog.length)return
+    if(tab!=='produto')return
     if(modoHomologacao){
       setCatalog([
         {id:101,nome:'Persiana Rolô de demonstração',codigo_interno:'DEMO-RL-101'},
@@ -96,10 +100,28 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
       return
     }
     let active=true
-    getAllProducts().then(p=>{if(active)setCatalog(p)})
-      .catch(e=>{if(active)setError(String(e.message||e))})
+    setCatalogLoading(true)
+    setCatalogError('')
+
+    async function carregarCatalogo() {
+      const empresa = (await getApiAuthHeaders())['X-Empresa-ID']
+      if (!empresa || empresa !== String(companyId)) {
+        throw new Error('Empresa ativa nao identificada.')
+      }
+      const produtos = await getAllProducts()
+      if ((await getApiAuthHeaders())['X-Empresa-ID'] !== empresa) {
+        throw new Error('Empresa ativa mudou. Reabra a pagina.')
+      }
+      return produtos
+    }
+
+    carregarCatalogo()
+      .then(p=>{if(active)setCatalog(p)})
+      .catch(e=>{if(active)setCatalogError(String(e.message||e))})
+      .finally(()=>{if(active)setCatalogLoading(false)})
+
     return()=>{active=false}
-  },[tab,companyId,catalog.length,modoHomologacao])
+  },[tab,companyId,modoHomologacao])
 
   function abrirSecao(secao: Secao) {
     setTab(secao)
@@ -134,9 +156,12 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     catch(e){setError(e instanceof Error?e.message:'Erro ao salvar.')}
     finally{setSaving(false)}
   }
-  const matches = query.trim().length>=2 ? catalog.filter(p=>
-    (p.nome+' '+(p.codigo_interno||'')+' '+p.id).toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR'))
-  ).slice(0,20) : []
+  const terms = normalizeProductSearch(query).split(' ').filter(Boolean)
+  const matches = query.trim().length >= 2
+    ? catalog.map(indexProduct).filter(({ product, text }) =>
+        terms.every(term => `${text} ${product.id}`.includes(term))
+      ).map(item => item.product).slice(0, 20)
+    : []
 
   const secoes = [
     ['empresa', 'Dados da empresa'],
@@ -229,6 +254,10 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
       <label className="fiscal-v1-product-search"><span>Buscar pelo nome ou código</span>
         <input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Ex.: Rolô BK Nápoles" />
       </label>
+      {catalogLoading && <p role="status">Carregando produtos...</p>}
+      {catalogError && <p role="alert">{catalogError}</p>}
+      {!catalogLoading && !catalogError && query.trim().length>=2 && matches.length===0 &&
+        <p className="fiscal-v1-muted">Nenhum produto encontrado.</p>}
       {matches.length>0&&<div className="fiscal-v1-matches">{matches.map(p=><button type="button" key={p.id}
         onClick={()=>{void selectProduct(p.id);setQuery(p.nome)}}>{p.nome} · #{p.id}</button>)}</div>}
       {selectedId!==null&&<><p className="fiscal-v1-muted">Produto selecionado: #{selectedId}</p>
