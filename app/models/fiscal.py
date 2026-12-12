@@ -50,6 +50,25 @@ class VersaoNcmDB(Base):
     importado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class ContextoNcmDB(Base):
+    __tablename__ = "fiscal_ncm_contextos"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["versao_id", "empresa_id"],
+            ["fiscal_ncm_versoes.id", "fiscal_ncm_versoes.empresa_id"],
+        ),
+    )
+
+    versao_id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, primary_key=True)
+    contexto = Column(JSON, nullable=False)
+    criado_em = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
 class ClassificacaoNcmDB(Base):
     __tablename__ = "fiscal_ncm_aprovacoes"
     __table_args__ = (

@@ -271,3 +271,161 @@ def test_reemissao_sem_rejeicao_297_e_bloqueada(pg):
     with pytest.raises(psycopg2.Error):
         criar_documento_assinado(conn, "documento-reemissao-sem-rejeicao", 2, anterior)
     conn.rollback()
+
+
+
+def test_ncm_contexto_append_only(pg):
+    conn, _ = pg
+
+    with conn.cursor() as c:
+        c.execute(migration_arquivo(
+            "20261212_fiscal_ncm_contexto_up.sql"
+        ))
+
+        c.execute("""
+            INSERT INTO fiscal_ncm_versoes
+                (id, empresa_id, versao, origem, sha256, conteudo)
+            VALUES
+                (1, 1, 'TESTE', 'ENSAIO', repeat('a',64), '{}')
+        """)
+
+        c.execute("""
+            INSERT INTO fiscal_ncm_contextos
+                (versao_id, empresa_id, contexto)
+            VALUES (1, 1, %s::json)
+        """, (json.dumps({"63039200": "Cortinas e estores"}),))
+
+    conn.commit()
+
+    for query in [
+        "UPDATE fiscal_ncm_versoes SET conteudo='{}'",
+        "DELETE FROM fiscal_ncm_versoes",
+        "UPDATE fiscal_ncm_contextos SET contexto='{}'",
+        "DELETE FROM fiscal_ncm_contextos",
+        """INSERT INTO fiscal_ncm_contextos
+           VALUES (1, 2, '{}', now())""",
+        """INSERT INTO fiscal_ncm_contextos
+           VALUES (1, 1, '{}', now())""",
+        migration_arquivo("20261212_fiscal_ncm_contexto_down.sql"),
+    ]:
+        with pytest.raises(psycopg2.Error):
+            with conn.cursor() as c:
+                c.execute(query)
+        conn.rollback()
+
+    with conn.cursor() as c:
+        c.execute("""
+            SELECT contexto FROM fiscal_ncm_contextos
+            WHERE versao_id=1 AND empresa_id=1
+        """)
+        assert c.fetchone()[0] == {
+            "63039200": "Cortinas e estores"
+        }
+
+        c.execute("SELECT conteudo FROM fiscal_ncm_versoes WHERE id=1")
+        assert c.fetchone()[0] == {}
+
+
+
+def test_ncm_importacao_oficial_integrada(pg, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from types import SimpleNamespace
+    import test_fiscal_preparacao
+    from app.services import fiscal_ncm
+    from app.models.fiscal import VersaoNcmDB, ContextoNcmDB
+
+    conn, schema = pg
+
+    with conn.cursor() as c:
+        c.execute(migration_arquivo(
+            "20261212_fiscal_ncm_contexto_up.sql"
+        ))
+
+    conn.commit()
+
+    engine = create_engine(
+        "postgresql+psycopg2://",
+        creator=lambda: conn,
+    )
+
+    tenant = SimpleNamespace(empresa_id=1, user_id=1)
+
+    # A autorizacao real possui testes proprios.
+    # Este ensaio usa o importador real e o PostgreSQL real.
+    monkeypatch.setattr(fiscal_ncm, "autorizar", lambda db, t: t.empresa_id)
+
+    db = Session(engine)
+
+    try:
+        import hashlib
+
+        conteudo = fiscal_ncm.baixar_oficial()
+
+        primeira = fiscal_ncm.importar_tabela(db, tenant, conteudo)
+        original = db.get(VersaoNcmDB, primeira["id"])
+
+        dados_legados = original.conteudo
+        sha_original = hashlib.sha256(conteudo).hexdigest()
+        versao_original = original.versao
+        origem_original = original.origem
+
+        db.rollback()
+
+        legado = VersaoNcmDB(
+            empresa_id=1,
+            versao=versao_original,
+            origem=origem_original,
+            sha256=sha_original,
+            conteudo=dados_legados,
+        )
+
+        db.add(legado)
+        db.flush()
+
+        legado_id = legado.id
+
+        assert db.query(ContextoNcmDB).count() == 0
+
+        primeira = fiscal_ncm.importar_tabela(db, tenant, conteudo)
+
+        assert primeira["id"] == legado_id
+        assert legado.conteudo == dados_legados
+
+        print("VERSAO LEGADA RECUPERADA SEM ALTERAR HISTORICO")
+
+        assert primeira["codigos"] > 10000
+
+        versao = db.get(VersaoNcmDB, primeira["id"])
+        assert "contexto" not in versao.conteudo["63039200"]
+
+        complemento = db.query(ContextoNcmDB).filter_by(
+            versao_id=versao.id, empresa_id=1
+        ).one()
+
+        assert complemento.contexto.get("63039200")
+
+        for termo in ["cortinas", "persianas", "estores"]:
+            resultados = fiscal_ncm.pesquisar_ncm(
+                db, tenant, termo, limite=100
+            )
+
+            print(f"{termo}: {len(resultados)} resultados")
+
+            assert any(
+                item["codigo"] == "63039200"
+                for item in resultados
+            ), termo
+
+        segunda = fiscal_ncm.importar_tabela(db, tenant, conteudo)
+
+        assert segunda["id"] == primeira["id"]
+        assert db.query(VersaoNcmDB).count() == 1
+        assert db.query(ContextoNcmDB).count() == 1
+
+        print(f"CODIGOS OFICIAIS: {primeira['codigos']}")
+        print("IMPORTACAO E PESQUISA VALIDADAS")
+
+    finally:
+        db.rollback()
+        db.close()

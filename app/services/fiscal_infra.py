@@ -38,9 +38,9 @@ def autorizar(db, tenant):
 
 def exigir_instalacao(db):
     nomes = set(inspect(db.connection()).get_table_names())
-    from app.models.fiscal import DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB
+    from app.models.fiscal import DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB, ContextoNcmDB
     classes = [EstabelecimentoFiscalDB, CertificadoFiscalDB, EventoFiscalDB,
-               DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB]
+               DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB, ContextoNcmDB]
     if any(c.__tablename__ not in nomes for c in classes):
         raise InfraFiscalIndisponivel("Infraestrutura fiscal não instalada. Migration pendente de ensaio/autorização.")
 

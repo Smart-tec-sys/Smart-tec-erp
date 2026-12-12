@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 import requests
 from sqlalchemy import inspect
 
-from app.models.fiscal import ClassificacaoNcmDB, VersaoNcmDB
+from app.models.fiscal import ClassificacaoNcmDB, VersaoNcmDB, ContextoNcmDB
 from app.models.produto import ProdutoDB
 from app.models.fiscal_produto import FiscalProdutoDB
 from app.services.fiscal_infra import autorizar, auditar, exigir_instalacao, hash_json
@@ -99,7 +99,7 @@ def importar_tabela(db, tenant, conteudo):
     sha = hashlib.sha256(conteudo).hexdigest()
     row = db.query(VersaoNcmDB).filter_by(empresa_id=empresa, sha256=sha).one_or_none()
     if row is None:
-        row = VersaoNcmDB(empresa_id=empresa, versao=versao, origem=URL_NCM, sha256=sha, conteudo=codigos)
+        row = VersaoNcmDB(empresa_id=empresa, versao=versao, origem=URL_NCM, sha256=sha, conteudo={c: {k: v for k, v in item.items() if k != "contexto"} for c, item in codigos.items()})
         db.add(row)
         db.flush()
         auditar(db, tenant, "TABELA_NCM_IMPORTADA", {"versao_id": row.id, "sha256": sha, "codigos": len(codigos)})
@@ -115,14 +115,30 @@ def importar_tabela(db, tenant, conteudo):
         if dados_originais(row.conteudo) != dados_originais(codigos):
             raise ValueError("Conteudo oficial divergente para o mesmo SHA256.")
 
-        if row.conteudo != codigos:
-            row.conteudo = codigos
-            db.flush()
-            auditar(db, tenant, "TABELA_NCM_CONTEXTO_ATUALIZADO", {
-                "versao_id": row.id,
-                "sha256": sha,
-                "codigos": len(codigos),
-            })
+    contextos = {
+        codigo: item["contexto"]
+        for codigo, item in codigos.items()
+        if item.get("contexto")
+    }
+
+    complemento = db.query(ContextoNcmDB).filter_by(
+        versao_id=row.id, empresa_id=empresa
+    ).one_or_none()
+
+    if complemento is None:
+        db.add(ContextoNcmDB(
+            versao_id=row.id,
+            empresa_id=empresa,
+            contexto=contextos,
+        ))
+        db.flush()
+        auditar(db, tenant, "TABELA_NCM_CONTEXTO_REGISTRADO", {
+            "versao_id": row.id,
+            "sha256": sha,
+            "codigos": len(contextos),
+        })
+    elif complemento.contexto != contextos:
+        raise ValueError("Contexto NCM divergente para a mesma versao.")
 
     return {"id": row.id, "empresa_id": empresa, "versao": row.versao, "sha256": sha, "codigos": len(row.conteudo)}
 
@@ -179,8 +195,29 @@ def ncm_aprovado(db, empresa_id, produto):
            for campo in ("descricao", "inicio", "fim")):
         return None
 
-    if anterior.get("contexto", "") != atual.get("contexto", ""):
-        return None
+    if origem.id != versao.id:
+        if "fiscal_ncm_contextos" not in tabelas:
+            return None
+
+        def contexto_oficial(versao_id):
+            complemento = db.query(ContextoNcmDB).filter_by(
+                versao_id=versao_id,
+                empresa_id=empresa_id,
+            ).one_or_none()
+
+            if complemento is None:
+                return None
+
+            return complemento.contexto.get(row.codigo, "")
+
+        contexto_anterior = contexto_oficial(origem.id)
+        contexto_atual = contexto_oficial(versao.id)
+
+        if contexto_anterior is None or contexto_atual is None:
+            return None
+
+        if contexto_anterior != contexto_atual:
+            return None
     return {"codigo": row.codigo, "aprovacao_id": row.id, "versao_id": versao.id}
 
 
@@ -292,7 +329,17 @@ def pesquisar_ncm(db, tenant, busca, limite=30):
     palavras = termo.split()
     resultados = []
 
-    for ncm, item in versao.conteudo.items():
+    complemento = db.query(ContextoNcmDB).filter_by(
+        versao_id=versao.id, empresa_id=empresa
+    ).one_or_none()
+
+    contextos = complemento.contexto if complemento else {}
+
+    for ncm, item_original in versao.conteudo.items():
+        item = {
+            **item_original,
+            "contexto": contextos.get(ncm, item_original.get("contexto", "")),
+        }
 
         if not _vigente(versao, ncm):
             continue
