@@ -27,7 +27,7 @@ CONSULTA = f"""<soap:Envelope xmlns:soap="{SOAP}">
 <soap:Body><nfeDadosMsg xmlns="{SERVICO}">
 <consStatServ xmlns="{NFE}" versao="4.00">
 <tpAmb>2</tpAmb><cUF>35</cUF><xServ>STATUS</xServ>
-</consStatServ></nfeDadosMsg></soap:Body></soap:Envelope>""".encode("UTF-8")
+</consStatServ></nfeDadosMsg></soap:Body></soap:Envelope>""".replace("\r", "").replace("\n", "").encode("UTF-8")
 
 
 class SemRedirecionamento(HTTPRedirectHandler):
