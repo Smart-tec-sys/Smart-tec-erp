@@ -1,3 +1,6 @@
+import type { FiscalProdutoDados } from '../services/fiscal'
+import { ProductFiscalPanel } from './ProductFiscalPanel'
+import { useAuthSession } from './AuthGate'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -49,10 +52,13 @@ export function parseCommercialValue(raw: string): number {
     return parsed
 }
 
-export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onBusy }: {
-    product?: ApiProduct; catalog: ApiProduct[]; onCancel: () => void;
+export function ProductCommercialForm({ product, catalog, catalogCompany, onCancel, onSaved, onBusy, onFiscalSaved }: {
+    product?: ApiProduct; catalog: ApiProduct[]; catalogCompany?: string;
+    onFiscalSaved?: (dados: FiscalProdutoDados) => void; onCancel: () => void;
     onSaved: (product: ApiProduct) => void; onBusy: (busy: boolean) => void
 }) {
+    const session = useAuthSession()
+    const [fiscalBusy, setFiscalBusy] = useState(false)
     const creating = !product
     const original: Partial<ApiProduct> = product ?? { nome: '', situacao: 'Ativo', status_comercial: 'Ativo', varia_cor: false }
     const [draft, setDraft] = useState(() => ({
@@ -101,7 +107,7 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
     }, [catalog])
 
     const save = async () => {
-        if (inFlight.current) return
+        if (inFlight.current || fiscalBusy) return
         setError('')
         try {
             if (!draft.nome.trim()) throw new Error('O nome do produto é obrigatório.')
@@ -154,8 +160,8 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
             setError(e instanceof Error ? e.message : String(e))
         }
     }
-    return <form onSubmit={e => { e.preventDefault(); void save() }} aria-busy={saving}>
-        <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0 }}>
+    return <><form onSubmit={e => { e.preventDefault(); void save() }} aria-busy={saving}>
+        <fieldset disabled={saving || fiscalBusy} style={{ border: 0, padding: 0, margin: 0 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
                 <label className="modal-field">Nome<input className={commercialDisplayText(draft.nome, [original.codigo_interno || '', original.codigo || '', original.codigo_barras || '']) === draft.nome.toLocaleUpperCase('pt-BR') ? 'commercial-name' : undefined} autoFocus required value={draft.nome} onChange={e => setDraft({ ...draft, nome: e.target.value })} /></label>
                 <label className="modal-field" style={{ gridColumn: '1 / -1' }}>Descrição
@@ -205,4 +211,17 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
             <div className="modal-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancelar</button><button className="primary-button" type="submit" disabled={loading || Boolean(optionError)}>{saving ? 'Salvando...' : creating ? 'Salvar produto' : 'Salvar alterações'}</button></div>
         </fieldset>
     </form>
+    {product && catalogCompany && session?.empresa.id === Number(catalogCompany) && !saving && (
+        <ProductFiscalPanel
+            key={`${session.empresa.id}:${product.id}`}
+            product={product}
+            companyId={Number(catalogCompany)}
+            onBusy={busy => {
+                setFiscalBusy(busy)
+                onBusy(busy)
+            }}
+            onSaved={dados => onFiscalSaved?.(dados)}
+        />
+    )}
+    </>
 }

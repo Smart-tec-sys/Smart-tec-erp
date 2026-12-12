@@ -102,7 +102,7 @@ export function ProductNcmPanel({
           <input
             value={busca}
             maxLength={200}
-            placeholder="Código ou descri??o"
+            placeholder="Código ou descrição"
             onChange={e => {
               setBusca(e.target.value)
               setEscolhido(null)
@@ -171,7 +171,7 @@ export function ProductNcmPanel({
             <label>
               <input type="checkbox" checked={confirmado}
                 onChange={e => setConfirmado(e.target.checked)} />
-              {' '}Confirmo que revisei as caracter?sticas e a classificação fiscal deste produto.
+              {' '}Confirmo que revisei as características e a classificação fiscal deste produto.
             </label>
             <button type="button" className="primary-button"
               disabled={!podeAprovar}

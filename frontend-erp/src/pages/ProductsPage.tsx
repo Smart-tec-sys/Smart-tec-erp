@@ -349,7 +349,20 @@ export function ProductsPage() {
                                         </li>)}</ol>}
                                 {historyError && <p className="api-message error" role="alert">{historyError}</p>}
                             </section>}
-                            {editing ? <ProductCommercialForm product={selectedProduct} catalog={products} onBusy={setSavingProduct} onCancel={() => setEditing(false)} onSaved={updated => {
+                            {editing ? <ProductCommercialForm product={selectedProduct} catalog={products} catalogCompany={catalogCompany} onFiscalSaved={dados => {
+                                const id = selectedProduct.id
+                                const fiscal = {
+                                    ncm: dados.ncm ?? '',
+                                    cest: dados.cest ?? '',
+                                    origem: dados.origem_mercadoria ?? ''
+                                }
+                                setProducts(rows => rows.map(row =>
+                                    row.id === id ? {...row, ...fiscal} : row
+                                ))
+                                setSelectedProduct(row =>
+                                    row?.id === id ? {...row, ...fiscal} : row
+                                )
+                            }} onBusy={setSavingProduct} onCancel={() => setEditing(false)} onSaved={updated => {
                                 historyRequestId.current += 1
                                 setProducts(rows => rows.map(row => row.id === updated.id ? updated : row))
                                 setSelectedProduct(updated)
