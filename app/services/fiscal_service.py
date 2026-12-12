@@ -53,14 +53,51 @@ def _configuracao(empresa):
     except ValidationError as exc:
         # Não devolver inputs/valores internos do JSON em mensagens de erro.
         raise ValueError("Configuração fiscal inválida. Revise o contrato fiscal_v1 da empresa.") from exc
-    central = dados_fiscais_efetivos(empresa, FiscalEmpresaDados())
+    fiscal = dados.get("fiscal_nfe", {})
+    if not isinstance(fiscal, dict):
+        raise ValueError("Cadastro fiscal central invalido.")
+
+    central = dados_fiscais_efetivos(
+        empresa,
+        FiscalEmpresaDados.model_validate({
+            k: v for k, v in fiscal.items()
+            if k in FiscalEmpresaDados.model_fields
+        }),
+    )
+
     endereco = cfg.endereco.model_dump()
-    for campo in ("logradouro", "numero", "bairro", "complemento", "cidade", "uf", "cep"):
+    for campo in ("logradouro", "numero", "bairro", "complemento",
+                  "cidade", "uf", "cep"):
         if not endereco[campo]:
             endereco[campo] = getattr(central, campo)
+
+    if not endereco["codigo_municipio"]:
+        endereco["codigo_municipio"] = central.municipio_codigo_ibge
+
     if not cfg.cnaes and central.cnae_principal:
         cfg.cnaes = [central.cnae_principal]
-    return ConfiguracaoFiscal.model_validate({**cfg.model_dump(), "endereco": endereco})
+
+    if not cfg.inscricao_estadual:
+        cfg.inscricao_estadual = central.inscricao_estadual
+
+    if not cfg.inscricao_municipal:
+        cfg.inscricao_municipal = central.inscricao_municipal
+
+    regimes = {
+        "1": "SIMPLES_NACIONAL",
+        "2": "SIMPLES_EXCESSO_SUBLIMITE",
+        "3": "REGIME_NORMAL",
+        "4": "MEI",
+    }
+
+    if not cfg.regime_tributario:
+        cfg.regime_tributario = regimes.get(central.crt)
+
+    return ConfiguracaoFiscal.model_validate({
+        **cfg.model_dump(),
+        "endereco": endereco,
+    })
+
 
 
 def obter_configuracao(db, tenant):

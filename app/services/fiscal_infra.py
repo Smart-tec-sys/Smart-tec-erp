@@ -163,3 +163,41 @@ def abrir_certificado_kms_empresa(db, tenant, est):
         return pfx, senha.decode("utf-8")
     except (CofreIndisponivel, UnicodeDecodeError) as exc:
         raise InfraFiscalIndisponivel("Não foi possível abrir o certificado no cofre KMS.") from exc
+
+
+def preparar_estabelecimento_central(db, tenant):
+    from app.services.fiscal_service import _empresa, _configuracao
+    from app.services.fiscal_cadastros import ler_empresa
+
+    empresa_id = autorizar(db, tenant)
+    exigir_instalacao(db)
+
+    empresa = _empresa(db, empresa_id)
+    central = ler_empresa(db, tenant)["dados"]
+    cnpj = re.sub(r"\D", "", empresa.documento or "")
+
+    if not cnpj_valido(cnpj):
+        raise ValueError("Revise o CNPJ no cadastro central da empresa.")
+
+    cfg = _configuracao(empresa).model_dump(mode="json")
+    cfg["certificado_referencia"] = None
+
+    operacao = cfg["documentos"].get("NFE", {})
+    cfg["documentos"]["NFE"] = {
+        **operacao,
+        "ambiente": "HOMOLOGACAO",
+        "serie": str(central["serie_nfe"]) if central.get("serie_nfe") else operacao.get("serie"),
+        "proximo_numero": None,
+    }
+
+    existente = db.query(EstabelecimentoFiscalDB).filter_by(
+        empresa_id=empresa_id, cnpj=cnpj,
+    ).one_or_none()
+
+    return {
+        "empresa_id": empresa_id,
+        "cnpj": cnpj,
+        "nome": empresa.nome,
+        "configuracao": cfg,
+        "estabelecimento_id": existente.id if existente else None,
+    }

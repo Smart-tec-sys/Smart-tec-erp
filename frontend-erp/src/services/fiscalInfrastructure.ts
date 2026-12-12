@@ -32,6 +32,28 @@ async function call<T>(path: string, method = 'GET', body?: unknown, empresaEspe
   return result
 }
 
+export type FiscalCentralEstablishment = {
+  empresa_id: number
+  cnpj: string
+  nome: string
+  configuracao: Record<string, unknown>
+  estabelecimento_id: number | null
+}
+
+export async function prepareCentralFiscalEstablishment(): Promise<FiscalCentralEstablishment> {
+  const { id } = await company()
+  const result = await call<FiscalCentralEstablishment>(
+    '/estabelecimentos/preparar-central',
+    'GET',
+    undefined,
+    id,
+  )
+  if (String(result.empresa_id) !== id) {
+    throw new Error('Cadastro fiscal incompatível com a empresa ativa.')
+  }
+  return result
+}
+
 export const listFiscalEstablishments = () => call<FiscalEstablishment[]>('/estabelecimentos')
 export const createFiscalEstablishment = (cnpj: string, nome: string, configuracao: Record<string, unknown>) =>
   call<FiscalEstablishment>('/estabelecimentos', 'POST', { cnpj, nome, configuracao })

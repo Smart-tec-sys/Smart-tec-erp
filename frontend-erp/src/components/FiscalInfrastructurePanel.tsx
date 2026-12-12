@@ -1,3 +1,4 @@
+import { prepareCentralFiscalEstablishment, type FiscalCentralEstablishment } from '../services/fiscalInfrastructure'
 import { useRef, useState } from 'react'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
@@ -20,6 +21,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   saleId: number; type: FiscalDocumentType; preparation: FiscalPreparation
 }) {
   const [establishments, setEstablishments] = useState<FiscalEstablishment[]>([])
+  const [central, setCentral] = useState<FiscalCentralEstablishment | null>(null)
   const [selected, setSelected] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -76,6 +78,75 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       <option value="">Selecione</option>
       {establishments.map(est => <option key={est.id} value={est.id}>{est.nome} · {est.cnpj}</option>)}
     </select></label>
+    {!selected && <>
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const dados = await prepareCentralFiscalEstablishment()
+        if (dados.empresa_id !== preparation.empresa_id) {
+          throw new Error('Empresa incompatível com a venda.')
+        }
+        if (dados.estabelecimento_id !== null) {
+          setCentral(null)
+          setEstablishments(await listFiscalEstablishments())
+          await selectEstablishment(String(dados.estabelecimento_id))
+          return 'Estabelecimento existente localizado e preservado.'
+        }
+        setCentral(dados)
+        return 'Dados da empresa recuperados. Confira antes de salvar.'
+      })}>Utilizar dados da empresa</button>
+
+      {central && <form onSubmit={e => {
+        e.preventDefault()
+        const data = new FormData(e.currentTarget)
+        void run(async () => {
+          const revisado = await prepareCentralFiscalEstablishment()
+          if (JSON.stringify(revisado) !== JSON.stringify(central)) {
+            throw new Error('Cadastro alterado. Consulte novamente os dados.')
+          }
+          const cfg = structuredClone(central.configuracao)
+          cfg.indicador_ie = value(data, 'indicador_ie')
+          const documentos = (cfg.documentos ?? {}) as Record<string, Record<string, unknown>>
+          cfg.documentos = {
+            ...documentos,
+            NFE: {
+              ...documentos.NFE,
+              ambiente: 'HOMOLOGACAO',
+              serie: value(data, 'serie'),
+              natureza_operacao: value(data, 'natureza'),
+              provedor: 'sefaz_sp',
+              proximo_numero: null,
+            },
+          }
+          const est = await createFiscalEstablishment(central.cnpj, central.nome, cfg)
+          setEstablishments(await listFiscalEstablishments())
+          setCentral(null)
+          await selectEstablishment(String(est.id))
+          return 'Estabelecimento criado com dados do cadastro central.'
+        })
+      }}>
+        <h4>Configuração fiscal integrada</h4>
+        <p>{central.nome} · {central.cnpj}</p>
+        <p>Regime: {String(central.configuracao.regime_tributario ?? 'Pendente')}</p>
+        <p>IE: {String(central.configuracao.inscricao_estadual ?? 'Pendente')}</p>
+        <label>Condição perante o ICMS
+          <select name="indicador_ie" required defaultValue="">
+            <option value="">Selecione após conferência</option>
+            <option value="CONTRIBUINTE">Contribuinte</option>
+            <option value="ISENTO">Isento</option>
+          </select>
+        </label>
+        <label>Natureza da operação
+          <input name="natureza" required maxLength={60} />
+        </label>
+        <label>Série de homologação
+          <input name="serie" type="number" min={1} max={899}
+            defaultValue={String((central.configuracao.documentos as Record<string, Record<string, unknown>>)?.NFE?.serie ?? '')}
+            required />
+        </label>
+        <p>Ambiente: Homologação SEFAZ-SP.</p>
+        <label><input type="checkbox" required />Conferi os dados cadastrais e fiscais da empresa.</label>
+        <button type="submit" disabled={busy}>Salvar configuração fiscal integrada</button>
+      </form>}
+    </>}
     <form key={selected} onSubmit={e => {
       e.preventDefault(); const data = new FormData(e.currentTarget)
       void run(async () => {

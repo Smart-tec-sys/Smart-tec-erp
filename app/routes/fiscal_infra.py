@@ -92,6 +92,14 @@ def listar(db: Db, tenant: Tenant):
         EstabelecimentoFiscalDB).filter_by(empresa_id=tenant.empresa_id).order_by(EstabelecimentoFiscalDB.id).all()])
 
 
+@router.get("/infra/estabelecimentos/preparar-central")
+def preparar_cadastro_central(db: Db, tenant: Tenant):
+    return executar(
+        db, tenant,
+        lambda: fiscal_infra.preparar_estabelecimento_central(db, tenant),
+    )
+
+
 @router.post("/infra/estabelecimentos", status_code=201)
 def criar(dados: EstabelecimentoInput, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_infra.criar_estabelecimento(db, tenant, dados), True)
