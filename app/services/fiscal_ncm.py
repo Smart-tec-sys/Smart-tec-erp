@@ -52,6 +52,23 @@ def importar_tabela(db, tenant, conteudo):
         versao = dados["Data_Ultima_Atualizacao_NCM"]
         if not isinstance(versao, str) or not versao or len(versao) > 200:
             raise ValueError()
+        hierarquia = {}
+        for linha in dados["Nomenclaturas"]:
+            codigo = linha["Codigo"].replace(".", "")
+            if re.fullmatch(r"[0-9]{2,7}", codigo):
+                if "Data_Inicio" not in linha and "Data_Fim" not in linha:
+                    continue
+
+                inicio = datetime.strptime(linha["Data_Inicio"], "%d/%m/%Y").date()
+                fim = datetime.strptime(linha["Data_Fim"], "%d/%m/%Y").date()
+                if inicio > fim or not linha["Descricao"]:
+                    raise ValueError()
+                hierarquia.setdefault(codigo, []).append({
+                    "descricao": linha["Descricao"],
+                    "inicio": inicio.isoformat(),
+                    "fim": fim.isoformat(),
+                })
+
         codigos = {}
         for linha in dados["Nomenclaturas"]:
             codigo = linha["Codigo"].replace(".", "")
@@ -63,7 +80,18 @@ def importar_tabela(db, tenant, conteudo):
             fim = datetime.strptime(linha["Data_Fim"], "%d/%m/%Y").date()
             if codigo in codigos or inicio > fim or not linha["Descricao"]:
                 raise ValueError()
-            codigos[codigo] = {"descricao": linha["Descricao"], "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+            contexto = []
+            for tamanho in range(2, 8):
+                for pai in hierarquia.get(codigo[:tamanho], []):
+                    if pai["inicio"] <= inicio.isoformat() and pai["fim"] >= fim.isoformat():
+                        contexto.append(pai["descricao"])
+
+            codigos[codigo] = {
+                "descricao": linha["Descricao"],
+                "inicio": inicio.isoformat(),
+                "fim": fim.isoformat(),
+                "contexto": " > ".join(contexto),
+            }
         if not codigos:
             raise ValueError()
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -75,6 +103,27 @@ def importar_tabela(db, tenant, conteudo):
         db.add(row)
         db.flush()
         auditar(db, tenant, "TABELA_NCM_IMPORTADA", {"versao_id": row.id, "sha256": sha, "codigos": len(codigos)})
+    else:
+        campos_oficiais = ("descricao", "inicio", "fim")
+
+        def dados_originais(itens):
+            return {
+                codigo: {campo: item[campo] for campo in campos_oficiais}
+                for codigo, item in itens.items()
+            }
+
+        if dados_originais(row.conteudo) != dados_originais(codigos):
+            raise ValueError("Conteudo oficial divergente para o mesmo SHA256.")
+
+        if row.conteudo != codigos:
+            row.conteudo = codigos
+            db.flush()
+            auditar(db, tenant, "TABELA_NCM_CONTEXTO_ATUALIZADO", {
+                "versao_id": row.id,
+                "sha256": sha,
+                "codigos": len(codigos),
+            })
+
     return {"id": row.id, "empresa_id": empresa, "versao": row.versao, "sha256": sha, "codigos": len(row.conteudo)}
 
 
@@ -120,7 +169,17 @@ def ncm_aprovado(db, empresa_id, produto):
     if not versao or not row or not _vigente(versao, row.codigo) or row.caracteristicas["cadastro_hash"] != _cadastro(produto):
         return None
     origem = db.query(VersaoNcmDB).filter_by(id=row.versao_id, empresa_id=empresa_id).one()
-    if origem.conteudo.get(row.codigo) != versao.conteudo.get(row.codigo):
+    anterior = origem.conteudo.get(row.codigo)
+    atual = versao.conteudo.get(row.codigo)
+
+    if not anterior or not atual:
+        return None
+
+    if any(anterior.get(campo) != atual.get(campo)
+           for campo in ("descricao", "inicio", "fim")):
+        return None
+
+    if anterior.get("contexto", "") != atual.get("contexto", ""):
         return None
     return {"codigo": row.codigo, "aprovacao_id": row.id, "versao_id": versao.id}
 
@@ -239,6 +298,17 @@ def pesquisar_ncm(db, tenant, busca, limite=30):
             continue
 
         descricao = normalizar(item["descricao"])
+        contexto = normalizar(item.get("contexto", ""))
+        descricao_completa = f"{contexto} {descricao}".strip()
+
+        equivalencias = {
+            "persiana": "estores",
+            "persianas": "estores",
+        }
+
+        palavras_busca = [
+            equivalencias.get(p, p) for p in palavras
+        ]
         score = 0
 
         if numerico.isdigit():
@@ -256,11 +326,15 @@ def pesquisar_ncm(db, tenant, busca, limite=30):
                 score = 90
             elif all(p in descricao for p in palavras):
                 score = 70
+            elif all(p in descricao_completa for p in palavras):
+                score = 60
+            elif all(p in descricao_completa for p in palavras_busca):
+                score = 40
 
         if score:
             resultados.append({
                 "codigo": ncm,
-                "descricao": item["descricao"],
+                "descricao": " > ".join(filter(None, [item.get("contexto"), item["descricao"]])),
                 "versao_id": versao.id,
                 "vigente": True,
                 "relevancia": score,
