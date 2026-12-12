@@ -881,3 +881,56 @@ def test_sefaz_prepara_consulta_mas_nao_transmite():
         TransporteSefazBloqueado().transmitir(xml)
     with pytest.raises(ValueError):
         DestinoSefaz("SP", "PRODUCAO", "http://inseguro.example", "https://example.com")
+
+
+
+def test_safeweb_auto_revogacao(a1, monkeypatch):
+    from app.services import fiscal_lcr
+
+    pfx, leaf, root_key, root, path = a1
+
+    crl_valida = x509.load_pem_x509_crl(path.read_bytes())
+
+    monkeypatch.setattr(
+        fiscal_lcr,
+        "preparar_cadeia_safeweb",
+        lambda: (root, [], [crl_valida]),
+    )
+
+    fiscal_crypto._validar_cadeia_safeweb(leaf)
+
+    now = datetime.now(timezone.utc)
+
+    revogado = (
+        x509.RevokedCertificateBuilder()
+        .serial_number(leaf.serial_number)
+        .revocation_date(now - timedelta(minutes=1))
+        .build()
+    )
+
+    crl_revogada = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(root.subject)
+        .last_update(now - timedelta(hours=1))
+        .next_update(now + timedelta(hours=1))
+        .add_revoked_certificate(revogado)
+        .sign(root_key, hashes.SHA256())
+    )
+
+    monkeypatch.setattr(
+        fiscal_lcr,
+        "preparar_cadeia_safeweb",
+        lambda: (root, [], [crl_revogada]),
+    )
+
+    with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
+        fiscal_crypto._validar_cadeia_safeweb(leaf)
+
+    monkeypatch.setattr(
+        fiscal_lcr,
+        "preparar_cadeia_safeweb",
+        lambda: (root, [], []),
+    )
+
+    with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
+        fiscal_crypto._validar_cadeia_safeweb(leaf)

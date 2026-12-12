@@ -93,7 +93,43 @@ def validar_a1(conteudo: bytes, senha: str, cnpj: str):
     return chave, certificado, cadeia or []
 
 
+def _validar_cadeia_safeweb(certificado):
+    from app.services.fiscal_lcr import preparar_cadeia_safeweb
+
+    try:
+        raiz, intermediarias, listas = preparar_cadeia_safeweb()
+
+        store = crypto.X509Store()
+        store.add_cert(crypto.X509.from_cryptography(raiz))
+
+        for crl in listas:
+            store.add_crl(crl)
+
+        store.set_flags(
+            crypto.X509StoreFlags.CRL_CHECK |
+            crypto.X509StoreFlags.CRL_CHECK_ALL |
+            crypto.X509StoreFlags.X509_STRICT
+        )
+
+        crypto.X509StoreContext(
+            store,
+            crypto.X509.from_cryptography(certificado),
+            [crypto.X509.from_cryptography(c) for c in intermediarias],
+        ).verify_certificate()
+
+    except Exception as exc:
+        raise InfraFiscalIndisponivel(
+            "Cadeia SAFEWEB/LCR nao validada. Operacao bloqueada."
+        ) from exc
+
+
 def _validar_cadeia(certificado, cadeia):
+    if os.getenv("FISCAL_ICP_SAFEWEB_AUTO", "0") == "1":
+        nomes = certificado.issuer.get_attributes_for_oid(
+            x509.NameOID.COMMON_NAME
+        )
+        if len(nomes) == 1 and nomes[0].value == "AC SAFEWEB RFB v5":
+            return _validar_cadeia_safeweb(certificado)
     raiz, crls = os.getenv("FISCAL_ICP_ROOTS_PEM"), os.getenv("FISCAL_ICP_CRLS_PEM")
     if not raiz or not crls:
         raise InfraFiscalIndisponivel("Raízes ICP-Brasil e LCRs atualizadas não configuradas.")
