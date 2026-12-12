@@ -88,8 +88,29 @@ def _consultar(contexto: ssl.SSLContext) -> dict:
     pedido = Request(URL, data=CONSULTA, headers={
         "Content-Type": f'application/soap+xml; charset=utf-8; action="{SERVICO}/nfeStatusServicoNF"',
     }, method="POST")
-    with cliente.open(pedido, timeout=12) as resposta:
-        return _ler_status(resposta.read(MAX_RESPOSTA + 1))
+    import logging
+    import time
+
+    for tentativa in range(1, 3):
+        try:
+            with cliente.open(pedido, timeout=25) as resposta:
+                return _ler_status(resposta.read(MAX_RESPOSTA + 1))
+
+        except (URLError, TimeoutError) as exc:
+            motivo = getattr(exc, "reason", exc)
+
+            if not isinstance(motivo, TimeoutError):
+                raise
+
+            logging.getLogger(__name__).warning(
+                "SEFAZ_STATUS_TIMEOUT tentativa=%s limite=25s",
+                tentativa,
+            )
+
+            if tentativa == 2:
+                raise
+
+            time.sleep(1)
 
 
 def consultar_status_sefaz_sp(db, tenant) -> dict:
@@ -120,4 +141,13 @@ def consultar_status_sefaz_sp(db, tenant) -> dict:
             getattr(exc, "code", None),
             getattr(motivo, "verify_code", None),
         )
-        raise HTTPException(502, "A consulta de status da SEFAZ-SP falhou em homologação.") from None
+        if isinstance(motivo, TimeoutError):
+            raise HTTPException(
+                504,
+                "A SEFAZ-SP nao respondeu apos duas tentativas. Tente novamente mais tarde."
+            ) from None
+
+        raise HTTPException(
+            502,
+            "Falha de comunicacao com a SEFAZ-SP em homologacao."
+        ) from None
