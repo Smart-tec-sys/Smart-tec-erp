@@ -50,6 +50,9 @@ def _contexto_tls(pfx: bytes, senha: bytes) -> ssl.SSLContext:
     if chave is None or certificado is None:
         raise ValueError("PFX sem certificado ou chave")
     contexto = ssl.create_default_context()
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parent / "certs" / "icp-brasil-v10.pem"
+    contexto.load_verify_locations(cafile=str(raiz))
     contexto.minimum_version = ssl.TLSVersion.TLSv1_2
     # O OpenSSL requer um caminho. O descritor existe só em memória no Linux.
     with os.fdopen(os.memfd_create("sefaz-a1", flags=os.MFD_CLOEXEC), "wb") as pem:
