@@ -145,10 +145,17 @@ const contents = tree => tree == null || typeof tree === 'boolean' ? '' : Array.
   }
   const { ProductCommercialForm }=await compile('components/ProductCommercialForm.tsx',source=>source
     .replace("import { useEffect, useRef, useState } from 'react'",hooks)
+    .replace("import { useAuthSession } from './AuthGate'", 'const useAuthSession=()=>null')
+    .replace("const [units, setUnits] = useState<string[]>([])", "const [units, setUnits] = useState<string[]>(['UN','M','ML','M²','KG','PÇ','FARDO'])")
     .replace(/^import \{.*\} from '..\/services\/api'$/m,'const createProduct=()=>{throw Error("API inesperada")};const getProductGroups=createProduct,getProductUnits=createProduct,updateProductCommercial=createProduct;'))
   const product=Object.freeze({id:1,nome:'Tubo rtS-100 Natural',codigo_interno:'rtS-100',valor_custo:10,valor_venda:20})
   const productProps={product,catalog:[],onCancel(){},onSaved(){},onBusy(){}}
   let tree=ProductCommercialForm(productProps)
+  for (const label of ['Unidade', 'Unidade de venda', 'Unidade de compra', 'Unidade de controle']) {
+    const field = walk(tree).find(node => node.type === 'label' && node.props.children?.[0] === label)
+    const options = walk(field).filter(node => node.type === 'option').map(node => contents(node))
+    for (const unit of ['UN','M','ML','M²','KG','PÇ','FARDO']) assert.ok(options.includes(unit), `${label}: ${unit}`)
+  }
   let name=walk(tree).find(node=>node.type==='input'&&node.props.required&&node.props.autoFocus)
   assert.equal(name.props.value,product.nome)
   assert.equal(name.props.className,undefined,'código embutido impede CSS sobre o campo inteiro')

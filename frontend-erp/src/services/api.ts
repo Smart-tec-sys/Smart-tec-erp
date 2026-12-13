@@ -390,8 +390,7 @@ export const getProductGroups = async (): Promise<string[]> => {
 }
 
 export const getProductUnits = async (): Promise<string[]> => {
-  const items = await request<AuxOption[]>('/opcoes-auxiliares/categoria/unidade_venda')
-  return adaptOptions(items)
+  return request<string[]>('/produtos/unidades-comerciais')
 }
 
 

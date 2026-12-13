@@ -20,6 +20,8 @@ _CLASSIFICACOES_TECNICAS = {
     "familia_tecnica": 100,
     "modelo_tecnico": 100,
 }
+_CAMPOS_UNIDADE = ("unidade", "unidade_venda", "unidade_compra", "unidade_controle")
+_UNIDADES_COMERCIAIS_BASICAS = ("UN", "M", "ML", "M²", "KG", "PÇ")
 
 
 def get_all(db: Session, tenant: TenantContext, skip: int=0, limit: int=100):
@@ -83,6 +85,19 @@ def _opcoes_ativas(db: Session, empresa_id: int, categoria: str) -> set[str]:
     }
 
 
+def get_product_units(db: Session, tenant: TenantContext) -> list[str]:
+    empresa_id = require_tenant(tenant)
+    unidades = set(_UNIDADES_COMERCIAIS_BASICAS) | _opcoes_ativas(db, empresa_id, "unidade_venda")
+    for campo in _CAMPOS_UNIDADE:
+        coluna = getattr(ProdutoDB, campo)
+        unidades.update(
+            str(valor).strip() for (valor,) in db.query(coluna).filter(
+                ProdutoDB.empresa_id == empresa_id, coluna.is_not(None),
+            ).distinct().all() if valor and str(valor).strip()
+        )
+    return sorted(unidades, key=str.casefold)
+
+
 def _validar_classificacao(
     db: Session, produto: ProdutoDB, campo: str, valor: str | None,
 ) -> str | None:
@@ -125,8 +140,8 @@ def get_technical_classifications(
 
 
 def _validar_unidade(
-    db: Session, produto: ProdutoDB, campo: str, valor: str | None,
-    opcoes_unidade_venda: set[str],
+    produto: ProdutoDB, campo: str, valor: str | None,
+    opcoes_unidades: set[str],
 ) -> None:
     if valor is None:
         raise ValueError(f"{campo.replace('_', ' ').capitalize()} não pode ser removida.")
@@ -135,17 +150,7 @@ def _validar_unidade(
         raise ValueError(f"{campo.replace('_', ' ').capitalize()} é obrigatória.")
     if valor == (getattr(produto, campo) or ""):
         return
-    opcoes_existentes = {
-        str(unidade).strip().casefold()
-        for (unidade,) in db.query(getattr(ProdutoDB, campo)).filter(
-            ProdutoDB.empresa_id == produto.empresa_id,
-            getattr(ProdutoDB, campo).is_not(None),
-        ).distinct().all()
-        if unidade and str(unidade).strip()
-    }
-    if valor.casefold() not in opcoes_existentes | {
-        item.casefold() for item in opcoes_unidade_venda
-    }:
+    if valor.casefold() not in {item.casefold() for item in opcoes_unidades}:
         raise ValueError(
             f"{campo.replace('_', ' ').capitalize()} deve corresponder a uma unidade "
             "ativa ou já utilizada no catálogo da empresa."
@@ -171,7 +176,9 @@ def update(db: Session, produto_id: int, data: ProdutoUpdate, tenant: TenantCont
             )
 
         dados = data.model_dump(exclude_unset=True)
-        opcoes_unidades = _opcoes_ativas(db, empresa_id, "unidade_venda")
+        opcoes_unidades = set(get_product_units(db, tenant)) if any(
+            campo in dados for campo in _CAMPOS_UNIDADE
+        ) else set()
         if "nome" in dados and (dados["nome"] is None or not dados["nome"].strip()):
             raise ValueError("Nome do produto é obrigatório.")
 
@@ -192,9 +199,9 @@ def update(db: Session, produto_id: int, data: ProdutoUpdate, tenant: TenantCont
                 raise ValueError("Grupo do produto deve ser uma opção ativa da empresa.")
             dados[campo] = valor
 
-        for campo in ("unidade_venda", "unidade", "unidade_compra", "unidade_controle"):
+        for campo in _CAMPOS_UNIDADE:
             if campo in dados:
-                _validar_unidade(db, produto, campo, dados[campo], opcoes_unidades)
+                _validar_unidade(produto, campo, dados[campo], opcoes_unidades)
                 dados[campo] = dados[campo].strip()
 
         for campo, valor in list(dados.items()):

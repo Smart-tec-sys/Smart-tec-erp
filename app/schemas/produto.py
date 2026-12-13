@@ -37,6 +37,7 @@ class ProdutoBase(BaseModel):
     saldo_metros: Optional[float] = 0
 
     tipo_produto: Optional[str] = None
+    unidade: Optional[str] = None
     unidade_venda: Optional[str] = None
     movimenta_estoque: Optional[str] = "Sim"
     habilitar_nota_fiscal: Optional[str] = "Sim"

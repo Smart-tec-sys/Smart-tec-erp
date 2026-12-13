@@ -19,10 +19,13 @@ O backend valida limites e valores numericos, exige unidade de venda preenchida
 quando alterada e valida grupo/familia/modelo contra uma fonte canonica isolada
 por empresa. A migration inicializa essa fonte com os valores atualmente usados,
 sem alterar produtos; a chave normalizada evita duplicacoes por caixa e espacos.
-Grupo comercial e unidade de venda usam as opcoes auxiliares ativas da empresa.
-Unidades de estoque/compra/controle aceitam valores ja usados no catalogo ou
-opcoes ativas de unidade de venda. Nenhuma lista global de classificacoes
-tecnicas e inventada e nenhum produto e reclassificado automaticamente.
+Grupo comercial usa as opcoes auxiliares ativas da empresa. Os quatro campos
+de unidade oferecem UN, M, ML, M², KG e PÇ, alem das opcoes auxiliares ativas
+e unidades ja usadas no catalogo da propria empresa. A lista nao cria registros
+no banco. As unidades basicas foram verificadas contra o XSD NF-e; unidades
+personalizadas continuam sujeitas a validacao fiscal. Nenhuma lista global de
+classificacoes tecnicas e inventada e nenhum produto e reclassificado
+automaticamente.
 
 Os campos de fornecedor do produto sao texto no modelo atual, nao chaves
 estrangeiras. A edicao preserva essa representacao e nao cria nem altera

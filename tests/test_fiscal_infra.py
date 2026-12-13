@@ -159,6 +159,23 @@ def test_a1_valida_chave_cnpj_cadeia_e_senha(a1):
             fiscal_crypto.validar_a1(pfx, senha, cnpj)
 
 
+@pytest.mark.parametrize("unidade", ["UN", "M", "ML", "M²", "KG", "PÇ"])
+def test_unidades_comerciais_basicas_no_schema_nfe(unidade, monkeypatch):
+    from pathlib import Path
+    from lxml import etree
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    pasta = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+    raiz = etree.fromstring(gerar_xml_ficticio_nao_assinado())
+    campo = raiz.find(f".//{{{fiscal_crypto.NFE_NS}}}uCom")
+    assert campo is not None
+    campo.text = unidade
+    assert fiscal_crypto.validar_xsd(etree.tostring(raiz, encoding="utf-8"))
+
+
 def test_schema_oficial_valida_antes_e_depois_da_assinatura(a1, monkeypatch):
     from pathlib import Path
     from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado

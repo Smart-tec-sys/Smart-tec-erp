@@ -87,9 +87,6 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
     const inFlight = useRef(false)
     const classificationOptions = (field: 'grupo_tecnico' | 'familia_tecnica' | 'modelo_tecnico') =>
         technicalClassifications[field]
-    const catalogUnitOptions = (field: 'unidade' | 'unidade_compra' | 'unidade_controle') =>
-        [...new Set(catalog.map(item => item[field]?.trim()).filter((value): value is string => Boolean(value)))]
-            .sort((a, b) => a.localeCompare(b, 'pt-BR'))
     useEffect(() => {
         let cancelled = false
         Promise.all([
@@ -99,7 +96,7 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
         ]).then(([g, u, technical]) => {
             if (cancelled) return
             setGroups(g)
-            setUnits(u.length ? u : [...new Set(catalog.map(p => p.unidade_venda?.trim() || p.unidade?.trim() || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR')))
+            setUnits(u)
             setTechnicalClassifications(technical)
         }).catch(() => { if (!cancelled) setOptionError('Não foi possível carregar grupos, unidades e classificações técnicas. Reabra o formulário para tentar novamente.') })
             .finally(() => { if (!cancelled) setLoading(false) })
@@ -187,7 +184,7 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
                     : field === 'unidade' || field === 'unidade_compra' || field === 'unidade_controle'
                         ? <select value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
                             <option value="">Não informado</option>
-                            {optionsWithCurrent(catalogUnitOptions(field), draft[field]).map(value =>
+                            {optionsWithCurrent(units, draft[field]).map(value =>
                                 <option key={value}>{value}</option>)}
                         </select>
                     : field === 'fornecedores'

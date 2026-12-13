@@ -185,6 +185,90 @@ def catalogo():
     engine.dispose()
 
 
+def test_unidades_para_novo_assinante_e_isolamento(catalogo):
+    db, api, _, client = catalogo
+    db.add(EmpresaDB(id=3, nome="Empresa nova", slug="empresa-nova"))
+    db.add(OpcaoAuxiliarDB(empresa_id=1, categoria="unidade_venda",
+                          nome="CAIXA-A", situacao="Ativo"))
+    db.commit()
+    tenant = TenantContext(empresa_id=3, user_id=7)
+    api.dependency_overrides[get_current_tenant] = lambda: tenant
+
+    resposta = client.get("/produtos/unidades-comerciais")
+    assert resposta.status_code == 200
+    assert set(resposta.json()) == {"UN", "M", "ML", "M²", "KG", "PÇ"}
+    assert db.query(ProdutoDB).filter_by(empresa_id=3).count() == 0
+
+    db.add(OpcaoAuxiliarDB(empresa_id=3, categoria="unidade_venda",
+                          nome="FARDO", situacao="Ativo"))
+    db.commit()
+    resposta = client.get("/produtos/unidades-comerciais")
+    assert "FARDO" in resposta.json()
+    assert "CAIXA-A" not in resposta.json()
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=1, user_id=7)
+    resposta = client.get("/produtos/unidades-comerciais")
+    assert {"RL", "CAIXA-A"} <= set(resposta.json())
+    assert "FARDO" not in resposta.json()
+
+
+def test_unidades_criacao_edicao_venda_e_preparacao_fiscal(catalogo):
+    from app.models.pedido import PedidoParcelaDB
+    from app.schemas.pedido import PedidoCreate
+    from app.services import fiscal_service, pedido_service
+
+    db, api, _, client = catalogo
+    db.add(EmpresaDB(id=3, nome="Empresa nova", slug="empresa-nova"))
+    db.flush()
+    db.add(EmpresaUsuarioDB(empresa_id=3, usuario_id=7, papel="ADMIN", ativo=True))
+    db.add(ClienteDB(id=3, empresa_id=3, nome="Cliente teste", tipo="Física"))
+    db.add(OpcaoAuxiliarDB(empresa_id=3, categoria="unidade_venda",
+                          nome="FARDO", situacao="Ativo"))
+    db.add(OpcaoAuxiliarDB(empresa_id=1, categoria="unidade_venda",
+                          nome="CAIXA-A", situacao="Ativo"))
+    db.commit()
+    PedidoParcelaDB.__table__.create(db.bind)
+    tenant = TenantContext(empresa_id=3, user_id=7)
+    api.dependency_overrides[get_current_tenant] = lambda: tenant
+    payload = {
+        "nome": "Produto novo", "grupo_produto": "Teste", "valor_custo": 10,
+        "unidade": "PÇ", "unidade_venda": "UN", "unidade_compra": "KG",
+        "unidade_controle": "ML",
+    }
+    resposta = client.post("/produtos/", json=payload)
+    assert resposta.status_code == 200, resposta.text
+    produto_id = resposta.json()["id"]
+    db.expire_all()
+    produto = db.get(ProdutoDB, produto_id)
+    for campo in ("unidade", "unidade_venda", "unidade_compra", "unidade_controle"):
+        assert getattr(produto, campo) == payload[campo]
+
+    atualizacao = {"unidade": "UN", "unidade_venda": "PÇ",
+                   "unidade_compra": "M", "unidade_controle": "M²"}
+    resposta = client.put(f"/produtos/{produto_id}", json=atualizacao)
+    assert resposta.status_code == 200, resposta.text
+    db.expire_all()
+    produto = db.get(ProdutoDB, produto_id)
+    for campo, valor in atualizacao.items():
+        assert getattr(produto, campo) == valor
+    assert client.put(f"/produtos/{produto_id}", json={"unidade_compra": "CAIXA-A"}).status_code == 422
+    assert client.put(f"/produtos/{produto_id}", json={"unidade_compra": "FARDO"}).status_code == 200
+    db.expire_all()
+    assert db.get(ProdutoDB, produto_id).unidade_compra == "FARDO"
+
+    venda = pedido_service.criar(db, PedidoCreate(
+        cliente_id=3, itens=[{
+            "tipo_item": "PRODUTO", "produto_id": produto_id,
+            "descricao": produto.nome, "unidade": produto.unidade_venda,
+            "quantidade": 1, "preco_unitario": 10,
+        }],
+    ), tenant)
+    assert venda["itens"][0]["unidade"] == "PÇ"
+    db.expire_all()
+    assert pedido_service.obter(db, venda["id"], tenant)["itens"][0]["unidade"] == "PÇ"
+    preparacao = fiscal_service.preparar_venda(db, venda["id"], "NFE", tenant)
+    assert preparacao.itens[0].unidade == "PÇ"
+
+
 def test_edita_produto_no_mesmo_id_preservando_equivalencia_e_valores(catalogo):
     db, _, _, client = catalogo
     ordem = db.get(OrdemProducaoDB, 1)

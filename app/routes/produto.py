@@ -11,6 +11,7 @@ from app.services.produto_service import (
     get_all,
     get_by_id,
     get_history,
+    get_product_units,
     get_technical_classifications,
     update,
 )
@@ -25,6 +26,14 @@ import re
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+@router.get("/unidades-comerciais")
+def listar_unidades_comerciais(
+    db: Session = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant),
+):
+    return get_product_units(db, tenant)
 
 
 @router.get("/classificacoes-tecnicas")
