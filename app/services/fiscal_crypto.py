@@ -194,11 +194,15 @@ def _assinatura_estrutural_temporaria(root):
 
 
 def validar_xsd(xml: bytes, assinado=False, processado=False):
+    import logging
+
+    etapa = "configuracao"
     pasta = os.getenv("FISCAL_NFE_SCHEMA_DIR")
     if not pasta:
         raise InfraFiscalIndisponivel("Pacote XSD oficial versionado não configurado.")
     diretorio = Path(pasta).resolve()
     try:
+        etapa = "manifesto"
         manifest_bytes = (diretorio / "manifest.json").read_bytes()
         if hashlib.sha256(manifest_bytes).hexdigest() != os.getenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256"):
             raise ValueError("Manifesto XSD não confere")
@@ -209,6 +213,7 @@ def validar_xsd(xml: bytes, assinado=False, processado=False):
         principal = manifest["principal_processado" if processado else "principal_assinado" if assinado else "principal"]
         if principal not in arquivos or not manifest["versao"]:
             raise ValueError("Manifesto incompleto")
+        etapa = "integridade_arquivos"
         for nome, sha in arquivos.items():
             path = (diretorio / nome).resolve()
             if not path.is_relative_to(diretorio) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
@@ -229,17 +234,32 @@ def validar_xsd(xml: bytes, assinado=False, processado=False):
                     raise ValueError("Dependência XSD fora do manifesto")
                 return self.resolve_filename(str(path), context)
 
+        etapa = "compilacao_schema"
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
         parser.resolvers.add(ResolverLocal())
         schema = etree.XMLSchema(etree.parse(str(diretorio / principal), parser))
+        etapa = "leitura_xml"
         root = ler_xml(xml)
         if not assinado and not processado and manifest.get("validacao_pre_assinatura") == "assinatura_estrutural_temporaria":
             # A assinatura sintética existe somente na cópia em memória para validar o leiaute.
             if principal != manifest["principal_assinado"]:
                 raise ValueError("Schema preliminar incompatível.")
+            etapa = "assinatura_estrutural"
             root = _assinatura_estrutural_temporaria(root)
+        etapa = "validacao_leiaute"
         schema.assertValid(root)
     except (OSError, KeyError, TypeError, ValueError, etree.LxmlError) as exc:
+        # Diagnostico de homologacao: nunca registrar XML, valores ou dados pessoais.
+        if os.getenv("SMARTTEC_ENV") == "staging":
+            logger = logging.getLogger(__name__)
+            logger.warning("FISCAL_XSD_DIAGNOSTICO etapa=%s tipo=%s", etapa, type(exc).__name__)
+            if isinstance(exc, etree.DocumentInvalid):
+                for erro in list(exc.error_log)[-10:]:
+                    tag = re.search(r"Element '\{[^}]+\}([A-Za-z0-9_]+)'", erro.message)
+                    logger.warning(
+                        "FISCAL_XSD_DIAGNOSTICO regra=%s elemento=%s",
+                        erro.type_name, tag.group(1) if tag else "nao_identificado",
+                    )
         raise InfraFiscalIndisponivel("XML/pacote XSD inválido ou não conferido. Nenhum documento autorizado.") from exc
     return hashlib.sha256(manifest_bytes).hexdigest()
 
