@@ -172,7 +172,7 @@ def gerar_xml(db, tenant, documento_id, dados):
         det = etree.SubElement(info, _tag("det"), nItem=str(posicao))
         prod = etree.SubElement(det, _tag("prod"))
         for nome, valor in (("cProd", item["cadastro_id"]), ("cEAN", revisao.gtin),
-                            ("xProd", item["descricao"]), ("NCM", item["ncm"])):
+                            ("xProd", fiscal_documentos.descricao_xml(item["descricao"])), ("NCM", item["ncm"])):
             _campo(prod, nome, valor)
         if item["cest"]:
             _campo(prod, "CEST", item["cest"])
