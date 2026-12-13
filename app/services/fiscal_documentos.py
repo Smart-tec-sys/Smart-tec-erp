@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
@@ -21,6 +22,20 @@ from app.services.fiscal_crypto import (
 from app.services.fiscal_infra import (
     auditar, autorizar, contexto_certificado, estabelecimento, exigir_instalacao, hash_json,
 )
+
+
+def descricao_xml(texto):
+    """Normaliza tipografia para xProd sem alterar o snapshot comercial."""
+    if not isinstance(texto, str):
+        raise ValueError("Descrição fiscal ausente.")
+    descricao = unicodedata.normalize("NFC", texto).translate(str.maketrans({
+        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    }))
+    descricao = re.sub(r"\s+", " ", descricao).strip()
+    if not 1 <= len(descricao) <= 120 or not re.fullmatch(r"[!-ÿ](?:[ -ÿ]*[!-ÿ])?", descricao):
+        raise ValueError("Descrição fiscal incompatível com o leiaute NF-e; revise o item da venda.")
+    return descricao
 
 
 def _valor_xml(texto):
@@ -276,7 +291,7 @@ def validar(db, tenant, documento_id, revisao):
         produto_xml = det.find(f"{{{NFE_NS}}}prod")
         if produto_xml is None:
             raise ValueError("Produto fiscal ausente.")
-        for campo, esperado in [("xProd", item["descricao"]), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
+        for campo, esperado in [("xProd", descricao_xml(item["descricao"])), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
             if produto_xml.findtext(f"{{{NFE_NS}}}{campo}") != esperado:
                 raise ValueError("Descrição/unidade/NCM fiscal divergem da preparação.")
         tributo = tributos[item["item_id"]]
