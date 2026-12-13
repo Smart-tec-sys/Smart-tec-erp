@@ -389,6 +389,11 @@ export const getProductGroups = async (): Promise<string[]> => {
   return adaptOptions(items)
 }
 
+export const createProductGroup = (nome: string) =>
+  request<AuxOption>('/opcoes-auxiliares/', {
+    method: 'POST', body: JSON.stringify({ categoria: 'grupo_produto', nome }),
+  })
+
 export const getProductUnits = async (): Promise<string[]> => {
   return request<string[]>('/produtos/unidades-comerciais')
 }

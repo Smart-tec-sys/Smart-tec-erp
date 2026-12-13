@@ -211,6 +211,43 @@ def test_unidades_para_novo_assinante_e_isolamento(catalogo):
     assert "FARDO" not in resposta.json()
 
 
+def test_novo_assinante_pode_cadastrar_grupo_auxiliar(catalogo):
+    from app.routes.opcao_auxiliar import router as opcoes_router
+
+    db, api, _, client = catalogo
+    api.include_router(opcoes_router, prefix="/opcoes-auxiliares")
+    db.add(EmpresaDB(id=3, nome="Empresa nova", slug="empresa-nova"))
+    db.commit()
+    tenant = TenantContext(empresa_id=3, user_id=7)
+    api.dependency_overrides[get_current_tenant] = lambda: tenant
+    rota = "/opcoes-auxiliares/categoria/grupo_produto"
+    assert client.get(rota).json() == []
+    resposta = client.post("/opcoes-auxiliares/", json={
+        "categoria": "grupo_produto", "nome": "Grupo novo",
+    })
+    assert resposta.status_code == 200
+    assert [grupo["nome"] for grupo in client.get(rota).json()] == ["Grupo novo"]
+    produto = client.post("/produtos/", json={
+        "nome": "Produto novo", "grupo_produto": "Grupo novo",
+        "unidade_venda": "UN", "valor_custo": 10,
+    })
+    assert produto.status_code == 200, produto.text
+    assert produto.json()["grupo_produto"] == "Grupo novo"
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=1, user_id=7)
+    assert "Grupo novo" not in [grupo["nome"] for grupo in client.get(rota).json()]
+
+
+def test_erro_ao_buscar_grupos_nao_parece_lista_vazia(catalogo):
+    from app.routes.opcao_auxiliar import router as opcoes_router
+
+    db, api, _, client = catalogo
+    api.include_router(opcoes_router, prefix="/opcoes-auxiliares")
+    with patch.object(db, "query", side_effect=RuntimeError("falha sintetica")):
+        resposta = client.get("/opcoes-auxiliares/categoria/grupo_produto")
+    assert resposta.status_code == 500
+    assert "falha sintetica" not in resposta.text
+
+
 def test_unidades_criacao_edicao_venda_e_preparacao_fiscal(catalogo):
     from app.models.pedido import PedidoParcelaDB
     from app.schemas.pedido import PedidoCreate

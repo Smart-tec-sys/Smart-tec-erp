@@ -1,4 +1,4 @@
-"""Migracao NCM exclusiva do banco fiscal de homologacao."""
+"""Migracoes exclusivas do banco fiscal de homologacao."""
 import os
 from pathlib import Path
 
@@ -21,15 +21,17 @@ def main():
     if url.host != "dpg-dbst1l6i0phs73e2goc0-a":
         raise RuntimeError("Host nao autorizado.")
 
-    arquivo = (
-        Path(__file__).resolve().parents[2]
-        / "migrations"
-        / "20261212_fiscal_ncm_contexto_up.sql"
+    pasta = Path(__file__).resolve().parents[2] / "migrations"
+    arquivos = (
+        "20261212_fiscal_ncm_contexto_up.sql",
+        "20261107_produtos_classificacoes_tecnicas_up.sql",
     )
-
-    sql = "\n".join(
-        linha for linha in arquivo.read_text(encoding="utf-8").splitlines()
-        if linha.strip() not in {"BEGIN;", "COMMIT;"}
+    sql_ncm, sql_classificacoes = (
+        "\n".join(
+            linha for linha in (pasta / arquivo).read_text(encoding="utf-8").splitlines()
+            if linha.strip() not in {"BEGIN;", "COMMIT;"}
+        )
+        for arquivo in arquivos
     )
 
     conn = psycopg2.connect(
@@ -59,7 +61,7 @@ def main():
                 )
 
                 if cur.fetchone()[0] is None:
-                    cur.execute(sql)
+                    cur.execute(sql_ncm)
                     print("MIGRACAO NCM APLICADA", flush=True)
                 else:
                     print("MIGRACAO NCM JA INSTALADA", flush=True)
@@ -74,7 +76,15 @@ def main():
                 if cur.fetchone()[0] != 1:
                     raise RuntimeError("Protecao NCM ausente.")
 
+                cur.execute("SELECT to_regclass('public.classificacoes_tecnicas_produtos')")
+                if cur.fetchone()[0] is None:
+                    cur.execute(sql_classificacoes)
+                    print("MIGRACAO CLASSIFICACOES APLICADA", flush=True)
+                else:
+                    print("MIGRACAO CLASSIFICACOES JA INSTALADA", flush=True)
+
         print("MIGRACAO NCM CONFIRMADA", flush=True)
+        print("MIGRACAO CLASSIFICACOES CONFIRMADA", flush=True)
 
     finally:
         conn.close()

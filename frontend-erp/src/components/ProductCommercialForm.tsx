@@ -5,6 +5,7 @@ import { commercialDisplayText } from '../utils/commercialDisplay'
 import { useEffect, useRef, useState } from 'react'
 import {
     createProduct,
+    createProductGroup,
     getProductGroups,
     getProductTechnicalClassifications,
     getProductUnits,
@@ -80,31 +81,63 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
         useState<ProductTechnicalClassifications>({
             grupo_tecnico: [], familia_tecnica: [], modelo_tecnico: [],
         })
-    const [loading, setLoading] = useState(true)
-    const [optionError, setOptionError] = useState('')
+    const [groupStatus, setGroupStatus] = useState({ loading: true, error: '' })
+    const [unitStatus, setUnitStatus] = useState({ loading: true, error: '' })
+    const [technicalStatus, setTechnicalStatus] = useState({ loading: true, error: '' })
+    const [newGroup, setNewGroup] = useState('')
+    const [groupSaving, setGroupSaving] = useState(false)
+    const [groupSaveError, setGroupSaveError] = useState('')
     const [error, setError] = useState('')
     const [saving, setSaving] = useState(false)
     const inFlight = useRef(false)
+    const groupInFlight = useRef(false)
     const classificationOptions = (field: 'grupo_tecnico' | 'familia_tecnica' | 'modelo_tecnico') =>
         technicalClassifications[field]
     useEffect(() => {
         let cancelled = false
-        Promise.all([
-            getProductGroups(),
-            getProductUnits(),
-            getProductTechnicalClassifications(),
-        ]).then(([g, u, technical]) => {
-            if (cancelled) return
-            setGroups(g)
-            setUnits(u)
-            setTechnicalClassifications(technical)
-        }).catch(() => { if (!cancelled) setOptionError('Não foi possível carregar grupos, unidades e classificações técnicas. Reabra o formulário para tentar novamente.') })
-            .finally(() => { if (!cancelled) setLoading(false) })
+        setGroupStatus({ loading: true, error: '' })
+        setUnitStatus({ loading: true, error: '' })
+        setTechnicalStatus({ loading: true, error: '' })
+        void getProductGroups()
+            .then(g => { if (!cancelled) { setGroups(g); setGroupStatus({ loading: false, error: '' }) } })
+            .catch(() => { if (!cancelled) setGroupStatus({ loading: false, error: 'Não foi possível carregar os grupos de produto. Reabra o formulário para tentar novamente.' }) })
+        void getProductUnits()
+            .then(u => { if (!cancelled) { setUnits(u); setUnitStatus({ loading: false, error: '' }) } })
+            .catch(() => { if (!cancelled) setUnitStatus({ loading: false, error: 'Não foi possível carregar as unidades. Reabra o formulário para tentar novamente.' }) })
+        void getProductTechnicalClassifications()
+            .then(technical => { if (!cancelled) { setTechnicalClassifications(technical); setTechnicalStatus({ loading: false, error: '' }) } })
+            .catch(() => { if (!cancelled) setTechnicalStatus({ loading: false, error: 'Não foi possível carregar as classificações técnicas. Reabra o formulário para tentar novamente.' }) })
         return () => { cancelled = true }
     }, [catalog])
 
+    const addGroup = async () => {
+        const nome = newGroup.trim()
+        if (!nome || groupInFlight.current) return
+        const existente = groups.find(group => group.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))
+        if (existente) {
+            setDraft({ ...draft, grupo_produto: existente })
+            setNewGroup('')
+            setGroupSaveError('')
+            return
+        }
+        groupInFlight.current = true
+        setGroupSaving(true)
+        setGroupSaveError('')
+        try {
+            const created = await createProductGroup(nome)
+            setGroups(previous => [...previous, created.nome])
+            setDraft(previous => ({ ...previous, grupo_produto: created.nome }))
+            setNewGroup('')
+        } catch (e) {
+            setGroupSaveError(e instanceof Error ? e.message : String(e))
+        } finally {
+            groupInFlight.current = false
+            setGroupSaving(false)
+        }
+    }
+
     const save = async () => {
-        if (inFlight.current || fiscalBusy) return
+        if (inFlight.current || groupInFlight.current || fiscalBusy) return
         setError('')
         try {
             if (!draft.nome.trim()) throw new Error('O nome do produto é obrigatório.')
@@ -168,7 +201,9 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
                 {textFields.map(field => <label className="modal-field" key={field}>{labels[field]}
                     {field === 'grupo_produto' || field === 'unidade_venda' ? <select
                         required={creating || field === 'unidade_venda'}
-                        disabled={loading || Boolean(optionError)}
+                        disabled={field === 'grupo_produto'
+                            ? groupStatus.loading || Boolean(groupStatus.error)
+                            : unitStatus.loading || Boolean(unitStatus.error)}
                         value={draft[field]}
                         onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
                         <option value="">Não informado</option>{optionsWithCurrent(
@@ -176,13 +211,13 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
                         ).map(value => <option key={value}>{value}</option>)}
                     </select>
                     : field === 'grupo_tecnico' || field === 'familia_tecnica' || field === 'modelo_tecnico'
-                        ? <select disabled={loading || Boolean(optionError)} value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
+                        ? <select disabled={technicalStatus.loading || Boolean(technicalStatus.error)} value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
                             <option value="">Não informado</option>
                             {optionsWithCurrent(classificationOptions(field), draft[field]).map(value =>
                                 <option key={value}>{value}</option>)}
                         </select>
                     : field === 'unidade' || field === 'unidade_compra' || field === 'unidade_controle'
-                        ? <select value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
+                        ? <select disabled={unitStatus.loading || Boolean(unitStatus.error)} value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
                             <option value="">Não informado</option>
                             {optionsWithCurrent(units, draft[field]).map(value =>
                                 <option key={value}>{value}</option>)}
@@ -199,13 +234,22 @@ export function ProductCommercialForm({ product, catalog, catalogCompany, onCanc
                 <div className="modal-field"><span>Recalcular preço</span><button type="button" className="secondary-button" onClick={recalculateSalePrice}>Usar custo final + margem</button></div>
                 {product && <label className="modal-field">Custo final atual<input readOnly value={formatCurrency(Number(product.custo_final || 0))} /></label>}
             </div>
+            {!groupStatus.loading && !groupStatus.error && <div className="modal-field">
+                {groups.length === 0 && <p>Nenhum grupo de produto cadastrado para esta empresa.</p>}
+                <label>Novo grupo de produto<input maxLength={150} value={newGroup}
+                    onChange={e => setNewGroup(e.target.value)} disabled={groupSaving} /></label>
+                <button type="button" disabled={groupSaving || !newGroup.trim()} onClick={() => void addGroup()}>
+                    {groupSaving ? 'Cadastrando...' : 'Cadastrar e selecionar grupo'}
+                </button>
+                {groupSaveError && <p role="alert">{groupSaveError}</p>}
+            </div>}
             <p>Ao salvar, o sistema recalcula o custo final: custo + despesas acessórias + outras despesas. O valor de venda manual é preservado; use “Usar custo final + margem” quando desejar recalculá-lo.</p>
             <p>Classificações técnicas usam a lista canônica da empresa. Os campos de fornecedor seguem o formato textual legado e não alteram equivalências técnicas.</p>
-            {loading && <p role="status">Carregando grupos, unidades e classificações técnicas...</p>}
-            {optionError && <p role="alert">{optionError}</p>}
+            {(groupStatus.loading || unitStatus.loading || technicalStatus.loading) && <p role="status">Carregando opções do produto...</p>}
+            {[groupStatus.error, unitStatus.error, technicalStatus.error].filter(Boolean).map(message => <p role="alert" key={message}>{message}</p>)}
             {error && <div className="modal-error" role="alert">{error}</div>}
             {creating && <p>Nome, grupo, unidade de venda e custo são obrigatórios. Os demais campos são opcionais.</p>}
-            <div className="modal-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancelar</button><button className="primary-button" type="submit" disabled={loading || Boolean(optionError)}>{saving ? 'Salvando...' : creating ? 'Salvar produto' : 'Salvar alterações'}</button></div>
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={onCancel} disabled={groupSaving}>Cancelar</button><button className="primary-button" type="submit" disabled={groupSaving || (creating && (groupStatus.loading || Boolean(groupStatus.error) || unitStatus.loading || Boolean(unitStatus.error)))}>{saving ? 'Salvando...' : creating ? 'Salvar produto' : 'Salvar alterações'}</button></div>
         </fieldset>
     </form>
     {product && catalogCompany && session?.empresa.id === Number(catalogCompany) && !saving && (

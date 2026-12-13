@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -14,6 +16,7 @@ from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/")
@@ -32,10 +35,11 @@ def listar_por_categoria(categoria: str, db: Session=Depends(get_db), tenant: Te
     try:
         return get_by_categoria(db, categoria, tenant)
     except Exception as e:
+        logger.exception("Falha ao listar opções auxiliares por categoria")
         raise HTTPException(
             status_code=500,
-            detail=f"Erro ao listar opções por categoria: {str(e)}"
-        )
+            detail="Erro ao listar opções por categoria."
+        ) from e
 
 
 @router.post("/")

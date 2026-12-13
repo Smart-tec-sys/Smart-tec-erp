@@ -27,6 +27,10 @@ personalizadas continuam sujeitas a validacao fiscal. Nenhuma lista global de
 classificacoes tecnicas e inventada e nenhum produto e reclassificado
 automaticamente.
 
+Quando nao houver grupo comercial, o formulario permite cadastrar e selecionar
+uma opcao auxiliar da propria empresa. O carregamento de grupos, unidades e
+classificacoes tecnicas e independente e informa falhas por categoria.
+
 Os campos de fornecedor do produto sao texto no modelo atual, nao chaves
 estrangeiras. A edicao preserva essa representacao e nao cria nem altera
 equivalencias tecnicas, que mantem seus proprios vinculos por produto e
@@ -52,7 +56,9 @@ Aplicacao futura, depois das migrations-base de empresas/produtos e
    `20261108_produtos_historico_alteracoes_down.sql`): cria o historico e suas
    FKs para empresa, produto e usuario/vinculo.
 
-Ambas permanecem locais e nao foram executadas.
+O executor seguro fiscal inclui a primeira migration na mesma transacao da
+migration NCM, somente quando a tabela estiver ausente e com as protecoes de
+destino existentes. Nenhuma migration remota foi executada nesta etapa.
 
 Orcamentos e pedidos armazenam descricao, unidade, quantidade e preco no item do
 documento, e a edicao do catalogo nao atualiza esses itens. Ordens liberadas

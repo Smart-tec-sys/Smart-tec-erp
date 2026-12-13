@@ -22,19 +22,15 @@ def get_all(db: Session, tenant: TenantContext):
 
 def get_by_categoria(db: Session, categoria: str, tenant: TenantContext):
     empresa_id = require_tenant(tenant)
-    try:
-        return (
-            db.query(OpcaoAuxiliarDB)
-            .filter(
-                OpcaoAuxiliarDB.categoria == categoria,
-                OpcaoAuxiliarDB.empresa_id == empresa_id,
-            )
-            .order_by(OpcaoAuxiliarDB.ordem.asc(), OpcaoAuxiliarDB.nome.asc())
-            .all()
+    return (
+        db.query(OpcaoAuxiliarDB)
+        .filter(
+            OpcaoAuxiliarDB.categoria == categoria,
+            OpcaoAuxiliarDB.empresa_id == empresa_id,
         )
-    except Exception as e:
-        print(f"Erro ao buscar opções auxiliares por categoria: {e}")
-        return []
+        .order_by(OpcaoAuxiliarDB.ordem.asc(), OpcaoAuxiliarDB.nome.asc())
+        .all()
+    )
 
 
 def get_by_id(db: Session, opcao_id: int, tenant: TenantContext):
