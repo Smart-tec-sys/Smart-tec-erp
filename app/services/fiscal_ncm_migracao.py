@@ -1,0 +1,84 @@
+"""Migracao NCM exclusiva do banco fiscal de homologacao."""
+import os
+from pathlib import Path
+
+import psycopg2
+from sqlalchemy.engine import make_url
+from app.settings import get_database_url
+
+
+def main():
+    if os.getenv("SMARTTEC_ENV") != "staging":
+        raise RuntimeError("Ambiente nao autorizado.")
+
+    url = make_url(get_database_url())
+
+    banco = "smart_tec_fiscal_v1_homolog_db"
+
+    if url.database != banco:
+        raise RuntimeError("Banco nao autorizado.")
+
+    if url.host != "dpg-dbst1l6i0phs73e2goc0-a":
+        raise RuntimeError("Host nao autorizado.")
+
+    arquivo = (
+        Path(__file__).resolve().parents[2]
+        / "migrations"
+        / "20261212_fiscal_ncm_contexto_up.sql"
+    )
+
+    sql = "\n".join(
+        linha for linha in arquivo.read_text(encoding="utf-8").splitlines()
+        if linha.strip() not in {"BEGIN;", "COMMIT;"}
+    )
+
+    conn = psycopg2.connect(
+        host=url.host,
+        port=url.port or 5432,
+        dbname=url.database,
+        user=url.username,
+        password=url.password,
+        connect_timeout=10,
+    )
+
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT current_database()")
+
+                if cur.fetchone()[0] != banco:
+                    raise RuntimeError("Destino incorreto.")
+
+                cur.execute("SET LOCAL search_path TO public")
+                cur.execute("SET LOCAL lock_timeout = '10s'")
+                cur.execute("SET LOCAL statement_timeout = '60s'")
+                cur.execute("SELECT pg_advisory_xact_lock(20261212, 6303)")
+
+                cur.execute(
+                    "SELECT to_regclass('public.fiscal_ncm_contextos')"
+                )
+
+                if cur.fetchone()[0] is None:
+                    cur.execute(sql)
+                    print("MIGRACAO NCM APLICADA", flush=True)
+                else:
+                    print("MIGRACAO NCM JA INSTALADA", flush=True)
+
+                cur.execute("""
+                    SELECT count(*) FROM pg_trigger
+                    WHERE tgrelid = 'public.fiscal_ncm_contextos'::regclass
+                      AND tgname = 'fiscal_ncm_contextos_append_only'
+                      AND tgenabled IN ('O', 'A')
+                """)
+
+                if cur.fetchone()[0] != 1:
+                    raise RuntimeError("Protecao NCM ausente.")
+
+        print("MIGRACAO NCM CONFIRMADA", flush=True)
+
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
