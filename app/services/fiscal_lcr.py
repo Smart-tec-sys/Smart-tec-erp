@@ -132,6 +132,46 @@ def obter_lcr(emissor):
         ):
             return anterior
 
+        arquivos_contingencia = {
+            "Autoridade Certificadora Raiz Brasileira v5": "raiz-v5.crl",
+            "AC Secretaria da Receita Federal do Brasil v4": "receita-v4.crl",
+        }
+
+        arquivo = arquivos_contingencia.get(nome)
+
+        if arquivo:
+            try:
+                dados = (PASTA / arquivo).read_bytes()
+
+                if len(dados) > LIMITE:
+                    raise ValueError("LCR local acima do limite.")
+
+                if dados.startswith(b"-----BEGIN"):
+                    crl = x509.load_pem_x509_crl(dados)
+                else:
+                    crl = x509.load_der_x509_crl(dados)
+
+                if not validar_lcr(
+                    crl, emissor, datetime.now(timezone.utc)
+                ):
+                    raise ValueError("LCR local invalida ou vencida.")
+
+                if anterior is not None:
+                    if crl.last_update_utc < anterior.last_update_utc:
+                        raise ValueError("LCR local anterior ao cache.")
+
+                CACHE[nome] = crl
+
+                print("LCR_CONTINGENCIA_VALIDADA:", nome, flush=True)
+
+                return crl
+
+            except (OSError, ValueError) as exc:
+                print(
+                    "LCR_CONTINGENCIA_FALHA:",
+                    nome, type(exc).__name__, flush=True
+                )
+
         raise ValueError("LCR vigente indisponivel: " + nome)
 
 
