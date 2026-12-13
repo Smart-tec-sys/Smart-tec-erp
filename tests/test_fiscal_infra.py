@@ -1013,3 +1013,20 @@ def test_sincronizacao_municipio_bloqueia_outra_empresa(infra):
         fiscal_infra.sincronizar_municipio_central(
             db, TenantContext(empresa_id=2, user_id=1), ident
         )
+
+
+@pytest.mark.parametrize("original,esperado", [
+    ("ESTOR TÊXTIL SCREEN 3% — TESTE FISCAL", "ESTOR TÊXTIL SCREEN 3% - TESTE FISCAL"),
+    ("  A\u00a0– B\n", "A - B"),
+    ("Descrição congelada da venda", "Descrição congelada da venda"),
+    ("A", "A"),
+])
+def test_descricao_xml_tipografia(original, esperado):
+    assert fiscal_documentos.descricao_xml(original) == esperado
+
+
+@pytest.mark.parametrize("original", [None, "", "X" * 121, "Produto 😀"])
+def test_descricao_xml_incompativel_bloqueia_sem_truncar(original):
+    with pytest.raises(ValueError):
+        fiscal_documentos.descricao_xml(original)
+
