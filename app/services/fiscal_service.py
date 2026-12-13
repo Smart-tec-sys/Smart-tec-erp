@@ -120,6 +120,7 @@ def preparar_venda(
 ):
     empresa_id = contexto_fiscal(tenant)
     pendencias = []
+    tabelas_fiscais = None
 
     def pendencia(codigo, campo, mensagem):
         pendencias.append({"codigo": codigo, "campo": campo, "mensagem": mensagem})
@@ -289,6 +290,19 @@ def preparar_venda(
                 pendencia("DESCRICAO_UNIDADE", campo, "Descrição/unidade ausente no item salvo; não será substituída pelo catálogo.")
             from app.services.fiscal_ncm import ncm_aprovado
             classificacao = ncm_aprovado(db, empresa_id, produto) if produto is not None else None
+            dados_fiscais = {}
+            if produto is not None:
+                from sqlalchemy import inspect
+                if tabelas_fiscais is None:
+                    tabelas_fiscais = set(inspect(db.connection()).get_table_names())
+                if "fiscal_produtos" in tabelas_fiscais:
+                    from app.services.fiscal_cadastros import ler_produto
+                    dados_fiscais = ler_produto(db, tenant, produto.id)["dados"]
+
+            origem_fiscal = dados_fiscais.get("origem_mercadoria")
+            if origem_fiscal in (None, ""):
+                origem_fiscal = produto.origem if produto is not None else None
+
             linha = {
                 "item_id": item.id, "tipo_item": item.tipo_item, "cadastro_id": cadastro_id,
                 "descricao": item.descricao, "unidade": item.unidade,
@@ -300,15 +314,15 @@ def preparar_venda(
                 "ncm_aprovacao_id": classificacao["aprovacao_id"] if classificacao else None,
                 "ncm_versao_id": classificacao["versao_id"] if classificacao else None,
                 "cest": produto.cest if produto else None,
-                "origem": produto.origem if produto else None,
+                "origem": origem_fiscal,
             }
             if tipo != "NFSE":
                 if not re.fullmatch(r"[0-9]{8}", linha["ncm"] or ""):
                     pendencia("NCM_AUSENTE_OU_INVALIDO", f"{campo}.ncm", "NCM ausente ou fora do formato; validar com responsável fiscal.")
                 if linha["cest"] and not re.fullmatch(r"[0-9]{7}", linha["cest"]):
                     pendencia("CEST_FORMATO", f"{campo}.cest", "CEST informado fora do formato; não será corrigido automaticamente.")
-                if not linha["origem"]:
-                    pendencia("ORIGEM_MERCADORIA", f"{campo}.origem", "Origem da mercadoria não informada.")
+                if not re.fullmatch(r"[0-8]", str(linha["origem"])):
+                    pendencia("ORIGEM_MERCADORIA", f"{campo}.origem", "Origem da mercadoria ausente ou fora dos códigos 0 a 8.")
                 if produto is not None and estabelecimento_fiscal is None:
                     # O saneamento consultivo não reabre o fluxo estruturado de
                     # estabelecimento/XML já revisado na infraestrutura fiscal.
@@ -318,7 +332,7 @@ def preparar_venda(
                         # NCM/CEST/origem ausentes já foram relacionados acima.
                         if aviso["codigo"] in {"NCM_AUSENTE_OU_INVALIDO", "CEST_FORMATO"}:
                             continue
-                        if aviso["codigo"] == "ORIGEM_MERCADORIA" and not linha["origem"]:
+                        if aviso["codigo"] == "ORIGEM_MERCADORIA":
                             continue
                         pendencia(aviso["codigo"], f"{campo}.{aviso['campo']}", aviso["mensagem"])
                 mensagem = "CFOP, CST/CSOSN e tributação da operação precisam de cadastro e revisão fiscal; não serão inferidos do NCM."

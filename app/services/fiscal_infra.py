@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import inspect
 
+from app.schemas.fiscal import ConfiguracaoFiscal
 from app.models.empresa import EmpresaDB
 from app.models.empresa_usuario import EmpresaUsuarioDB
 from app.models.usuario import UsuarioDB
@@ -92,6 +93,47 @@ def atualizar_estabelecimento(db, tenant, identificador, dados):
         "depois": hash_json({"nome": row.nome, "configuracao": row.configuracao}),
     })
     return resumo_estabelecimento(row)
+
+
+def sincronizar_municipio_central(db, tenant, identificador):
+    est = estabelecimento(db, tenant, identificador, bloquear=True)
+    central = preparar_estabelecimento_central(db, tenant)
+
+    if (central["empresa_id"] != est.empresa_id
+            or central["estabelecimento_id"] != est.id
+            or central["cnpj"] != est.cnpj):
+        raise ValueError("Cadastro central incompatível.")
+
+    cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
+    endereco = cfg.endereco
+    origem = ConfiguracaoFiscal.model_validate(
+        central["configuracao"]
+    ).endereco
+
+    if any(getattr(endereco, campo) != getattr(origem, campo)
+           for campo in ("uf", "cidade", "cep")):
+        raise ValueError("Endereços fiscais divergentes.")
+
+    codigo = origem.codigo_municipio
+    if not re.fullmatch(r"[0-9]{7}", codigo or ""):
+        raise ValueError("Código IBGE ausente ou inválido.")
+
+    if endereco.codigo_municipio:
+        if endereco.codigo_municipio != codigo:
+            raise ValueError("Código IBGE divergente.")
+        return resumo_estabelecimento(est)
+
+    antes = hash_json(est.configuracao)
+    endereco.codigo_municipio = codigo
+    est.configuracao = cfg.model_dump(mode="json")
+
+    auditar(db, tenant, "MUNICIPIO_FISCAL_SINCRONIZADO", {
+        "estabelecimento_id": est.id,
+        "antes": antes,
+        "depois": hash_json(est.configuracao),
+    })
+
+    return resumo_estabelecimento(est)
 
 
 def resumo_estabelecimento(row):

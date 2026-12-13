@@ -59,6 +59,9 @@ export const createFiscalEstablishment = (cnpj: string, nome: string, configurac
   call<FiscalEstablishment>('/estabelecimentos', 'POST', { cnpj, nome, configuracao })
 export const updateFiscalEstablishment = (id: number, cnpj: string, nome: string, configuracao: Record<string, unknown>) =>
   call<FiscalEstablishment>(`/estabelecimentos/${id}`, 'PUT', { cnpj, nome, configuracao })
+export const syncFiscalMunicipality = (id: number) =>
+  call<FiscalEstablishment>(`/estabelecimentos/${id}/sincronizar-municipio`, 'POST')
+
 export const configureFiscalNumbering = (id: number, ambiente: string, serie: number, proximo_numero: number) =>
   call<{ configurada: boolean }>(`/estabelecimentos/${id}/numeracao`, 'POST', { ambiente, serie, proximo_numero, modelo: '55' })
 export const getFiscalCertificate = (id: number) =>

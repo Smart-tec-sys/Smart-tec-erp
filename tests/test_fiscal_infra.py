@@ -934,3 +934,65 @@ def test_safeweb_auto_revogacao(a1, monkeypatch):
 
     with pytest.raises(fiscal_crypto.InfraFiscalIndisponivel):
         fiscal_crypto._validar_cadeia_safeweb(leaf)
+
+
+@pytest.mark.parametrize("codigo,central_codigo,divergente", [
+    (None, "3550308", False),
+    ("3550308", "3550308", False),
+    ("3509502", "3550308", True),
+])
+def test_sincronizacao_municipio_central(infra, codigo, central_codigo, divergente):
+    from copy import deepcopy
+
+    db, _, tenant, _, client = infra
+    ident = est(infra)
+    row = fiscal_infra.estabelecimento(db, tenant, ident)
+
+    cfg = deepcopy(row.configuracao)
+    cfg["endereco"].update({
+        "uf": "SP",
+        "cidade": "Sao Paulo",
+        "cep": "01001000",
+        "codigo_municipio": codigo,
+    })
+    row.configuracao = cfg
+    db.commit()
+
+    original = deepcopy(row.configuracao)
+    central = deepcopy(original)
+    central["endereco"]["codigo_municipio"] = central_codigo
+
+    dados = {
+        "empresa_id": row.empresa_id,
+        "estabelecimento_id": ident,
+        "cnpj": row.cnpj,
+        "configuracao": central,
+    }
+
+    rota = f"/fiscal/infra/estabelecimentos/{ident}/sincronizar-municipio"
+
+    with patch("app.services.fiscal_infra.preparar_estabelecimento_central", return_value=dados):
+        resposta = client.post(rota)
+
+        if divergente:
+            assert resposta.status_code in (400, 409, 422)
+            db.refresh(row)
+            assert row.configuracao == original
+        else:
+            assert resposta.status_code == 200, resposta.text
+            esperado = deepcopy(original)
+            esperado["endereco"]["codigo_municipio"] = central_codigo
+            db.refresh(row)
+            assert row.configuracao == esperado
+            assert client.post(rota).status_code == 200
+            db.refresh(row)
+            assert row.configuracao == esperado
+
+
+def test_sincronizacao_municipio_bloqueia_outra_empresa(infra):
+    db, _, tenant, _, _ = infra
+    ident = est(infra)
+    with pytest.raises(PermissionError):
+        fiscal_infra.sincronizar_municipio_central(
+            db, TenantContext(empresa_id=2, user_id=1), ident
+        )

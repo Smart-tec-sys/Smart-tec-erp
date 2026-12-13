@@ -110,6 +110,16 @@ def atualizar(est_id: int, dados: EstabelecimentoInput, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_infra.atualizar_estabelecimento(db, tenant, est_id, dados), True)
 
 
+@router.post("/infra/estabelecimentos/{est_id}/sincronizar-municipio")
+def sincronizar_municipio(est_id: int, db: Db, tenant: Tenant):
+    return executar(
+        db, tenant,
+        lambda: fiscal_infra.sincronizar_municipio_central(
+            db, tenant, est_id
+        ), True,
+    )
+
+
 @router.get("/infra/estabelecimentos/{est_id}/certificado")
 def certificado_status(est_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_infra.status_certificado(db, tenant, est_id))

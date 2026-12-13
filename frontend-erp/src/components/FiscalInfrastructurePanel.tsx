@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
-  updateFiscalEstablishment, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
+  updateFiscalEstablishment, syncFiscalMunicipality, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
   fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
   type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
 } from '../services/fiscalInfrastructure'
@@ -78,6 +78,49 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       <option value="">Selecione</option>
       {establishments.map(est => <option key={est.id} value={est.id}>{est.nome} · {est.cnpj}</option>)}
     </select></label>
+    {selected && <button type="button" disabled={busy || preparingSale} onClick={() => void run(async () => {
+      const dados = await prepareCentralFiscalEstablishment()
+      const atual = establishments.find(est => String(est.id) === selected)
+
+      if (!atual || dados.empresa_id !== preparation.empresa_id ||
+          dados.estabelecimento_id !== Number(selected) ||
+          dados.cnpj !== atual.cnpj) {
+        throw new Error('Cadastro central incompatível com o estabelecimento.')
+      }
+
+      const cfg = structuredClone(atual.configuracao) as Record<string, unknown>
+      const endereco = cfg.endereco as Record<string, unknown>
+      const centralEndereco = dados.configuracao.endereco as Record<string, unknown>
+
+      if (!endereco || !centralEndereco ||
+          endereco.uf !== centralEndereco.uf ||
+          endereco.cidade !== centralEndereco.cidade ||
+          endereco.cep !== centralEndereco.cep) {
+        throw new Error('Confira a correspondência dos endereços fiscais.')
+      }
+
+      if (!/^[0-9]{7}$/.test(String(centralEndereco.codigo_municipio ?? ''))) {
+        throw new Error('Código IBGE ausente ou inválido.')
+      }
+
+      if (endereco.codigo_municipio) {
+        if (endereco.codigo_municipio !== centralEndereco.codigo_municipio) {
+          throw new Error('Códigos IBGE divergentes. Necessária revisão.')
+        }
+        return 'Código IBGE já atualizado.'
+      }
+
+
+
+      if (!window.confirm('Completar o código IBGE do estabelecimento com os dados do cadastro central?')) {
+        return 'Atualização cancelada.'
+      }
+
+      await syncFiscalMunicipality(Number(selected))
+      setEstablishments(await listFiscalEstablishments())
+      await selectEstablishment(selected)
+      return 'Código IBGE atualizado com sucesso.'
+    })}>Atualizar dados da empresa</button>}
     {!selected && <>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const dados = await prepareCentralFiscalEstablishment()
