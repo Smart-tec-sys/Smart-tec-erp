@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from http.client import HTTPException, HTTPSConnection
 import hmac
+import logging
 import re
 import ssl
 
@@ -115,6 +116,8 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
         raise RetornoAutorizacaoInconclusivo("Resposta XML inválida.") from exc
 
     corpos = raiz.findall("s:Body", _NS) if raiz.tag == f"{{{_SOAP}}}Envelope" else []
+    if len(corpos) == 1 and corpos[0].find("s:Fault", _NS) is not None:
+        raise RetornoAutorizacaoInconclusivo("Falha SOAP na autorizacao.")
     lotes = corpos[0].findall(".//n:retEnviNFe", _NS) if len(corpos) == 1 else []
     if len(lotes) != 1 or lotes[0].findtext("n:tpAmb", namespaces=_NS) != "2":
         raise RetornoAutorizacaoInconclusivo("Retorno do lote de homologação ausente.")
@@ -122,7 +125,7 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
 
     status_lote = lote.findtext("n:cStat", namespaces=_NS)
     motivo_lote = lote.findtext("n:xMotivo", namespaces=_NS)
-    if not re.fullmatch(r"[0-9]{3}", status_lote or "") or not motivo_lote or len(motivo_lote) > 255:
+    if not re.fullmatch(r"[0-9]{3,4}", status_lote or "") or not motivo_lote or len(motivo_lote) > 255:
         raise RetornoAutorizacaoInconclusivo("Status do lote ausente.")
     recibo = lote.findtext("n:infRec/n:nRec", namespaces=_NS)
     if status_lote != "104":
@@ -140,7 +143,7 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
     status_nfe = inf.findtext("n:cStat", namespaces=_NS)
     motivo_nfe = inf.findtext("n:xMotivo", namespaces=_NS)
     protocolo = inf.findtext("n:nProt", namespaces=_NS)
-    if (not re.fullmatch(r"[0-9]{3}", status_nfe or "") or not motivo_nfe or len(motivo_nfe) > 255
+    if (not re.fullmatch(r"[0-9]{3,4}", status_nfe or "") or not motivo_nfe or len(motivo_nfe) > 255
             or (status_nfe == "100" and not re.fullmatch(r"[0-9]{15}", protocolo or ""))):
         raise RetornoAutorizacaoInconclusivo("Resultado da nota incompleto.")
     return RetornoAutorizacao(status_lote, motivo_lote, status_nfe, motivo_nfe, protocolo, recibo, resposta)
@@ -154,19 +157,36 @@ def autorizar_homologacao_sp(
         raise ValueError("O contexto TLS deve verificar o certificado e o nome do servidor.")
     corpo, chave = _montar_requisicao(xml_assinado, id_lote)
     conexao = HTTPSConnection(_HOST, timeout=45, context=contexto_tls)
+    etapa, http = "requisicao", None
+    logger = logging.getLogger(__name__)
     try:
         conexao.request("POST", _PATH, body=corpo, headers={
             "Content-Type": f'application/soap+xml; charset=utf-8; action="{_WSDL}/nfeAutorizacaoLote"',
         })
+        etapa = "resposta_http"
         resposta = conexao.getresponse()
-        if resposta.status != 200:
-            raise RetornoAutorizacaoInconclusivo(f"HTTP {resposta.status} ao autorizar NF-e.")
+        http = resposta.status
+        if http != 200:
+            raise RetornoAutorizacaoInconclusivo(f"HTTP {http} ao autorizar NF-e.")
+        etapa = "leitura"
         xml = resposta.read(_MAX_RESPOSTA + 1)
+        etapa = "interpretacao"
+        resultado = interpretar_retorno(xml, chave)
+        logger.info("SEFAZ_AUTORIZACAO_RETORNO http=%s lote=%s nota=%s",
+                    http, resultado.status_lote, resultado.status_nfe)
+        return resultado
+    except RetornoAutorizacaoInconclusivo as exc:
+        # Mensagens desta excecao sao fixas neste cliente; nao registrar XML,
+        # xMotivo remoto, chave, cabecalhos, certificados ou dados pessoais.
+        logger.warning("SEFAZ_AUTORIZACAO_DIAGNOSTICO etapa=%s http=%s motivo=%s causa=%s",
+                       etapa, http, str(exc), type(exc.__cause__).__name__)
+        raise
     except (OSError, HTTPException) as exc:
+        logger.warning("SEFAZ_AUTORIZACAO_DIAGNOSTICO etapa=%s http=%s causa=%s codigo_tls=%s",
+                       etapa, http, type(exc).__name__, getattr(exc, "verify_code", None))
         raise RetornoAutorizacaoInconclusivo("Falha de comunicação com a SEFAZ-SP.") from exc
     finally:
         conexao.close()
-    return interpretar_retorno(xml, chave)
 
 
 def diagnosticar_wsdl_homologacao_sp(contexto_tls: ssl.SSLContext) -> dict:
@@ -221,7 +241,7 @@ def interpretar_consulta(resposta: bytes, chave: str) -> RetornoConsulta:
         raise RetornoAutorizacaoInconclusivo("Consulta não corresponde à chave ou ao ambiente.")
     status = consulta.findtext("n:cStat", namespaces=_NS)
     motivo = consulta.findtext("n:xMotivo", namespaces=_NS)
-    if not re.fullmatch(r"[0-9]{3}", status or "") or not motivo or len(motivo) > 255:
+    if not re.fullmatch(r"[0-9]{3,4}", status or "") or not motivo or len(motivo) > 255:
         raise RetornoAutorizacaoInconclusivo("Resultado da consulta incompleto.")
     protocolo = None
     if status == "100":

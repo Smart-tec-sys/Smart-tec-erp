@@ -762,6 +762,7 @@ def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sint
 @pytest.mark.parametrize("codigo, esperado", [
     ("297", "REJEITADA"), ("204", "INCONCLUSIVA"), ("105", "INCONCLUSIVA"),
     ("301", "REJEITADA"), ("302", "REJEITADA"), ("999", "INCONCLUSIVA"),
+    ("1001", "INCONCLUSIVA"),
 ])
 def test_retorno_rejeicao_e_duplicidade_nao_autorizam(documento_sintetico, codigo, esperado):
     from app.models.fiscal import EmissaoFiscalDB
@@ -1112,3 +1113,48 @@ def test_descricao_xml_incompativel_bloqueia_sem_truncar(original):
     with pytest.raises(ValueError):
         fiscal_documentos.descricao_xml(original)
 
+
+
+@pytest.mark.parametrize("codigo", ["217", "999", "1001"])
+def test_cstat_tres_quatro_digitos(codigo):
+    from app.services.fiscal_nfe_autorizacao_sp import interpretar_retorno, interpretar_consulta
+    chave = "35" + "1" * 42
+    ns = fiscal_crypto.NFE_NS
+    envelope = 'http://www.w3.org/2003/05/soap-envelope'
+    def soap(conteudo):
+        return f'<Envelope xmlns="{envelope}"><Body>{conteudo}</Body></Envelope>'.encode()
+    lote = soap(f'<retEnviNFe xmlns="{ns}"><tpAmb>2</tpAmb><cStat>{codigo}</cStat><xMotivo>Teste</xMotivo></retEnviNFe>')
+    nota = soap(f'<retEnviNFe xmlns="{ns}"><tpAmb>2</tpAmb><cStat>104</cStat><xMotivo>Lote</xMotivo><protNFe><infProt><tpAmb>2</tpAmb><chNFe>{chave}</chNFe><cStat>{codigo}</cStat><xMotivo>Teste</xMotivo></infProt></protNFe></retEnviNFe>')
+    consulta = soap(f'<retConsSitNFe xmlns="{ns}"><tpAmb>2</tpAmb><chNFe>{chave}</chNFe><cStat>{codigo}</cStat><xMotivo>Teste</xMotivo></retConsSitNFe>')
+    assert interpretar_retorno(lote, chave).status_lote == codigo
+    assert interpretar_retorno(nota, chave).status_nfe == codigo
+    assert not interpretar_retorno(nota, chave).autorizada
+    assert interpretar_consulta(consulta, chave).status == codigo
+    assert not interpretar_consulta(consulta, chave).autorizada
+
+
+def test_autorizacao_fault_sem_expor_payload():
+    from app.services.fiscal_nfe_autorizacao_sp import interpretar_retorno, RetornoAutorizacaoInconclusivo
+    resposta = b'<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body><Fault><Reason><Text>DADO-NAO-LOGAR</Text></Reason></Fault></Body></Envelope>'
+    with pytest.raises(RetornoAutorizacaoInconclusivo, match="Falha SOAP na autorizacao") as exc:
+        interpretar_retorno(resposta, "35" + "1" * 42)
+    assert "DADO-NAO-LOGAR" not in str(exc.value)
+
+
+def test_autorizacao_diagnostico_http_sem_rede(monkeypatch, caplog):
+    import ssl
+    from app.services import fiscal_nfe_autorizacao_sp as cliente
+    monkeypatch.setattr(cliente, "_montar_requisicao", lambda *_: (b"XML-SIGILOSO-TESTE", "35" + "1" * 42))
+    class Resposta:
+        status = 500
+    class Conexao:
+        def __init__(self, *args, **kwargs): pass
+        def request(self, *args, **kwargs): pass
+        def getresponse(self): return Resposta()
+        def close(self): pass
+    monkeypatch.setattr(cliente, "HTTPSConnection", Conexao)
+    with pytest.raises(cliente.RetornoAutorizacaoInconclusivo):
+        cliente.autorizar_homologacao_sp(b"", "1", ssl.create_default_context())
+    assert "SEFAZ_AUTORIZACAO_DIAGNOSTICO" in caplog.text
+    assert "http=500" in caplog.text
+    assert "XML-SIGILOSO-TESTE" not in caplog.text

@@ -167,7 +167,7 @@ class EmissaoFiscalDB(Base):
     pedido_id = Column(Integer, nullable=False)
     ambiente = Column(String(20), nullable=False)
     status = Column(String(20), nullable=False)
-    codigo_sefaz = Column(String(3), nullable=True)
+    codigo_sefaz = Column(String(4), nullable=True)
     motivo_sefaz = Column(String(255), nullable=True)
     protocolo = Column(String(20), nullable=True)
     resposta_xml = Column(LargeBinary, nullable=True)

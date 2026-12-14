@@ -83,6 +83,21 @@ def main():
                 else:
                     print("MIGRACAO CLASSIFICACOES JA INSTALADA", flush=True)
 
+                cur.execute("""
+                    SELECT data_type, character_maximum_length
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'fiscal_emissoes'
+                      AND column_name = 'codigo_sefaz'
+                """)
+                coluna = cur.fetchone()
+                if coluna == ("character varying", 3):
+                    cur.execute("ALTER TABLE public.fiscal_emissoes ALTER COLUMN codigo_sefaz TYPE varchar(4)")
+                    print("MIGRACAO CSTAT 4 APLICADA", flush=True)
+                elif coluna is None or coluna[0] != "character varying" or coluna[1] is None or coluna[1] < 4:
+                    raise RuntimeError("Coluna fiscal codigo_sefaz inesperada.")
+                else:
+                    print("MIGRACAO CSTAT 4 JA INSTALADA", flush=True)
+
         print("MIGRACAO NCM CONFIRMADA", flush=True)
         print("MIGRACAO CLASSIFICACOES CONFIRMADA", flush=True)
 
