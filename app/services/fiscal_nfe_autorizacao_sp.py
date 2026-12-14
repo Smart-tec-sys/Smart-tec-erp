@@ -135,12 +135,28 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
     if len(protocolos) != 1:
         raise RetornoAutorizacaoInconclusivo("O retorno não contém exatamente um protocolo.")
     inf = protocolos[0]
-    if (
-        inf.findtext("n:tpAmb", namespaces=_NS) != "2"
-        or inf.findtext("n:chNFe", namespaces=_NS) != chave
-    ):
-        raise RetornoAutorizacaoInconclusivo("Protocolo não corresponde à NF-e do lote.")
     status_nfe = inf.findtext("n:cStat", namespaces=_NS)
+    ambiente = inf.findtext("n:tpAmb", namespaces=_NS)
+    chave_retorno = inf.findtext("n:chNFe", namespaces=_NS)
+    if ambiente != "2" or chave_retorno != chave:
+        # Diagnostico estritamente numerico/categorizado. Nunca registrar
+        # a chave, o XML, xMotivo remoto ou qualquer identificador fiscal.
+        codigo = status_nfe if re.fullmatch(r"[0-9]{3,4}", status_nfe or "") else "invalido"
+        ambiente_info = ambiente if ambiente in ("1", "2") else "ausente/invalido"
+        if not chave_retorno:
+            chave_info = "ausente"
+        elif chave_retorno == chave:
+            chave_info = "igual"
+        elif chave_retorno == "0" * 44:
+            chave_info = "zeros"
+        elif re.fullmatch(r"[0-9]{44}", chave_retorno):
+            chave_info = "divergente"
+        else:
+            chave_info = "invalida"
+        raise RetornoAutorizacaoInconclusivo(
+            "Protocolo não corresponde à NF-e do lote. "
+            f"cStat={codigo} ambiente={ambiente_info} chave={chave_info}"
+        )
     motivo_nfe = inf.findtext("n:xMotivo", namespaces=_NS)
     protocolo = inf.findtext("n:nProt", namespaces=_NS)
     if (not re.fullmatch(r"[0-9]{3,4}", status_nfe or "") or not motivo_nfe or len(motivo_nfe) > 255

@@ -1158,3 +1158,32 @@ def test_autorizacao_diagnostico_http_sem_rede(monkeypatch, caplog):
     assert "SEFAZ_AUTORIZACAO_DIAGNOSTICO" in caplog.text
     assert "http=500" in caplog.text
     assert "XML-SIGILOSO-TESTE" not in caplog.text
+
+@pytest.mark.parametrize("ambiente,chave_tipo,codigo,esperado", [
+    ("2", "zeros", "297", "cStat=297 ambiente=2 chave=zeros"),
+    ("2", "ausente", "215", "cStat=215 ambiente=2 chave=ausente"),
+    ("2", "divergente", "100", "cStat=100 ambiente=2 chave=divergente"),
+    ("1", "igual", "100", "cStat=100 ambiente=1 chave=igual"),
+    ("SIGILO", "invalida", "SIGILO", "cStat=invalido ambiente=ausente/invalido chave=invalida"),
+])
+def test_protocolo_divergente_diagnostico_sem_relaxar_validacao(ambiente, chave_tipo, codigo, esperado):
+    from app.services.fiscal_nfe_autorizacao_sp import interpretar_retorno, RetornoAutorizacaoInconclusivo
+    chave = "35" + "1" * 42
+    chaves = {"zeros": "0" * 44, "ausente": None, "divergente": "35" + "2" * 42,
+              "igual": chave, "invalida": "SIGILO"}
+    retorno = chaves[chave_tipo]
+    tag = "" if retorno is None else f"<chNFe>{retorno}</chNFe>"
+    ns = fiscal_crypto.NFE_NS
+    resposta = (f'<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>'
+                f'<retEnviNFe xmlns="{ns}"><tpAmb>2</tpAmb><cStat>104</cStat><xMotivo>Lote</xMotivo>'
+                f'<protNFe><infProt><tpAmb>{ambiente}</tpAmb>{tag}<cStat>{codigo}</cStat>'
+                f'<xMotivo>SIGILO</xMotivo><nProt>135261000000001</nProt>'
+                '</infProt></protNFe></retEnviNFe></Body></Envelope>').encode()
+    with pytest.raises(RetornoAutorizacaoInconclusivo) as exc:
+        interpretar_retorno(resposta, chave)
+    mensagem = str(exc.value)
+    assert esperado in mensagem
+    assert chave not in mensagem and "SIGILO" not in mensagem
+    if retorno:
+        assert retorno not in mensagem
+
