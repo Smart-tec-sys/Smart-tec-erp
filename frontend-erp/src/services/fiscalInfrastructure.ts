@@ -156,6 +156,10 @@ export type FiscalEmission = {
 }
 export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; recuperacao_habilitada?: boolean; emissao: FiscalEmission | null; aviso: string }
 
+type FiscalWsdlResult = { http: number | null; wsdl: boolean; soap12_acao: boolean; erro: string | null; codigo_tls: number | null }
+export const diagnoseFiscalWsdl = (id: number, empresaEsperada: string) =>
+  call<{ autorizacao: FiscalWsdlResult; consulta: FiscalWsdlResult }>(`/documentos/${id}/diagnostico-wsdl-homologacao`, 'GET', undefined, empresaEsperada)
+
 export const fiscalEmissionState = (id: number, empresaEsperada: string) =>
   call<FiscalEmissionState>(`/documentos/${id}/emissao`, 'GET', undefined, empresaEsperada)
 export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>

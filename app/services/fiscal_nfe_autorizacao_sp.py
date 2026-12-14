@@ -169,6 +169,40 @@ def autorizar_homologacao_sp(
     return interpretar_retorno(xml, chave)
 
 
+def diagnosticar_wsdl_homologacao_sp(contexto_tls: ssl.SSLContext) -> dict:
+    """GET de metadados WSDL somente; jamais envia XML, chave ou nota."""
+    if not contexto_tls.check_hostname or contexto_tls.verify_mode != ssl.CERT_REQUIRED:
+        raise ValueError("TLS deve verificar certificado e hostname.")
+    resultados = {}
+    for nome, caminho, namespace, operacao in (
+        ("autorizacao", _PATH, _WSDL, "nfeAutorizacaoLote"),
+        ("consulta", _PATH_CONSULTA, _WSDL_CONSULTA, "nfeConsultaNF"),
+    ):
+        conexao = HTTPSConnection(_HOST, timeout=8, context=contexto_tls)
+        info = {"http": None, "wsdl": False, "soap12_acao": False, "erro": None, "codigo_tls": None}
+        try:
+            conexao.request("GET", caminho + "?WSDL")
+            resposta = conexao.getresponse()
+            info["http"] = resposta.status
+            if resposta.status == 200:
+                dados = resposta.read(_MAX_RESPOSTA + 1)
+                if not 0 < len(dados) <= _MAX_RESPOSTA:
+                    raise ValueError("WSDL fora do limite.")
+                raiz = _ler_xml(dados)
+                info["wsdl"] = raiz.tag == "{http://schemas.xmlsoap.org/wsdl/}definitions"
+                info["soap12_acao"] = info["wsdl"] and any(
+                    no.get("soapAction") == namespace + "/" + operacao
+                    for no in raiz.iter("{http://schemas.xmlsoap.org/wsdl/soap12/}operation")
+                )
+        except (OSError, HTTPException, ValueError, etree.XMLSyntaxError) as exc:
+            info["erro"] = type(exc).__name__
+            info["codigo_tls"] = getattr(exc, "verify_code", None)
+        finally:
+            conexao.close()
+        resultados[nome] = info
+    return resultados
+
+
 def interpretar_consulta(resposta: bytes, chave: str) -> RetornoConsulta:
     if re.fullmatch(r"35[0-9]{42}", chave) is None:
         raise ValueError("Chave de NF-e de SP inválida.")

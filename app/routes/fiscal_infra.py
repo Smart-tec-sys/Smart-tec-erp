@@ -200,6 +200,11 @@ def assinar(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.assinar(db, tenant, documento_id), True)
 
 
+@router.get("/infra/documentos/{documento_id}/diagnostico-wsdl-homologacao")
+def diagnostico_wsdl(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.diagnosticar_wsdl(db, tenant, documento_id))
+
+
 @router.get("/infra/documentos/{documento_id}/emissao")
 def estado_emissao(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_nfe_emissao.consultar_estado(db, tenant, documento_id))

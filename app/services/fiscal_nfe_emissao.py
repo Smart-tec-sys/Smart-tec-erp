@@ -198,6 +198,14 @@ def recuperar_217(db, tenant, documento_id):
     return _registrar(db, tenant, emissao_id, row, resposta, consulta=False)
 
 
+def diagnosticar_wsdl(db, tenant, documento_id):
+    # _preparar(consulta=True) exige ambiente de homologacao e empresa autorizada.
+    # Reutiliza o A1 protegido, sem expor PFX, senha, chave ou XML.
+    from app.services.fiscal_nfe_autorizacao_sp import diagnosticar_wsdl_homologacao_sp
+    row, est = _preparar(db, tenant, documento_id, consulta=True)
+    return diagnosticar_wsdl_homologacao_sp(_contexto(db, tenant, row, est))
+
+
 def consultar_estado(db, tenant, documento_id):
     row = fiscal_documentos.documento(db, tenant, documento_id)
     if "fiscal_emissoes" not in inspect(db.connection()).get_table_names():

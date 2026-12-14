@@ -4,7 +4,7 @@ import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
   updateFiscalEstablishment, syncFiscalMunicipality, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
-  fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
+  diagnoseFiscalWsdl, fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
   type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
 } from '../services/fiscalInfrastructure'
 import {
@@ -478,6 +478,13 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           <label><input type="checkbox" required />Autorizo uma nova tentativa do mesmo XML assinado, somente se a nova consulta confirmar o retorno 217.</label>
           <button type="submit" disabled={busy}>Recuperar emissão de homologação (217)</button>
         </form>}
+      {emission?.consulta_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          const resultado = await diagnoseFiscalWsdl(document.id, String(scopedPreparation.empresa_id))
+          return Object.entries(resultado).map(([nome, info]) =>
+            `${nome}: HTTP ${info.http ?? '-'}; WSDL ${info.wsdl ? 'sim' : 'nao'}; SOAP12 ${info.soap12_acao ? 'sim' : 'nao'}; erro ${info.erro ?? '-'}; TLS ${info.codigo_tls ?? '-'}`
+          ).join(' | ')
+        })}>Diagnosticar acesso SEFAZ (sem envio)</button>}
       {emission?.emissao?.status === 'AUTORIZADA' && <>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           await downloadFiscalAuthorizedXml(document.id, String(scopedPreparation.empresa_id))

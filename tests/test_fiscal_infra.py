@@ -940,6 +940,38 @@ def test_ncm_tabela_nova_exige_revisar_classificacao_alterada(infra):
     assert fiscal_ncm.classificar(db, tenant, 1, specs())["situacao"] != "VALIDADO"
 
 
+def test_diagnostico_wsdl_somente_get():
+    import ssl
+    from unittest.mock import Mock
+    from app.services import fiscal_nfe_autorizacao_sp as servico
+    contexto = ssl.create_default_context()
+    autorizacao = Mock()
+    autorizacao.getresponse.return_value.status = 200
+    autorizacao.getresponse.return_value.read.return_value = (
+        '<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" '
+        'xmlns:s="http://schemas.xmlsoap.org/wsdl/soap12/">'
+        f'<s:operation soapAction="{servico._WSDL}/nfeAutorizacaoLote"/>'
+        '</definitions>'
+    ).encode()
+    consulta = Mock()
+    consulta.getresponse.return_value.status = 403
+    with patch.object(servico, "HTTPSConnection", side_effect=[autorizacao, consulta]) as conexao:
+        resultado = servico.diagnosticar_wsdl_homologacao_sp(contexto)
+        assert conexao.call_count == 2
+    autorizacao.request.assert_called_once_with("GET", servico._PATH + "?WSDL")
+    consulta.request.assert_called_once_with("GET", servico._PATH_CONSULTA + "?WSDL")
+    assert resultado["autorizacao"]["soap12_acao"] is True
+    assert resultado["consulta"]["http"] == 403
+    consulta.getresponse.return_value.read.assert_not_called()
+    autorizacao.close.assert_called_once()
+    consulta.close.assert_called_once()
+    contexto.check_hostname = False
+    with patch.object(servico, "HTTPSConnection") as conexao:
+        with pytest.raises(ValueError):
+            servico.diagnosticar_wsdl_homologacao_sp(contexto)
+        conexao.assert_not_called()
+
+
 def test_sefaz_prepara_consulta_mas_nao_transmite():
     from app.services.fiscal_sefaz import DestinoSefaz, TransporteSefazBloqueado, consultar_protocolo_xml
     xml = consultar_protocolo_xml("1" * 44, "HOMOLOGACAO")
