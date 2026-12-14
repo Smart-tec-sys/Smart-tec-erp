@@ -264,6 +264,27 @@ def validar_xsd(xml: bytes, assinado=False, processado=False):
     return hashlib.sha256(manifest_bytes).hexdigest()
 
 
+class VerificadorNfe(XMLVerifier):
+    """C14N 1.0 de SignedInfo NF-e com namespaces em escopo preservados.
+
+    Nao altera algoritmos permitidos, referencias, schema ou verificacao RSA.
+    A especializacao e limitada a SignedInfo XMLDSig no formato sem prefixo.
+    """
+    def _c14n(self, nodes, algorithm, inclusive_ns_prefixes=None):
+        if (isinstance(nodes, etree._Element)
+                and nodes.tag == f"{{{DS_NS}}}SignedInfo"
+                and nodes.prefix is None
+                and nodes.nsmap.get(None) == DS_NS
+                and getattr(algorithm, "value", algorithm) == "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
+                and not inclusive_ns_prefixes):
+            # Nao perder atributos xml:* herdados ao isolar a subarvore.
+            for ancestor in nodes.iterancestors():
+                if any(k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in ancestor.attrib):
+                    raise ValueError("Contexto XML herdado nao permitido na assinatura NF-e.")
+            nodes = ler_xml(etree.tostring(nodes, encoding="utf-8", with_tail=False))
+        return super()._c14n(nodes, algorithm=algorithm, inclusive_ns_prefixes=inclusive_ns_prefixes)
+
+
 class AssinadorA1:
     def __init__(self, conteudo: bytes, senha: str, cnpj: str):
         self.chave, self.certificado, _ = validar_a1(conteudo, senha, cnpj)
@@ -345,7 +366,7 @@ class AssinadorA1:
             signature_methods=frozenset([signer.sign_alg]), digest_algorithms=frozenset([signer.digest_alg]),
             expect_references=1, location="./",
         )
-        verified = XMLVerifier().verify(xml_final, x509_cert=cert_pem, expect_config=config, id_attribute="Id")
+        verified = VerificadorNfe().verify(xml_final, x509_cert=cert_pem, expect_config=config, id_attribute="Id")
         if verified.signed_xml.get("Id") != referencia:
             raise ValueError("Assinatura não cobre o documento esperado.")
         return xml_final

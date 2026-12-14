@@ -7,13 +7,13 @@ from hashlib import sha256
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography import x509
-from signxml import DigestAlgorithm, SignatureConfiguration, SignatureMethod, XMLVerifier
+from signxml import DigestAlgorithm, SignatureConfiguration, SignatureMethod
 from signxml.exceptions import InvalidInput, InvalidSignature
 from sqlalchemy import inspect
 
 from app.models.fiscal import CertificadoFiscalDB, EmissaoFiscalDB, EventoFiscalDB
 from app.services import fiscal_documentos, fiscal_service
-from app.services.fiscal_crypto import CofreFiscal, DS_NS, InfraFiscalIndisponivel, ler_xml, validar_a1, validar_xsd
+from app.services.fiscal_crypto import CofreFiscal, DS_NS, InfraFiscalIndisponivel, VerificadorNfe, ler_xml, validar_a1, validar_xsd
 from app.services.fiscal_infra import (
     abrir_certificado_kms_empresa, auditar, contexto_certificado, estabelecimento,
 )
@@ -93,7 +93,7 @@ def _contexto(db, tenant, row, est):
         digest_algorithms=frozenset([DigestAlgorithm.SHA1]), expect_references=1, location="./",
     )
     try:
-        verificado = XMLVerifier().verify(
+        verificado = VerificadorNfe().verify(
             row.xml_assinado, x509_cert=certificado_assinatura.public_bytes(serialization.Encoding.PEM),
             expect_config=config, id_attribute="Id",
         )

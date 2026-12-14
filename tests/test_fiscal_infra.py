@@ -269,6 +269,7 @@ def test_erros_validacao_nao_ecoam_inputs(infra):
 
 
 def test_assinatura_real_sintetica_e_tamper(a1):
+    from lxml import etree
     pfx, cert, *_ = a1
     ref = "NFe" + "1" * 44
     xml = f'<NFe xmlns="{fiscal_crypto.NFE_NS}"><infNFe Id="{ref}"><valor>100</valor></infNFe></NFe>'.encode()
@@ -296,11 +297,27 @@ def test_assinatura_real_sintetica_e_tamper(a1):
                              c14n(si), padding.PKCS1v15(), hashes.SHA1())
     config = SignatureConfiguration(signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
                                     digest_algorithms=frozenset([DigestAlgorithm.SHA1]), expect_references=1)
-    XMLVerifier().verify(signed, x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)
+    fiscal_crypto.VerificadorNfe().verify(signed, x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)
     with pytest.raises(Exception) as exc:
-        XMLVerifier().verify(signed.replace(b">100<", b">101<"),
+        fiscal_crypto.VerificadorNfe().verify(signed.replace(b">100<", b">101<"),
                              x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)
     assert "digest" in str(exc.value).lower()
+    from signxml import CanonicalizationMethod
+    si = sig.find(f"{{{ns}}}SignedInfo")
+    esperado = etree.tostring(fiscal_crypto.ler_xml(etree.tostring(si, with_tail=False)),
+                              method="c14n", exclusive=False, with_comments=False)
+    assert fiscal_crypto.VerificadorNfe()._c14n(
+        si, CanonicalizationMethod.CANONICAL_XML_1_0) == esperado
+    alterada = fiscal_crypto.ler_xml(signed)
+    valor = alterada.find(f"{{{ns}}}Signature/{{{ns}}}SignatureValue")
+    raw = bytearray(base64.b64decode(valor.text))
+    raw[0] ^= 1
+    valor.text = base64.b64encode(raw).decode("ascii")
+    with pytest.raises(Exception) as exc_rsa:
+        fiscal_crypto.VerificadorNfe().verify(etree.tostring(alterada),
+            x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)
+    assert "signature" in str(exc_rsa.value).lower()
+
     for invalido in [b"<!DOCTYPE x [<!ENTITY x SYSTEM 'file:///segredo'>]><x>&x;</x>", b"<x>"]:
         with pytest.raises(ValueError):
             fiscal_crypto.ler_xml(invalido)
@@ -683,7 +700,7 @@ def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sint
         envelope = fiscal_crypto.ler_xml(soap)
         nota_lote = envelope.find(".//n:enviNFe/n:NFe", {"n": fiscal_crypto.NFE_NS})
         assert nota_lote is not None
-        XMLVerifier().verify(
+        fiscal_crypto.VerificadorNfe().verify(
             etree.tostring(nota_lote, with_tail=False),
             x509_cert=a1[1].public_bytes(serialization.Encoding.PEM),
             expect_config=SignatureConfiguration(
@@ -785,7 +802,7 @@ def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sint
     assert detalhe["status"] == "AUTORIZADO" and detalhe["autorizado"] is True
     assert fiscal_crypto.validar_xsd(download.content, processado=True)
     proc = fiscal_crypto.ler_xml(download.content)
-    XMLVerifier().verify(
+    fiscal_crypto.VerificadorNfe().verify(
         etree.tostring(proc[0]), x509_cert=a1[1].public_bytes(serialization.Encoding.PEM),
         expect_config=SignatureConfiguration(signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
                                              digest_algorithms=frozenset([DigestAlgorithm.SHA1]),
