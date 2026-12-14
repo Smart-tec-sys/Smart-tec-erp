@@ -19,12 +19,12 @@ from app.services.fiscal_infra import (
 )
 from app.services.fiscal_nfe_autorizacao_sp import (
     RetornoAutorizacaoInconclusivo, autorizar_homologacao_sp, consultar_homologacao_sp,
-    montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao, interpretar_consulta,
+    montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao, interpretar_consulta, interpretar_retorno,
 )
 from app.services.fiscal_sefaz_status_sp import _contexto_tls, consulta_status_disponivel
 
 _REJEICOES_FINAIS = {"297", "301", "302"}
-_REJEICOES_REEMITIR = {"297"}
+_REJEICOES_REEMITIR = {"297", "391"}
 _RECUPERACAO = "RECUPERACAO_HOMOLOGACAO_217_INICIADA"
 _INTERVALO_RECUPERACAO = timedelta(minutes=5)
 
@@ -240,6 +240,35 @@ def transmitir(db, tenant, documento_id):
     return _registrar(db, tenant, emissao.id, row, retorno, consulta=False)
 
 
+def _confirmar_rejeicao_391(db, tenant, row, emissao, consulta):
+    # Apenas a resposta de autorizacao persistida, com chave/ambiente
+    # conferidos pelo parser, e uma consulta autenticada 217 permitem
+    # reclassificar. Nunca substituir o retorno original pelo 217.
+    if (os.getenv("SMARTTEC_ENV") != "staging" or row.ambiente != "HOMOLOGACAO"
+            or row.status != "ASSINADO" or emissao.ambiente != "HOMOLOGACAO"
+            or emissao.status != "INCONCLUSIVA" or emissao.codigo_sefaz != "391"
+            or emissao.protocolo or emissao.xml_autorizado or not emissao.resposta_xml
+            or consulta.status != "217" or consulta.autorizada):
+        return False
+    try:
+        original = interpretar_retorno(bytes(emissao.resposta_xml), row.chave)
+        conferida = interpretar_consulta(consulta.xml_resposta, row.chave)
+    except (ValueError, RetornoAutorizacaoInconclusivo):
+        return False
+    if (original.status_lote != "104" or original.status_nfe != "391"
+            or original.protocolo or original.recibo or original.autorizada
+            or conferida.status != "217" or conferida.autorizada):
+        return False
+    emissao.status = "REJEITADA"
+    auditar(db, tenant, "REJEICAO_391_CONFIRMADA", {
+        "codigo": "391", "consulta_codigo": "217",
+        "retorno_sha256": sha256(original.xml_resposta).hexdigest(),
+        "consulta_sha256": sha256(conferida.xml_resposta).hexdigest(),
+    }, row.id)
+    db.commit()
+    return True
+
+
 def consultar(db, tenant, documento_id):
     row, est = _preparar(db, tenant, documento_id, consulta=True)
     emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).with_for_update().one_or_none()
@@ -261,6 +290,10 @@ def consultar(db, tenant, documento_id):
                 getattr(causa, "verify_code", None),
             )
         return {**_resumo(emissao), "aviso": "Consulta inconclusiva. Não retransmita."}
+    if emissao.codigo_sefaz == "391" and not retorno.autorizada and retorno.status not in {"301", "302"}:
+        if _confirmar_rejeicao_391(db, tenant, row, emissao, retorno):
+            return _resumo(emissao)
+        return {**_resumo(emissao), "aviso": "Rejeicao 391 ainda nao reconciliada; retorno original preservado. Nao retransmita."}
     return _registrar(db, tenant, emissao.id, row, retorno, consulta=True)
 
 

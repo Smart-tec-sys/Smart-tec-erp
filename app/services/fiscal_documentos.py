@@ -117,8 +117,16 @@ def preparar(db, tenant, dados):
             empresa_id=tenant.empresa_id, documento_id=reemissao_origem.id,
         ).one_or_none()
         if (emissao_anterior is None or emissao_anterior.status != "REJEITADA"
-                or emissao_anterior.codigo_sefaz != "297"):
-            raise ValueError("Somente rejeição 297 confirmada pode iniciar reemissão nesta etapa.")
+                or emissao_anterior.codigo_sefaz not in {"297", "391"}
+                or emissao_anterior.protocolo or emissao_anterior.xml_autorizado):
+            raise ValueError("Somente rejeição corrigível confirmada (297 ou 391) pode iniciar reemissão nesta etapa.")
+        if emissao_anterior.codigo_sefaz == "391":
+            evento = db.query(EventoFiscalDB.id).filter_by(
+                empresa_id=tenant.empresa_id, documento_id=reemissao_origem.id,
+                acao="REJEICAO_391_CONFIRMADA",
+            ).first()
+            if evento is None:
+                raise ValueError("Rejeição 391 exige confirmação da consulta antes de reemitir.")
         if db.query(DocumentoFiscalDB.id).filter_by(
             empresa_id=tenant.empresa_id, reemitido_de_documento_id=reemissao_origem.id,
         ).first():

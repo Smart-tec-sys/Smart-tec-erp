@@ -1247,3 +1247,61 @@ def test_protocolo_divergente_diagnostico_sem_relaxar_validacao(ambiente, chave_
     if retorno:
         assert retorno not in mensagem
 
+
+
+@pytest.mark.parametrize("caso", ["ok", "chave_errada", "lote", "protocolo", "consulta_errada", "producao"])
+def test_reconciliar_391_sem_retransmitir(documento_sintetico, monkeypatch, caso):
+    from app.models.fiscal import EmissaoFiscalDB
+    from app.services import fiscal_nfe_emissao as svc
+    from app.services.fiscal_nfe_autorizacao_sp import interpretar_consulta, RetornoConsulta
+
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, *_ = infra
+    row = db.get(DocumentoFiscalDB, doc_id)
+    row.status = "ASSINADO"
+    row.chave = "35" + "1" * 42
+    chave = row.chave
+    chave_retorno = "35" + "2" * 42 if caso == "chave_errada" else chave
+    status_lote = "391" if caso == "lote" else "104"
+    protocolo = "<nProt>135261000000001</nProt>" if caso == "protocolo" else ""
+    resposta = f'''<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+      <retEnviNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>2</tpAmb><cStat>{status_lote}</cStat>
+      <xMotivo>Retorno de teste</xMotivo><protNFe><infProt><tpAmb>2</tpAmb>
+      <chNFe>{chave_retorno}</chNFe><cStat>391</cStat><xMotivo>Pagamento</xMotivo>{protocolo}
+      </infProt></protNFe></retEnviNFe></Body></Envelope>'''.encode()
+    emissao = EmissaoFiscalDB(empresa_id=row.empresa_id, documento_id=row.id,
+        pedido_id=row.pedido_id, ambiente="HOMOLOGACAO", status="INCONCLUSIVA",
+        codigo_sefaz="391", resposta_xml=resposta)
+    db.add(emissao)
+    db.commit()
+    consulta_xml = f'''<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+      <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>2</tpAmb><cStat>217</cStat>
+      <xMotivo>NF-e nao localizada</xMotivo><chNFe>{chave}</chNFe></retConsSitNFe>
+      </Body></Envelope>'''.encode()
+    consulta = interpretar_consulta(consulta_xml, chave)
+    if caso == "consulta_errada":
+        consulta = RetornoConsulta("217", "Teste", None, consulta_xml.replace(chave.encode(), b"35" + b"3" * 42))
+    monkeypatch.setenv("SMARTTEC_ENV", "production" if caso == "producao" else "staging")
+    monkeypatch.setattr(svc, "_preparar", lambda *a, **kw: (row, object()))
+    monkeypatch.setattr(svc, "_contexto", lambda *a: object())
+    with patch.object(svc, "consultar_homologacao_sp", return_value=consulta) as consultar, \
+         patch.object(svc, "autorizar_homologacao_sp") as enviar:
+        resultado = svc.consultar(db, tenant, doc_id)
+        consultar.assert_called_once()
+        enviar.assert_not_called()
+    assert resultado["status"] == ("REJEITADA" if caso == "ok" else "INCONCLUSIVA")
+    assert resultado["pode_reemitir"] is (caso == "ok")
+    assert resultado["codigo_sefaz"] == "391" and not resultado["autorizado"]
+    assert bytes(emissao.resposta_xml) == resposta
+    assert db.query(EventoFiscalDB).filter_by(documento_id=doc_id, acao="REJEICAO_391_CONFIRMADA").count() == (1 if caso == "ok" else 0)
+    dados = PrepararDocumentoInput(pedido_id=row.pedido_id,
+        estabelecimento_id=row.estabelecimento_id, tipo="NFE", idempotencia="revisao-391-sintetica-0001",
+        referencia_preparacao=row.snapshot["venda"]["referencia_preparacao"],
+        reemitir_documento_id=row.id, fundamento_reemissao="Pagamento ficticio corrigido para teste de homologacao.")
+    if caso == "ok":
+        nova = fiscal_documentos.preparar(db, tenant, dados)
+        assert nova["reemitido_de_documento_id"] == row.id
+        assert nova["numero"] is None
+    else:
+        with pytest.raises(ValueError):
+            fiscal_documentos.preparar(db, tenant, dados)
