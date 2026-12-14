@@ -89,11 +89,14 @@ def _montar_requisicao(xml_assinado: bytes, id_lote: str) -> tuple[bytes, str]:
     ):
         raise ValueError("O XML precisa ser uma NF-e 4.00 assinada de homologação de SP.")
 
-    # Preserve os bytes do XML após a assinatura, incluindo os namespaces.
-    dados = xml_assinado.removeprefix(b"\xef\xbb\xbf").lstrip()
+    # Remove apenas a declaracao XML e whitespace EXTERNO ao elemento NFe.
+    # A quebra de linha apos ?> nao pode entrar no lote (rejeicao 588).
+    # Os bytes internos da NFe assinada permanecem intocados.
+    dados = xml_assinado.removeprefix(b"\xef\xbb\xbf").strip(b" \t\r\n")
     if dados.startswith(b"<?xml"):
         _, _, dados = dados.partition(b"?>")
-    if not dados.lstrip().startswith(b"<"):
+        dados = dados.strip(b" \t\r\n")
+    if not dados.startswith(b"<"):
         raise ValueError("O XML assinado precisa estar em UTF-8.")
     try:
         dados.decode("utf-8")

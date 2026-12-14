@@ -649,6 +649,29 @@ def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sint
 
     row = db.get(DocumentoFiscalDB, doc_id)
     assinado = fiscal_crypto.ler_xml(row.xml_assinado)
+    # Regressao 588: declaracao e whitespace externo nunca entram no lote.
+    # Verifica os bytes internos e a assinatura apos extrair a nota do SOAP.
+    from app.services.fiscal_nfe_autorizacao_sp import _montar_requisicao
+    original_assinado = bytes(row.xml_assinado)
+    nota_bytes = original_assinado.partition(b"?>")[2].strip(b" \t\r\n")
+    assert nota_bytes.startswith(b"<NFe")
+    for separador in (b"\n", b"\r\n", b" \t\r\n", b""):
+        entrada = b'<?xml version="1.0" encoding="UTF-8"?>' + separador + nota_bytes + separador
+        soap, chave_lote = _montar_requisicao(entrada, str(doc_id))
+        assert chave_lote == row.chave
+        assert b"</indSinc>" + nota_bytes + b"</enviNFe>" in soap
+        envelope = fiscal_crypto.ler_xml(soap)
+        nota_lote = envelope.find(".//n:enviNFe/n:NFe", {"n": fiscal_crypto.NFE_NS})
+        assert nota_lote is not None
+        XMLVerifier().verify(
+            etree.tostring(nota_lote, with_tail=False),
+            x509_cert=a1[1].public_bytes(serialization.Encoding.PEM),
+            expect_config=SignatureConfiguration(
+                signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
+                digest_algorithms=frozenset([DigestAlgorithm.SHA1]),
+                expect_references=1, location="./"), id_attribute="Id",
+        )
+    assert bytes(row.xml_assinado) == original_assinado
     ds = {"ds": fiscal_crypto.DS_NS}
     digest = assinado.findtext("ds:Signature/ds:SignedInfo/ds:Reference/ds:DigestValue", namespaces=ds)
     resposta = f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
