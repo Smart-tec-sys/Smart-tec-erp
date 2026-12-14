@@ -35,7 +35,11 @@ registerHooks({
  }
  const {commercialDisplayText}=await import(pathToFileURL(path.join(__dirname,'../src/utils/commercialDisplay.ts')))
  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server')
- const {prepareBudgetPdfData,budgetFinancialVisibility,budgetPdfFilename}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfData.ts')))
+ const {prepareBudgetPdfData,budgetFinancialVisibility,budgetPdfFilename,commercialPdfFilename}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfData.ts')))
+ assert.equal(commercialPdfFilename({numero:'VEN-000027'},'direct',{client:{nome:'Émira / Teste'}},'sale'),'Venda-000027-Emira-Teste.pdf')
+ assert.equal(commercialPdfFilename({numero:'1044',cliente_final_nome:'Cliente A'},'reseller_client',{resellerName:'Loja B',representativeName:'Parceiro C'}),'Orcamento-1044-Loja-B-Parceiro-C-Cliente-A-Cliente-Final.pdf')
+ assert.equal(commercialPdfFilename({numero:'1044',cliente_final_nome:'Cliente A'},'reseller_internal',{resellerName:'Loja B'}),'Orcamento-1044-Loja-B-Cliente-A-Interno-Smart-tec.pdf')
+ assert.equal(commercialPdfFilename({numero:'1'},'direct',{}),'Orcamento-1-Cliente.pdf')
  const {finalItemPrices}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfVisibility.ts')))
  const {generateBudgetPdf,downloadBudgetPdf,loadBudgetPdfContext,prepareSavedBudgetPdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdf.ts')))
  const {BudgetPdfDocument}=await import(pathToFileURL(path.join(__dirname,'../src/components/budgetPdf/BudgetPdfDocument.tsx')))
@@ -384,7 +388,7 @@ registerHooks({
  mockClients=[{id:20,nome:'Cliente cadastro',documento:'Doc cliente',email:'email@example.invalid'}]
  calls.length=0
  const saved=await prepareSavedBudgetPdf(1004,'direct')
- assert.equal(saved.budget,mockBudget);assert.equal(saved.budget.total_final,700);assert.equal(saved.filename,'Orcamento-2001.pdf')
+ assert.equal(saved.budget,mockBudget);assert.equal(saved.budget.total_final,700);assert.equal(saved.filename,'Orcamento-2001-Cliente-cadastro.pdf')
  assert.equal(calls[0],'budget');assert.deepEqual(calls.slice(1).sort(),['clients','company','sellers'])
  const companyContext=await loadBudgetPdfContext(direct,'direct')
  assert.equal(companyContext.companyTradeName,mockCompany.nome_fantasia);assert.equal(companyContext.companyDocument,mockCompany.documento)
@@ -452,12 +456,13 @@ registerHooks({
  assert.equal(internalContext.resellerName,'Revenda Teste');assert.equal(internalContext.sellerName,'André');assert.equal(internalContext.representativeName,'Representante Teste')
  calls.length=0;mockBudget=corrected
  const commercialPdf=await prepareSavedBudgetPdf(1004,'reseller_commercial')
- assert.deepEqual(calls,['budget','resellers','sellers','company'])
- assert.equal(commercialPdf.filename,'Orcamento-1004-Revenda.pdf')
+ assert.deepEqual(calls,['budget','resellers','sellers','representatives','company'])
+ assert.equal(commercialPdf.filename,commercialPdfFilename(corrected,'reseller_commercial',{resellerName:'Revenda Teste',representativeName:corrected.representante_id==null?undefined:'Representante Teste'}))
  assert.deepEqual(commercialPdf.warnings,[])
  calls.length=0;mockBudget=budget
- await prepareSavedBudgetPdf(1004,'reseller_client')
- assert.deepEqual(calls,['budget','sellers','company'])
+ const finalPdf=await prepareSavedBudgetPdf(1004,'reseller_client')
+ assert.deepEqual(calls,['budget','resellers','sellers','representatives','company'])
+ assert.equal(finalPdf.filename,'Orcamento-1004-Revenda-Teste-Representante-Teste-Cliente-Final-Teste-Cliente-Final.pdf')
  const authModule=await import(authUrl)
  authModule.setAuthEnabled(false)
  mockBudget=direct
@@ -467,7 +472,7 @@ registerHooks({
  assert.deepEqual(calls,['budget','clients','sellers','company'])
  mockSale=saleFixture;calls.length=0
  const savedSale=await prepareSavedSalePdf(27,'direct')
- assert.equal(savedSale.filename,'Venda-VEN-000027-Cliente.pdf');assert.equal(savedSale.blob.type,'application/pdf')
+ assert.equal(savedSale.filename,'Venda-000027-Cliente.pdf');assert.equal(savedSale.blob.type,'application/pdf')
  assert.ok(!calls.includes('budget'));assert.ok(calls.includes('sale'))
  mockSale={...saleFixture,empresa_id:2}
  await assert.rejects(prepareSavedSalePdf(27,'direct'),/Empresa ativa diferente/)

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { pdf } from '@react-pdf/renderer'
 import type { ApiBudget } from '../types/budget'
 import { BudgetPdfDocument } from '../components/budgetPdf/BudgetPdfDocument'
-import { budgetPdfFilename, prepareBudgetPdfData } from './budgetPdfData'
+import { commercialPdfFilename, prepareBudgetPdfData } from './budgetPdfData'
 import type { BudgetPdfMode,BudgetPdfContext } from './budgetPdfData'
 export type { BudgetPdfMode,BudgetPdfContext } from './budgetPdfData'
 export async function generateBudgetPdf(budget:ApiBudget,mode:BudgetPdfMode,context:BudgetPdfContext={}):Promise<Blob>{
@@ -45,9 +45,9 @@ export async function loadBudgetPdfContext(budget:ApiBudget,mode:BudgetPdfMode):
  try{
   [clients,resellers,sellers,representatives,company]=await Promise.all([
    mode!=='direct'||budget.cliente_id==null?Promise.resolve([]):api.getClients(),
-   !resellerDocument||budget.parceiro_id==null?Promise.resolve([]):api.getCommercialPartners(),
+   mode==='direct'||budget.parceiro_id==null?Promise.resolve([]):resellerDocument?api.getCommercialPartners():api.getCommercialPartners().catch(()=>[]),
    budget.vendedor_id==null?Promise.resolve([]):api.getFuncionariosCadastro(),
-   !internal||budget.representante_id==null?Promise.resolve([]):api.getRepresentatives(),
+   mode==='direct'||budget.representante_id==null?Promise.resolve([]):internal?api.getRepresentatives():api.getRepresentatives().catch(()=>[]),
    api.getCurrentCompany()
   ])
  }catch{throw new Error('Não foi possível carregar os dados da empresa ou dos cadastros para o PDF. Tente novamente.')}
@@ -107,7 +107,7 @@ export async function prepareSavedBudgetPdf(id:number,mode:BudgetPdfMode){
  if(await budgetPdfCompanyId()!==empresaId)throw new Error('A empresa ativa mudou. Abra novamente o orçamento.')
  const blob=await generateBudgetPdf(budget,mode,context)
  if(await budgetPdfCompanyId()!==empresaId)throw new Error('A empresa ativa mudou. Abra novamente o orçamento.')
- return {budget,blob,warnings:[...(context.warnings??[]),...projection.warnings],filename:budgetPdfFilename(String(budget.numero||budget.id),mode)}
+ return {budget,blob,warnings:[...(context.warnings??[]),...projection.warnings],filename:commercialPdfFilename(budget,mode,context)}
 }
 export function downloadBudgetPdf(blob:Blob,filename:string){
  const url=URL.createObjectURL(blob),link=document.createElement('a')

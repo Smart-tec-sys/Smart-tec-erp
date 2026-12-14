@@ -150,3 +150,16 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
  return {...common,mode,products:products.map(priced),services:services.map(priced),reseller:context.resellerName||`Revenda #${budget.parceiro_id}`,seller:context.sellerName||(budget.vendedor_id==null?'':`Funcionário #${budget.vendedor_id}`),representative:context.representativeName||(budget.representante_id==null?'':`Representante #${budget.representante_id}`),internalNotes:budget.observacao_interna||'',technicalNotes,finance:{kind:'internal',smartTotal:numeric(budget.total_final),resellerValue:numeric(budget.valor_parceiro),resellerPercent:numeric(budget.percentual_parceiro),rt:budget.incluir_rt===true?numeric(budget.valor_rt):null,bankFee:budget.incluir_taxa_bancaria===true?numeric(budget.valor_taxa_bancaria):null,customerTotal:numeric(budget.total_cliente_final)}}
 }
 export function budgetPdfFilename(number:string,mode:BudgetPdfMode){const safe=number.replace(/[^a-zA-Z0-9_-]/g,'-')||'sem-numero';return `Orcamento-${safe}${mode==='reseller_internal'?'-Interno-Smart-tec':mode==='reseller_commercial'?'-Revenda':mode==='reseller_client'?'-Cliente-Final':''}.pdf`}
+
+// O nome do arquivo e independente da composicao financeira e do documento impresso.
+export function commercialPdfFilename(budget:ApiBudget,mode:BudgetPdfMode,context:BudgetPdfContext,kind:'budget'|'sale'='budget'){
+ const part=(value:unknown,max=48)=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/-+/g,'-').replace(/^[-_]+|[-_]+$/g,'').slice(0,max).replace(/[-_]+$/g,'')
+ const number=part(String(budget.numero||budget.id).replace(kind==='sale'?/^VEN-/i:/^ORC-/i,''),32)||'sem-numero'
+ const customer=part(mode==='direct'?(context.client?.nome||budget.cliente_nome):budget.cliente_final_nome)||'Cliente'
+ const prefix=kind==='sale'?'Venda':'Orcamento'
+ if(mode==='direct')return [prefix,number,customer].join('-')+'.pdf'
+ const reseller=part(context.resellerName)||'Revenda'
+ const partner=part(context.representativeName)
+ const suffix=mode==='reseller_internal'?'Interno-Smart-tec':mode==='reseller_client'?'Cliente-Final':'Comercial-Revenda'
+ return [prefix,number,reseller,partner,customer,suffix].filter(Boolean).join('-')+'.pdf'
+}

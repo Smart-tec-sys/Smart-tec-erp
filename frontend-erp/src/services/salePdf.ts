@@ -7,7 +7,7 @@ import {
   loadBudgetPdfContext,
   downloadBudgetPdf
 } from './budgetPdf'
-import { prepareBudgetPdfData } from './budgetPdfData'
+import { commercialPdfFilename, prepareBudgetPdfData } from './budgetPdfData'
 import type { BudgetPdfMode } from './budgetPdfData'
 
 function decimal(value: unknown): number {
@@ -133,19 +133,10 @@ export async function prepareSavedSalePdf(
     throw new Error('A empresa ativa mudou.')
   }
 
-  const suffix = {
-    direct: 'Cliente',
-    reseller_internal: 'Interno-Smart-tec',
-    reseller_commercial: 'Revenda',
-    reseller_client: 'Cliente-Final'
-  }[mode]
-
-  const number = source.numero.replace(/[^a-zA-Z0-9_-]/g, '-')
-
   return {
     order,
     blob,
-    filename: `Venda-${number}-${suffix}.pdf`,
+    filename: commercialPdfFilename(source, mode, context, 'sale'),
     warnings: [...(context.warnings ?? []), ...projection.warnings]
   }
 }
