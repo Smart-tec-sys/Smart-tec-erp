@@ -259,12 +259,14 @@ def _confirmar_rejeicao_391(db, tenant, row, emissao, consulta):
             or original.protocolo or original.recibo or original.autorizada
             or conferida.status != "217" or conferida.autorizada):
         return False
-    emissao.status = "REJEITADA"
+    # O PostgreSQL exige a evidencia auditada antes de mudar o estado.
     auditar(db, tenant, "REJEICAO_391_CONFIRMADA", {
         "codigo": "391", "consulta_codigo": "217",
         "retorno_sha256": sha256(original.xml_resposta).hexdigest(),
         "consulta_sha256": sha256(conferida.xml_resposta).hexdigest(),
     }, row.id)
+    db.flush()  # grava evidencia na mesma transacao, antes do UPDATE protegido
+    emissao.status = "REJEITADA"
     db.commit()
     return True
 

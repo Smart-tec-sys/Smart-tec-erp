@@ -34,6 +34,16 @@ def main():
         for arquivo in arquivos
     )
 
+    # Comparacao exata do corpo da funcao instalada: nunca sobrescrever uma
+    # protecao desconhecida. A migracao original permanece imutavel.
+    def corpo_funcao(arquivo):
+        return arquivo.read_text(encoding="utf-8").split("AS $$", 1)[1].split("$$;", 1)[0].strip()
+
+    original_emissao = pasta / "20261210_fiscal_emissao_homologacao_up.sql"
+    migracao_391 = pasta / "20261214_fiscal_rejeicao_391_up.sql"
+    corpo_original = corpo_funcao(original_emissao)
+    corpo_391 = corpo_funcao(migracao_391)
+
     conn = psycopg2.connect(
         host=url.host,
         port=url.port or 5432,
@@ -98,6 +108,35 @@ def main():
                 else:
                     print("MIGRACAO CSTAT 4 JA INSTALADA", flush=True)
 
+                # Mesma transacao, ambiente, host e advisory lock acima.
+                cur.execute("""
+                    SELECT p.prosrc FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.proname = 'fiscal_proteger_emissao'
+                      AND p.pronargs = 0 AND p.prorettype = 'trigger'::regtype
+                """)
+                funcoes = cur.fetchall()
+                if len(funcoes) != 1:
+                    raise RuntimeError("Funcao de protecao fiscal ausente ou ambigua.")
+                instalado = funcoes[0][0].strip()
+                if instalado == corpo_original:
+                    cur.execute(migracao_391.read_text(encoding="utf-8"))
+                    print("MIGRACAO PROTECAO 391 APLICADA", flush=True)
+                elif instalado == corpo_391:
+                    print("MIGRACAO PROTECAO 391 JA INSTALADA", flush=True)
+                else:
+                    raise RuntimeError("Protecao fiscal inesperada. Migracao 391 bloqueada.")
+                cur.execute("""
+                    SELECT count(*) FROM pg_trigger
+                    WHERE tgrelid = 'public.fiscal_emissoes'::regclass
+                      AND tgname = 'fiscal_emissoes_protegidas'
+                      AND tgenabled IN ('O', 'A') AND tgtype = 31
+                      AND tgfoid = 'public.fiscal_proteger_emissao()'::regprocedure
+                """)
+                if cur.fetchone()[0] != 1:
+                    raise RuntimeError("Trigger de protecao fiscal ausente ou alterado.")
+
+        print("MIGRACAO PROTECAO 391 CONFIRMADA", flush=True)
         print("MIGRACAO NCM CONFIRMADA", flush=True)
         print("MIGRACAO CLASSIFICACOES CONFIRMADA", flush=True)
 
