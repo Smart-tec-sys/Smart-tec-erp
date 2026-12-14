@@ -283,6 +283,17 @@ def test_assinatura_real_sintetica_e_tamper(a1):
     nodes = sig.findall(f"{{{ns}}}KeyInfo/{{{ns}}}X509Data/{{{ns}}}X509Certificate")
     assert len(nodes) == 1
     assert nodes[0].text == base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
+    from lxml import etree
+    from cryptography.hazmat.primitives.asymmetric import padding
+    def c14n(no):
+        return etree.tostring(etree.fromstring(etree.tostring(no, with_tail=False)),
+                              method="c14n", exclusive=False, with_comments=False)
+    si = sig.find(f"{{{ns}}}SignedInfo")
+    digest = si.find(f"{{{ns}}}Reference/{{{ns}}}DigestValue").text
+    inf = root.find(f"{{{fiscal_crypto.NFE_NS}}}infNFe")
+    assert digest == base64.b64encode(hashlib.sha1(c14n(inf)).digest()).decode("ascii")
+    cert.public_key().verify(base64.b64decode(sig.findtext(f"{{{ns}}}SignatureValue"), validate=True),
+                             c14n(si), padding.PKCS1v15(), hashes.SHA1())
     config = SignatureConfiguration(signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
                                     digest_algorithms=frozenset([DigestAlgorithm.SHA1]), expect_references=1)
     XMLVerifier().verify(signed, x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)

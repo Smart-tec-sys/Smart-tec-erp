@@ -309,7 +309,38 @@ class AssinadorA1:
         if base64.b64decode("".join((nodes[0].text or "").split()), validate=True) != der:
             raise ValueError("Certificado incorporado difere do A1.")
         nodes[0].text = base64.b64encode(der).decode("ascii")
+        # C14N 1.0 sobre subarvores independentes, preservando namespaces em
+        # escopo. Evita variacoes de libxml2 ao canonicalizar nos anexados
+        # (xmlns="" espurio observado no XML autorizado). O SignXML continua
+        # montando a estrutura e validando integralmente o resultado final.
+        def canonicalizar(no):
+            isolado = ler_xml(etree.tostring(no, encoding="utf-8", with_tail=False))
+            return etree.tostring(isolado, method="c14n", exclusive=False, with_comments=False)
+
+        inf = signed.find(f"{{{NFE_NS}}}infNFe")
+        si = sig.find(f"{{{DS_NS}}}SignedInfo")
+        ref = si.find(f"{{{DS_NS}}}Reference")
+        if ref.get("URI") != "#" + referencia or len(si.findall(f"{{{DS_NS}}}Reference")) != 1:
+            raise ValueError("Referencia da assinatura NF-e invalida.")
+        digest = ref.find(f"{{{DS_NS}}}DigestValue")
+        valor = sig.find(f"{{{DS_NS}}}SignatureValue")
+        digest.text = base64.b64encode(hashlib.sha1(canonicalizar(inf)).digest()).decode("ascii")
+        valor.text = base64.b64encode(self.chave.sign(
+            canonicalizar(si), padding.PKCS1v15(), hashes.SHA1()
+        )).decode("ascii")
         xml_final = etree.tostring(signed, encoding="utf-8", xml_declaration=True)
+        # Confirma sobre os bytes finais, antes de devolver o documento.
+        final = ler_xml(xml_final)
+        sig_final = final.find(f"{{{DS_NS}}}Signature")
+        si_final = sig_final.find(f"{{{DS_NS}}}SignedInfo")
+        digest_final = si_final.find(f"{{{DS_NS}}}Reference/{{{DS_NS}}}DigestValue").text
+        inf_final = final.find(f"{{{NFE_NS}}}infNFe")
+        if digest_final != base64.b64encode(hashlib.sha1(canonicalizar(inf_final)).digest()).decode("ascii"):
+            raise ValueError("Digest da NF-e diverge apos serializacao.")
+        self.certificado.public_key().verify(
+            base64.b64decode(sig_final.findtext(f"{{{DS_NS}}}SignatureValue"), validate=True),
+            canonicalizar(si_final), padding.PKCS1v15(), hashes.SHA1(),
+        )
         config = SignatureConfiguration(
             signature_methods=frozenset([signer.sign_alg]), digest_algorithms=frozenset([signer.digest_alg]),
             expect_references=1, location="./",
