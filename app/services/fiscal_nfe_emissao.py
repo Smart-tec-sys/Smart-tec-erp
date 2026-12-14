@@ -165,7 +165,16 @@ def consultar(db, tenant, documento_id):
     contexto = _contexto(db, tenant, row, est)
     try:
         retorno = consultar_homologacao_sp(row.chave, contexto)
-    except RetornoAutorizacaoInconclusivo:
+    except RetornoAutorizacaoInconclusivo as exc:
+        # Diagnostico restrito a homologacao, sem XML, chave ou dados do cliente.
+        if os.getenv("SMARTTEC_ENV") == "staging":
+            import logging
+            causa = exc.__cause__
+            logging.getLogger(__name__).warning(
+                "SEFAZ_CONSULTA_DIAGNOSTICO tipo=%s causa=%s codigo_tls=%s",
+                type(exc).__name__, type(causa).__name__,
+                getattr(causa, "verify_code", None),
+            )
         return {**_resumo(emissao), "aviso": "Consulta inconclusiva. Não retransmita."}
     return _registrar(db, tenant, emissao.id, row, retorno, consulta=True)
 
