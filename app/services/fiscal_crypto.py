@@ -286,15 +286,26 @@ class AssinadorA1:
         signer = AssinadorNfe(method=methods.enveloped, signature_algorithm="rsa-sha1",
                              digest_algorithm="sha1",
                              c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315")
+        # Preserva o namespace que ja passou na validacao criptografica.
         signer.namespaces = {"ds": DS_NS}
         cert_pem = self.certificado.public_bytes(serialization.Encoding.PEM)
         signed = signer.sign(root, key=self.chave, cert=cert_pem, reference_uri=f"#{referencia}",
                              id_attribute="Id")
+        # EndCertOnly: um unico certificado DER em Base64, sem quebras.
+        # KeyInfo nao integra SignedInfo nem a referencia a infNFe.
+        nodes = signed.findall(f"{{{DS_NS}}}Signature/{{{DS_NS}}}KeyInfo/{{{DS_NS}}}X509Data/{{{DS_NS}}}X509Certificate")
+        if len(nodes) != 1:
+            raise ValueError("Esperado um unico certificado na assinatura NF-e.")
+        der = self.certificado.public_bytes(serialization.Encoding.DER)
+        if base64.b64decode("".join((nodes[0].text or "").split()), validate=True) != der:
+            raise ValueError("Certificado incorporado difere do A1.")
+        nodes[0].text = base64.b64encode(der).decode("ascii")
+        xml_final = etree.tostring(signed, encoding="utf-8", xml_declaration=True)
         config = SignatureConfiguration(
             signature_methods=frozenset([signer.sign_alg]), digest_algorithms=frozenset([signer.digest_alg]),
             expect_references=1, location="./",
         )
-        verified = XMLVerifier().verify(signed, x509_cert=cert_pem, expect_config=config, id_attribute="Id")
+        verified = XMLVerifier().verify(xml_final, x509_cert=cert_pem, expect_config=config, id_attribute="Id")
         if verified.signed_xml.get("Id") != referencia:
             raise ValueError("Assinatura não cobre o documento esperado.")
-        return etree.tostring(signed, encoding="utf-8", xml_declaration=True)
+        return xml_final

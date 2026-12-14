@@ -274,6 +274,15 @@ def test_assinatura_real_sintetica_e_tamper(a1):
     xml = f'<NFe xmlns="{fiscal_crypto.NFE_NS}"><infNFe Id="{ref}"><valor>100</valor></infNFe></NFe>'.encode()
     signed = fiscal_crypto.AssinadorA1(pfx, "senha-sintetica", "11222333000181").assinar(xml, ref)
     assert b"SignatureValue" in signed and b"PrivateKey" not in signed
+    root = fiscal_crypto.ler_xml(signed)
+    ns = fiscal_crypto.DS_NS
+    sig = root.find(f"{{{ns}}}Signature")
+    assert sig is not None and sig.prefix == "ds"
+    assert sig.nsmap["ds"] == ns
+    assert all(node.prefix == "ds" for node in sig.iter())
+    nodes = sig.findall(f"{{{ns}}}KeyInfo/{{{ns}}}X509Data/{{{ns}}}X509Certificate")
+    assert len(nodes) == 1
+    assert nodes[0].text == base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
     config = SignatureConfiguration(signature_methods=frozenset([SignatureMethod.RSA_SHA1]),
                                     digest_algorithms=frozenset([DigestAlgorithm.SHA1]), expect_references=1)
     XMLVerifier().verify(signed, x509_cert=cert.public_bytes(serialization.Encoding.PEM), expect_config=config)
