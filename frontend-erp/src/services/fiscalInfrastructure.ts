@@ -154,7 +154,7 @@ export type FiscalEmission = {
   codigo_sefaz: string | null; motivo_sefaz: string | null; protocolo: string | null
   autorizado: boolean; pode_reemitir: boolean; aviso?: string
 }
-export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; emissao: FiscalEmission | null; aviso: string }
+export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; recuperacao_habilitada?: boolean; emissao: FiscalEmission | null; aviso: string }
 
 export const fiscalEmissionState = (id: number, empresaEsperada: string) =>
   call<FiscalEmissionState>(`/documentos/${id}/emissao`, 'GET', undefined, empresaEsperada)
@@ -162,6 +162,9 @@ export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/emitir-homologacao`, 'POST', undefined, empresaEsperada)
 export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
+
+export const recoverFiscalHomologation217 = (id: number, empresaEsperada: string) =>
+  call<FiscalEmission>(`/documentos/${id}/recuperar-217-homologacao`, 'POST', undefined, empresaEsperada)
 
 async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe') {
   const { headers, id: empresa } = await company()

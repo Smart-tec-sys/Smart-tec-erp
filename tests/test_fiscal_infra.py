@@ -659,6 +659,56 @@ def test_gera_xml_da_venda_com_revisao_explicita_e_schema_oficial(documento_sint
       <nProt>135261000000001</nProt><digVal>{digest}</digVal><cStat>100</cStat>
       <xMotivo>Autorizado o uso da NF-e</xMotivo></infProt></protNFe></retConsSitNFe>
       </Body></Envelope>""".encode()
+    # Uma falha de rede nao autoriza automaticamente retransmissao.
+    from app.models.fiscal import EmissaoFiscalDB
+    recuperar = f"/fiscal/infra/documentos/{doc_id}/recuperar-217-homologacao"
+    consultar_url = f"/fiscal/infra/documentos/{doc_id}/consultar-homologacao"
+    estado_url = f"/fiscal/infra/documentos/{doc_id}/emissao"
+    monkeypatch.setenv("SMARTTEC_ENV", "staging")
+    tentativa = db.query(EmissaoFiscalDB).filter_by(documento_id=doc_id).one()
+    tentativa.criado_em = datetime.now(timezone.utc) - timedelta(minutes=10)
+    db.commit()
+    xml_original = bytes(row.xml_assinado)
+    chave_original = row.chave
+    proximo = db.query(NumeracaoFiscalDB).one().proximo_numero
+    nao_localizada = interpretar_consulta(f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+      <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>2</tpAmb><cStat>217</cStat>
+      <xMotivo>NF-e nao consta na base de dados da SEFAZ</xMotivo><chNFe>{row.chave}</chNFe>
+      </retConsSitNFe></Body></Envelope>""".encode(), row.chave)
+    with patch.object(fiscal_nfe_emissao, "autorizar_homologacao_sp") as enviar:
+        assert client.post(recuperar).status_code == 409
+        enviar.assert_not_called()
+    with patch.object(fiscal_nfe_emissao, "consultar_homologacao_sp", return_value=nao_localizada):
+        assert client.post(consultar_url).json()["codigo_sefaz"] == "217"
+    assert client.get(estado_url).json()["recuperacao_habilitada"] is True
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+    with patch.object(fiscal_nfe_emissao, "autorizar_homologacao_sp") as enviar:
+        assert client.post(recuperar).status_code == 409
+        enviar.assert_not_called()
+    monkeypatch.setenv("SMARTTEC_ENV", "staging")
+    with patch.object(fiscal_nfe_emissao, "consultar_homologacao_sp",
+                      side_effect=RetornoAutorizacaoInconclusivo("timeout")), \
+         patch.object(fiscal_nfe_emissao, "autorizar_homologacao_sp") as enviar:
+        assert client.post(recuperar).json()["status"] == "INCONCLUSIVA"
+        enviar.assert_not_called()
+    with patch.object(fiscal_nfe_emissao, "consultar_homologacao_sp", return_value=nao_localizada) as reconferir, \
+         patch.object(fiscal_nfe_emissao, "autorizar_homologacao_sp",
+                      side_effect=RetornoAutorizacaoInconclusivo("timeout")) as enviar:
+        recuperada = client.post(recuperar)
+        assert recuperada.status_code == 200, recuperada.text
+        assert recuperada.json()["status"] == "INCONCLUSIVA"
+        reconferir.assert_called_once()
+        enviar.assert_called_once()
+        assert enviar.call_args.args[0] == xml_original
+        assert enviar.call_args.args[1] == str(doc_id)
+        assert client.post(recuperar).status_code == 409
+        assert client.post(consultar_url).json()["codigo_sefaz"] == "217"
+        assert client.post(recuperar).status_code == 409
+        assert client.get(estado_url).json()["recuperacao_habilitada"] is False
+        enviar.assert_called_once()
+    assert db.get(DocumentoFiscalDB, doc_id).chave == chave_original
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == proximo
+    assert db.query(EventoFiscalDB).filter_by(documento_id=doc_id, acao=fiscal_nfe_emissao._RECUPERACAO).count() == 1
     consulta = interpretar_consulta(resposta, row.chave)
     with patch.object(fiscal_nfe_emissao, "consultar_homologacao_sp", return_value=consulta) as consultar:
         result = client.post(f"/fiscal/infra/documentos/{doc_id}/consultar-homologacao")

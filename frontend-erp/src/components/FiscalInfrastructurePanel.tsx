@@ -4,7 +4,7 @@ import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
   updateFiscalEstablishment, syncFiscalMunicipality, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
-  fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
+  fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
   type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
 } from '../services/fiscalInfrastructure'
 import {
@@ -463,6 +463,21 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           setEmission({ ...emission, emissao: resultado })
           return resultado.aviso || `Consulta SEFAZ: ${resultado.status}.`
         })}>Consultar chave sem retransmitir</button>}
+      {emission?.recuperacao_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
+        emission.emissao.codigo_sefaz === '217' && <form onSubmit={e => {
+          e.preventDefault()
+          void run(async () => {
+            setEmission({ ...emission, recuperacao_habilitada: false })
+            const resultado = await recoverFiscalHomologation217(document.id, String(scopedPreparation.empresa_id))
+            const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
+            setEmission(estado)
+            return resultado.aviso || `Retorno SEFAZ: ${resultado.status}.`
+          })
+        }}>
+          <p>NF-e não localizada. Recuperação única, exclusivamente em homologação, após nova consulta da mesma chave.</p>
+          <label><input type="checkbox" required />Autorizo uma nova tentativa do mesmo XML assinado, somente se a nova consulta confirmar o retorno 217.</label>
+          <button type="submit" disabled={busy}>Recuperar emissão de homologação (217)</button>
+        </form>}
       {emission?.emissao?.status === 'AUTORIZADA' && <>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           await downloadFiscalAuthorizedXml(document.id, String(scopedPreparation.empresa_id))

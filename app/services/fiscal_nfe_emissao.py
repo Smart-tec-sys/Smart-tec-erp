@@ -2,6 +2,8 @@
 import base64
 import json
 import os
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography import x509
@@ -9,7 +11,7 @@ from signxml import DigestAlgorithm, SignatureConfiguration, SignatureMethod, XM
 from signxml.exceptions import InvalidInput, InvalidSignature
 from sqlalchemy import inspect
 
-from app.models.fiscal import CertificadoFiscalDB, EmissaoFiscalDB
+from app.models.fiscal import CertificadoFiscalDB, EmissaoFiscalDB, EventoFiscalDB
 from app.services import fiscal_documentos, fiscal_service
 from app.services.fiscal_crypto import CofreFiscal, DS_NS, InfraFiscalIndisponivel, ler_xml, validar_a1, validar_xsd
 from app.services.fiscal_infra import (
@@ -17,12 +19,14 @@ from app.services.fiscal_infra import (
 )
 from app.services.fiscal_nfe_autorizacao_sp import (
     RetornoAutorizacaoInconclusivo, autorizar_homologacao_sp, consultar_homologacao_sp,
-    montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao,
+    montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao, interpretar_consulta,
 )
 from app.services.fiscal_sefaz_status_sp import _contexto_tls, consulta_status_disponivel
 
 _REJEICOES_FINAIS = {"297", "301", "302"}
 _REJEICOES_REEMITIR = {"297"}
+_RECUPERACAO = "RECUPERACAO_HOMOLOGACAO_217_INICIADA"
+_INTERVALO_RECUPERACAO = timedelta(minutes=5)
 
 
 def _disponivel(tenant):
@@ -122,6 +126,78 @@ def _preparar(db, tenant, documento_id, consulta=False):
     return row, est
 
 
+def _recuperacao_permitida(db, tenant, row, emissao):
+    # Restrita ao laboratorio de homologacao. Nao abre caminho em producao.
+    if (os.getenv("SMARTTEC_ENV") != "staging" or not _disponivel(tenant)
+            or row.ambiente != "HOMOLOGACAO" or row.status != "ASSINADO"
+            or emissao is None or emissao.status != "INCONCLUSIVA"
+            or emissao.codigo_sefaz != "217" or not emissao.resposta_xml
+            or emissao.protocolo or emissao.xml_autorizado or not emissao.criado_em):
+        return False
+    inicio = emissao.criado_em
+    if inicio.tzinfo is None:
+        inicio = inicio.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - inicio < _INTERVALO_RECUPERACAO:
+        return False
+    # Exige resposta de CONSULTA autenticada, da mesma chave e ambiente.
+    try:
+        anterior = interpretar_consulta(bytes(emissao.resposta_xml), row.chave)
+    except (ValueError, RetornoAutorizacaoInconclusivo):
+        return False
+    if anterior.status != "217" or anterior.autorizada:
+        return False
+    eventos = db.query(EventoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, documento_id=row.id,
+    ).filter(EventoFiscalDB.acao.in_((
+        "EMISSAO_HOMOLOGACAO_INICIADA", "RETORNO_HOMOLOGACAO", _RECUPERACAO,
+    ))).all()
+    # Sem duplicidade, recibo pendente, autorizacao ou retorno anterior ambiguo.
+    # Uma recuperacao manual por documento, registrada ANTES do envio.
+    return (sum(e.acao == "EMISSAO_HOMOLOGACAO_INICIADA" for e in eventos) == 1
+            and any(e.acao == "RETORNO_HOMOLOGACAO" for e in eventos)
+            and not any(e.acao == _RECUPERACAO or
+                        (e.acao == "RETORNO_HOMOLOGACAO" and
+                         e.detalhes.get("codigo") != "217") for e in eventos))
+
+
+def recuperar_217(db, tenant, documento_id):
+    """Uma unica recuperacao manual do MESMO XML/chave em homologacao."""
+    # _preparar bloqueia a linha do documento, valida a venda congelada,
+    # o ambiente e o XML original, como na primeira transmissao.
+    row, est = _preparar(db, tenant, documento_id)
+    emissao = db.query(EmissaoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, documento_id=row.id,
+    ).with_for_update().one_or_none()
+    if not _recuperacao_permitida(db, tenant, row, emissao):
+        raise ValueError("Recuperacao 217 nao permitida. Consulte a situacao; nao retransmita.")
+    contexto = _contexto(db, tenant, row, est)
+    try:
+        retorno = consultar_homologacao_sp(row.chave, contexto)
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Nova consulta inconclusiva. Nenhum envio realizado."}
+    if retorno.status != "217" or retorno.autorizada:
+        # Se a primeira tentativa foi autorizada, recupera o protocolo.
+        # Qualquer resposta diferente de 217 impede o reenvio.
+        return _registrar(db, tenant, emissao.id, row, retorno, consulta=True)
+    # Persiste o segundo 217 e a autorizacao de recuperacao antes da rede.
+    # O bloqueio do documento/linha serializa cliques concorrentes.
+    xml_assinado, lote = bytes(row.xml_assinado), str(row.id)
+    auditar(db, tenant, _RECUPERACAO, {
+        "codigo": "217", "consulta_sha256": sha256(retorno.xml_resposta).hexdigest(),
+        "xml_sha256": sha256(xml_assinado).hexdigest(),
+    }, row.id)
+    emissao.codigo_sefaz = None
+    emissao.motivo_sefaz = None
+    emissao.resposta_xml = retorno.xml_resposta
+    emissao_id = emissao.id
+    db.commit()
+    try:
+        resposta = autorizar_homologacao_sp(xml_assinado, lote, contexto)
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Recuperacao sem resposta conclusiva. Consulte a chave; nao retransmita."}
+    return _registrar(db, tenant, emissao_id, row, resposta, consulta=False)
+
+
 def consultar_estado(db, tenant, documento_id):
     row = fiscal_documentos.documento(db, tenant, documento_id)
     if "fiscal_emissoes" not in inspect(db.connection()).get_table_names():
@@ -132,6 +208,7 @@ def consultar_estado(db, tenant, documento_id):
     return {"habilitada": _disponivel(tenant) and adequado,
             "consulta_habilitada": consulta_status_disponivel(tenant) and adequado,
             "emissao": _resumo(emissao) if emissao else None,
+            "recuperacao_habilitada": _recuperacao_permitida(db, tenant, row, emissao),
             "aviso": "Somente homologação SEFAZ-SP; produção bloqueada."}
 
 

@@ -215,6 +215,11 @@ def consultar_homologacao(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_nfe_emissao.consultar(db, tenant, documento_id))
 
 
+@router.post("/infra/documentos/{documento_id}/recuperar-217-homologacao")
+def recuperar_217_homologacao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.recuperar_217(db, tenant, documento_id))
+
+
 @router.get("/infra/documentos/{documento_id}/xml-autorizado")
 def xml_autorizado(documento_id: int, db: Db, tenant: Tenant):
     def obter():
