@@ -277,9 +277,9 @@ def test_assinatura_real_sintetica_e_tamper(a1):
     root = fiscal_crypto.ler_xml(signed)
     ns = fiscal_crypto.DS_NS
     sig = root.find(f"{{{ns}}}Signature")
-    assert sig is not None and sig.prefix == "ds"
-    assert sig.nsmap["ds"] == ns
-    assert all(node.prefix == "ds" for node in sig.iter())
+    assert sig is not None and sig.prefix is None
+    assert sig.nsmap[None] == ns
+    assert all(node.prefix is None and node.tag.startswith("{" + ns + "}") for node in sig.iter())
     nodes = sig.findall(f"{{{ns}}}KeyInfo/{{{ns}}}X509Data/{{{ns}}}X509Certificate")
     assert len(nodes) == 1
     assert nodes[0].text == base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")

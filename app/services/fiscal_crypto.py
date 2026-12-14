@@ -286,11 +286,20 @@ class AssinadorA1:
         signer = AssinadorNfe(method=methods.enveloped, signature_algorithm="rsa-sha1",
                              digest_algorithm="sha1",
                              c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315")
-        # Preserva o namespace que ja passou na validacao criptografica.
-        signer.namespaces = {"ds": DS_NS}
+        # Reproduz o namespace padrao da NF-e autorizada, sem prefixos.
+        signer.namespaces = {None: DS_NS}
         cert_pem = self.certificado.public_bytes(serialization.Encoding.PEM)
         signed = signer.sign(root, key=self.chave, cert=cert_pem, reference_uri=f"#{referencia}",
                              id_attribute="Id")
+        # Resolve os namespaces da arvore efetivamente serializada antes
+        # de localizar KeyInfo; mesmo procedimento do diagnostico aprovado.
+        signed = ler_xml(etree.tostring(signed, encoding="utf-8"))
+        sig = signed.find(f"{{{DS_NS}}}Signature")
+        if sig is None or sig.nsmap.get(None) != DS_NS or any(
+            node.prefix is not None or etree.QName(node).namespace != DS_NS
+            for node in sig.iter()
+        ):
+            raise ValueError("Namespace XMLDSig da assinatura NF-e invalido.")
         # EndCertOnly: um unico certificado DER em Base64, sem quebras.
         # KeyInfo nao integra SignedInfo nem a referencia a infNFe.
         nodes = signed.findall(f"{{{DS_NS}}}Signature/{{{DS_NS}}}KeyInfo/{{{DS_NS}}}X509Data/{{{DS_NS}}}X509Certificate")
