@@ -5,9 +5,10 @@ const {pathToFileURL}=require('node:url')
 const {registerHooks}=require('node:module')
 const compiled=new Map()
 const calls=[]
-let mockBudget,mockCompany,mockClients=[],mockResellers=[],mockSellers=[{id:10,nome:'André'}],mockRepresentatives=[],queryFailure=false,activeCompanyId=1,switchCompanyDuringLoad=false
+let mockBudget,mockSale,mockCompany,mockClients=[],mockResellers=[],mockSellers=[{id:10,nome:'André'}],mockRepresentatives=[],queryFailure=false,activeCompanyId=1,switchCompanyDuringLoad=false
 global.__budgetPdfMocks={
  getBudget:async()=>{calls.push('budget');if(queryFailure)throw new Error('simulated');return mockBudget},
+ getOrder:async()=>{calls.push('sale');return mockSale},
  getClients:async()=>{calls.push('clients');if(queryFailure)throw new Error('simulated');return mockClients},
  getCommercialPartners:async()=>{calls.push('resellers');return mockResellers},
  getFuncionariosCadastro:async()=>{calls.push('sellers');return mockSellers},
@@ -26,9 +27,9 @@ registerHooks({
  const {transformWithOxc}=await import('vite')
  const apiUrl=pathToFileURL(path.join(__dirname,'../src/services/api.ts')).href
  const authUrl=pathToFileURL(path.join(__dirname,'../src/services/auth.ts')).href
- compiled.set(apiUrl,`const m=globalThis.__budgetPdfMocks; export const apiConfig={baseUrl:'https://api.example.invalid'}; export const {getBudget,getClients,getCommercialPartners,getFuncionariosCadastro,getRepresentatives,request,getCurrentCompany}=m;`)
+ compiled.set(apiUrl,`const m=globalThis.__budgetPdfMocks; export const apiConfig={baseUrl:'https://api.example.invalid'}; export const {getBudget,getOrder,getClients,getCommercialPartners,getFuncionariosCadastro,getRepresentatives,request,getCurrentCompany}=m;`)
  compiled.set(authUrl,`const m=globalThis.__budgetPdfMocks; export const {getAuthMe,getEmpresaId,getApiAuthHeaders}=m; export let authEnabled=true; export function setAuthEnabled(value){authEnabled=value}`)
- for(const file of ['src/utils/commercialDisplay.ts','src/services/budgetPdfVisibility.ts','src/services/budgetPdfData.ts','src/services/budgetPdf.ts','src/components/budgetPdf/BudgetPdfDocument.tsx','src/components/budgetPdf/budgetPdfStyles.ts']){
+ for(const file of ['src/utils/commercialDisplay.ts','src/services/budgetPdfVisibility.ts','src/services/budgetPdfData.ts','src/services/budgetPdf.ts','src/services/salePdf.ts','src/utils/commercialDecimal.ts','src/components/budgetPdf/BudgetPdfDocument.tsx','src/components/budgetPdf/budgetPdfStyles.ts']){
   const filename=path.join(__dirname,'..',file)
   compiled.set(pathToFileURL(filename).href,(await transformWithOxc(fs.readFileSync(filename,'utf8'),filename,{jsx:{runtime:'automatic'}})).code)
  }
@@ -38,6 +39,7 @@ registerHooks({
  const {finalItemPrices}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfVisibility.ts')))
  const {generateBudgetPdf,downloadBudgetPdf,loadBudgetPdfContext,prepareSavedBudgetPdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdf.ts')))
  const {BudgetPdfDocument}=await import(pathToFileURL(path.join(__dirname,'../src/components/budgetPdf/BudgetPdfDocument.tsx')))
+ const {prepareSavedSalePdf,salePdfSource}=await import(pathToFileURL(path.join(__dirname,'../src/services/salePdf.ts')))
 
  const item={tipo_item:'PRODUTO',descricao:'Persiana Screen 1% ECO IMPORTADA',material:'Screen sintético',observacao_item:'Sala de estar',largura:2.5,altura:1.7,quantidade:2,unidade:'M²',preco_unitario:321.45,desconto:12.34,subtotal:987.65,cor:'Cinza',dados_tecnicos:{secret:'NAO EXPOR SIMULACAO'}}
  const budget={id:1004,numero:'1004',cliente_id:null,parceiro_id:1,vendedor_id:10,representante_id:3,cliente_final_nome:'Cliente Final Teste',cliente_final_documento:'Documento de teste',cliente_final_telefone:'Telefone de teste',cliente_final_email:'cliente@example.invalid',cliente_final_endereco:'Endereço de teste',criado_em:'2026-10-07T12:00:00',validade:'2026-10-20',total:1234.56,desconto:23.45,total_final:1211.11,valor_parceiro:234.56,percentual_parceiro:19.87,incluir_rt:true,tipo_rt:'PERCENTUAL',percentual_rt:4.56,valor_rt:67.89,incluir_taxa_bancaria:true,taxa_bancaria_percentual:3.21,valor_taxa_bancaria:45.67,total_cliente_final:1559.23,observacao:'Condições comerciais de teste. Instalação mediante agendamento.',observacao_interna:'SEGREDO INTERNO NÃO ENVIAR',itens:[item,{...item,tipo_item:'SERVICO',descricao:'Instalação',observacao_item:'Agendamento prévio',largura:0,altura:0,quantidade:1,unidade:'UN'}]}
@@ -239,6 +241,26 @@ registerHooks({
  }
  const direct={...budget,parceiro_id:null,cliente_id:20,cliente_nome:'Cliente direto teste',itens:[item]}
  const directData=prepareBudgetPdfData(direct,'direct',context),directText=text(React.createElement(BudgetPdfDocument,{data:directData}))
+ const saleFixture={...direct,id:27,empresa_id:1,numero:'VEN-000027',perfil_comercial:'DECORADOR',parceiro_id:null,
+  representante_id:null,cliente_final_nome:null,incluir_rt:false,valor_rt:0,percentual_rt:0,percentual_parceiro:0,valor_parceiro:0,
+  total:4819.28,desconto:550,total_final:4269.28,total_cliente_final:4600.52,incluir_taxa_bancaria:true,taxa_bancaria_percentual:7.2,valor_taxa_bancaria:331.24,
+  itens:[{...item,area:0,subtotal:4479.28},{...item,tipo_item:'SERVICO',descricao:'Instalacao',area:0,largura:0,altura:0,quantidade:1,subtotal:340}],
+  pagamento_modalidade:'ENTRADA_SALDO',pagamento_parcelas:[{numero:1,tipo:'ENTRADA',valor:2300.26,vencimento:'2026-12-14',forma_pagamento_nome:'PIX'},{numero:2,tipo:'SALDO',valor:2300.26,vencimento:'2026-12-21',forma_pagamento_nome:'PIX'}]}
+ const saleContext={...context,documentKind:'sale'}
+ const special=prepareBudgetPdfData(salePdfSource(saleFixture),'direct',saleContext)
+ const lines=[...special.products,...special.services]
+ assert.equal(special.finance.total,5150.52);assert.equal(special.finance.discount,550);assert.equal(special.finance.finalTotal,4600.52)
+ assert.equal(Math.round(lines.reduce((s,l)=>s+l.subtotal,0)*100),460052)
+ assert.equal(Math.round(lines.reduce((s,l)=>s+l.lineSubtotal,0)*100),515052)
+ assert.equal(Math.round(lines.reduce((s,l)=>s+l.discount,0)*100),55000)
+ assert.ok(lines.every(l=>Math.round((l.lineSubtotal-l.discount-l.subtotal)*100)===0))
+ const specialText=text(React.createElement(BudgetPdfDocument,{data:special}))
+ for(const expected of ['5.150,52','550,00','4.600,52','2.300,26'])assert.ok(specialText.includes(expected),expected)
+ for(const forbidden of ['331,24','4.269,28','Taxa bancária','SEGREDO INTERNO'])assert.ok(!containsText(specialText,forbidden),forbidden)
+ assert.throws(()=>prepareBudgetPdfData({...saleFixture,valor_taxa_bancaria:1},'direct',saleContext),/divergente/)
+ assert.throws(()=>prepareBudgetPdfData({...saleFixture,total_cliente_final:4600.53},'direct',saleContext),/divergente/)
+ const normal=prepareBudgetPdfData({...saleFixture,total_cliente_final:4269.28,incluir_taxa_bancaria:false,valor_taxa_bancaria:0,taxa_bancaria_percentual:0,pagamento_parcelas:[]},'direct',saleContext)
+ assert.equal(normal.finance.finalTotal,4269.28);assert.equal(normal.finance.total,4819.28)
  for(const [perfil,label] of [['CONSUMIDOR_FINAL','Consumidor Final'],['VAREJO','Varejo'],['DECORADOR','Decorador']]){
   const data=prepareBudgetPdfData({...direct,perfil_comercial:perfil},'direct',context)
   assert.equal(data.commercialTable,label)
@@ -443,6 +465,12 @@ registerHooks({
  const localPdf=await prepareSavedBudgetPdf(1004,'direct')
  assert.equal(localPdf.blob.type,'application/pdf')
  assert.deepEqual(calls,['budget','clients','sellers','company'])
+ mockSale=saleFixture;calls.length=0
+ const savedSale=await prepareSavedSalePdf(27,'direct')
+ assert.equal(savedSale.filename,'Venda-VEN-000027-Cliente.pdf');assert.equal(savedSale.blob.type,'application/pdf')
+ assert.ok(!calls.includes('budget'));assert.ok(calls.includes('sale'))
+ mockSale={...saleFixture,empresa_id:2}
+ await assert.rejects(prepareSavedSalePdf(27,'direct'),/Empresa ativa diferente/)
  queryFailure=true
  await assert.rejects(loadBudgetPdfContext(direct,'direct'),/carregar os dados/)
  queryFailure=false

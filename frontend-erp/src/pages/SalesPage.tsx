@@ -222,13 +222,13 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
 
   const totalOpen = openOrders.reduce(
     (sum, order) =>
-      sum + Number(order.total_final || 0),
+      sum + Number(order.total_cliente_final ?? order.total_final ?? 0),
     0,
   )
 
   const totalSales = orders.reduce(
     (sum, order) =>
-      sum + Number(order.total_final || 0),
+      sum + Number(order.total_cliente_final ?? order.total_final ?? 0),
     0,
   )
 
@@ -281,9 +281,9 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
           </div>
 
           <div>
-            <span>Valor em aberto</span>
+            <span>Valor comercial em aberto</span>
             <strong>{formatCurrency(totalOpen)}</strong>
-            <small>Vendas abertas</small>
+            <small>Total do cliente</small>
           </div>
         </article>
 
@@ -293,9 +293,9 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
           </div>
 
           <div>
-            <span>Valor total</span>
+            <span>Total comercial</span>
             <strong>{formatCurrency(totalSales)}</strong>
-            <small>Pedidos cadastrados</small>
+            <small>Valores do cliente</small>
           </div>
         </article>
       </section>
@@ -371,7 +371,7 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
       ) : (
         <section className="panel">
           <div className="table-wrap">
-            <ColumnManager storageKey="smarttec:columns:sales" lockedColumns={['number', 'actions']} columns={[{ id: 'number', label: 'Venda', defaultVisible: true }, { id: 'client', label: 'Cliente', defaultVisible: true }, { id: 'commercialLinks', label: 'Revenda / Representante', defaultVisible: true }, { id: 'budget', label: 'Orçamento', defaultVisible: true }, { id: 'date', label: 'Data', defaultVisible: true }, { id: 'deadline', label: 'Prazo', defaultVisible: true }, { id: 'status', label: 'Status', defaultVisible: true }, { id: 'items', label: 'Itens', defaultVisible: true }, { id: 'financial', label: 'Financeiro', defaultVisible: true }, { id: 'total', label: 'Total', defaultVisible: true }, { id: 'actions', label: 'Ações', defaultVisible: true }]}><table className="sales-table">
+            <ColumnManager storageKey="smarttec:columns:sales" lockedColumns={['number', 'actions']} columns={[{ id: 'number', label: 'Venda', defaultVisible: true }, { id: 'client', label: 'Cliente', defaultVisible: true }, { id: 'commercialLinks', label: 'Revenda / Representante', defaultVisible: true }, { id: 'budget', label: 'Orçamento', defaultVisible: true }, { id: 'date', label: 'Data', defaultVisible: true }, { id: 'deadline', label: 'Prazo', defaultVisible: true }, { id: 'status', label: 'Status', defaultVisible: true }, { id: 'items', label: 'Itens', defaultVisible: true }, { id: 'financial', label: 'Financeiro', defaultVisible: true }, { id: 'total', label: 'Total comercial', defaultVisible: true }, { id: 'actions', label: 'Ações', defaultVisible: true }]}><table className="sales-table">
               <thead>
                 <tr>
                   <th>Venda</th>
@@ -384,7 +384,7 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
                   <th>Itens</th>
                   <th>Financeiro</th>
                   <th style={{ textAlign: 'right' }}>
-                    Total
+                    Total comercial
                   </th>
                   <th className="sales-actions-cell">Ações</th>
                 </tr>
@@ -513,11 +513,8 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
                     </td>
 
                     <td style={{ textAlign: 'right' }}>
-                      <strong>
-                        {formatCurrency(
-                          Number(order.total_final || 0),
-                        )}
-                      </strong>
+                      <strong>{formatCurrency(Number(order.total_cliente_final ?? order.total_final ?? 0))}</strong>
+                      {order.total_cliente_final != null && Number(order.total_cliente_final)!==Number(order.total_final) && <small style={{display:'block'}}>Interno: {formatCurrency(Number(order.total_final))}</small>}
                     </td>
                     <td className="sales-actions-cell"><RowActionsMenu module="sale" label={`venda ${order.numero || `#${order.id}`}`} onShareBudget={
   order.parceiro_id == null &&

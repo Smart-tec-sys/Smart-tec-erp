@@ -379,10 +379,11 @@ export function SaleDetailPage({ saleId, onBack }: Props) {
               <div><span>Produtos</span><strong>{moneyLabel(productsSubtotal)}</strong></div>
               <div><span>Serviços</span><strong>{moneyLabel(servicesSubtotal)}</strong></div>
               <div><span>Frete</span><strong>{moneyLabel(0)}</strong></div>
-              <div><span>Subtotal</span><strong>{moneyLabel(order.total)}</strong></div>
+              <div><span>Subtotal interno</span><strong>{moneyLabel(order.total)}</strong></div>
               <div><span>Desconto</span><strong>{moneyLabel(order.desconto)}</strong></div>
+              <div><span>Total interno</span><strong>{moneyLabel(order.total_final)}</strong></div>
             </div>
-            <div className="summary-total"><span>Total final</span><strong>{moneyLabel(order.total_final)}</strong></div>
+            <div className="summary-total"><span>Total comercial do cliente</span><strong>{moneyLabel(order.total_cliente_final ?? order.total_final)}</strong></div>
             <button type="button" className="secondary-button summary-action" onClick={onBack}><ArrowLeft size={14}/> Voltar para vendas</button>
           </aside>
         </div>

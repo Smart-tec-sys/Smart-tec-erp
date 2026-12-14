@@ -1,15 +1,15 @@
-import { moneyToCents, commercialPercentage } from '../utils/commercialDecimal'
+import { moneyToCents, commercialPercentage, commercialBankTotal } from '../utils/commercialDecimal'
 import type { ApiBudget,ApiBudgetItem,ApiClient } from '../types/budget'
 import { externalBudgetNotes, externalItemObservation, finalItemPrices, structuredPaymentNotes, assertCustomerTextSafe } from './budgetPdfVisibility'
 export type BudgetPdfMode='direct'|'reseller_internal'|'reseller_client'|'reseller_commercial'
 export type BudgetPdfContext={documentKind?:'budget'|'sale';companyName?:string;companyTradeName?:string;companyDocument?:string;companyLogo?:string;companyAddress?:string;companyPhones?:string[];companyEmail?:string;companySite?:string;warnings?:string[];client?:ApiClient;resellerName?:string;sellerName?:string;representativeName?:string}
 type Item={description:string;internalCode:string;material:string;observation:string;measure:string;quantity:number;unit:string;color:string}
-type PricedItem=Item&{unitPrice:number|null;discount:number|null;subtotal:number|null}
+type PricedItem=Item&{unitPrice:number|null;discount:number|null;subtotal:number|null;lineSubtotal?:number}
 type Common={documentKind?:'budget'|'sale';number:string;date:string;validity:string;commercialTable:string;company:string;companyDocument:string;companyLegalName:string;companyLogo?:string;companyAddress:string;companyPhones:string[];companyEmail:string;companySite:string;companySeller:string;customer:{name:string;document:string;phone:string;email:string;address:string};notes:string;paymentConditions:string;warnings:string[]}
 export type BudgetPdfData=Common&(
  |{mode:'reseller_client';products:PricedItem[];services:PricedItem[];finance:{kind:'customer';customerTotal:number|null}}
  |{mode:'reseller_commercial';products:PricedItem[];services:PricedItem[];reseller:string;finance:{kind:'reseller';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;rt:number|null;rtPercent:number|null;customerTotal:number|null}}
- |{mode:'direct';products:PricedItem[];services:PricedItem[];finance:{kind:'direct';total:number|null;discount:number|null;finalTotal:number|null}}
+ |{mode:'direct';products:PricedItem[];services:PricedItem[];finance:{kind:'direct';total:number|null;discount:number|null;finalTotal:number|null;linePriceBreakdown?:boolean}}
  |{mode:'reseller_internal';products:PricedItem[];services:PricedItem[];reseller:string;seller:string;representative:string;internalNotes:string;technicalNotes:string;finance:{kind:'internal';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;rt:number|null;bankFee:number|null;customerTotal:number|null}}
 )
 const numeric=(value:unknown)=>value==null||value===''||!Number.isFinite(Number(value))?null:Number(value)
@@ -98,7 +98,36 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
   return {...common,mode,products:externalProducts,services:externalServices,reseller:context.resellerName||`Revenda #${budget.parceiro_id}`,finance:{kind:'reseller',smartTotal:numeric(budget.total_final),resellerValue:numeric(budget.valor_parceiro),resellerPercent:numeric(budget.percentual_parceiro),rt:budget.incluir_rt===true?numeric(budget.valor_rt):null,rtPercent:budget.incluir_rt===true&&budget.tipo_rt==='PERCENTUAL'?numeric(budget.percentual_rt):null,customerTotal:numeric(budget.total_cliente_final)}}
  }
  const priced=(item:ApiBudgetItem):PricedItem=>({...itemData(item),unitPrice:numeric(item.preco_unitario),discount:numeric(item.desconto),subtotal:numeric(item.subtotal)})
- if(mode==='direct')return {...common,mode,products:products.map(priced),services:services.map(priced),finance:{kind:'direct',total:numeric(budget.total),discount:numeric(budget.desconto),finalTotal:numeric(budget.total_final)}}
+ if(mode==='direct'){
+  // Orcamentos e vendas sem composicao especial mantem os valores historicos.
+  if(context.documentKind==='sale'){
+   const internal=numeric(budget.total_final), customer=numeric(budget.total_cliente_final)??internal
+   const fee=numeric(budget.valor_taxa_bancaria)??0, rate=numeric(budget.taxa_bancaria_percentual)??0
+   if(internal==null||customer==null||internal<0||customer<0)throw new Error('Total comercial da venda invalido.')
+   const net=moneyToCents(internal), agreed=moneyToCents(customer), feeCents=moneyToCents(fee)
+   if(agreed!==net||feeCents!==0||rate!==0){
+    // Apenas a composicao direta com reserva bancaria reconciliada e aceita.
+    const gross=numeric(budget.total), discount=numeric(budget.desconto)
+    if(budget.incluir_taxa_bancaria!==true||budget.incluir_rt||budget.representante_id!=null||
+       (numeric(budget.valor_rt)??0)!==0||(numeric(budget.valor_parceiro)??0)!==0||
+       (numeric(budget.percentual_parceiro)??0)!==0||feeCents<=0||rate<=0||rate>=100||
+       gross==null||discount==null||discount<0||gross<discount||
+       moneyToCents(gross)-moneyToCents(discount)!==net||net+feeCents!==agreed||
+       moneyToCents(commercialBankTotal(internal,rate))!==agreed||
+       budget.itens.some(item=>!Number.isFinite(item.subtotal)||item.subtotal<0)||
+       budget.itens.reduce((sum,item)=>sum+moneyToCents(item.subtotal),0)!==moneyToCents(gross)){
+     throw new Error('Total comercial divergente da composicao salva. Revise a venda antes de gerar o PDF.')
+    }
+    const netShares=finalItemPrices({...budget,total_cliente_final:customer})
+    const discountShares=finalItemPrices({...budget,total_cliente_final:discount})
+    const projected=budget.itens.map((item,index):PricedItem=>({...itemData(item),unitPrice:null,
+     discount:discountShares[index],lineSubtotal:(moneyToCents(netShares[index])+moneyToCents(discountShares[index]))/100,subtotal:netShares[index]}))
+    return {...common,mode,products:projected.filter((_,i)=>budget.itens[i].tipo_item!=='SERVICO'),services:projected.filter((_,i)=>budget.itens[i].tipo_item==='SERVICO'),
+     finance:{kind:'direct',total:(agreed+moneyToCents(discount))/100,discount,finalTotal:customer,linePriceBreakdown:true}}
+   }
+  }
+  return {...common,mode,products:products.map(priced),services:services.map(priced),finance:{kind:'direct',total:numeric(budget.total),discount:numeric(budget.desconto),finalTotal:numeric(budget.total_final)}}
+ }
  const technicalNotes=products.map(item=>{
   const c=item.dados_tecnicos?.cortina
   if(!c)return ''

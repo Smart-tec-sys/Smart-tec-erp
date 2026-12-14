@@ -108,22 +108,16 @@ export async function prepareSavedSalePdf(
     }
 
     if (order.incluir_rt ||
-        (order.incluir_taxa_bancaria &&
-          !(decimal(order.valor_taxa_bancaria) === 0 &&
-            decimal(order.taxa_bancaria_percentual) === 0)) ||
         order.representante_id != null ||
         order.cliente_final_nome?.trim()) {
       throw new Error('Venda direta com composicao especial exige tratamento comercial especifico.')
     }
 
-    if (order.total_cliente_final != null &&
-        decimal(order.total_cliente_final) !== decimal(order.total_final)) {
-      throw new Error('Total comercial divergente do valor interno.')
-    }
+    // A composicao financeira da venda direta e validada na projecao comercial abaixo.
   }
 
   const source = salePdfSource(order)
-  const projection = prepareBudgetPdfData(source, mode)
+  const projection = prepareBudgetPdfData(source, mode, { documentKind: 'sale' })
   const context = await loadBudgetPdfContext(source, mode)
 
   if (await budgetPdfCompanyId() !== empresaId) {

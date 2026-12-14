@@ -7,14 +7,14 @@ import { commercialDisplayText as display } from '../../utils/commercialDisplay'
 
 const money = (value: number | null) => value == null ? '—' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value)
 
-function ItemTable({ items, prices, services = false, finalPrices = false }: { items: BudgetPdfData['products']; prices: boolean; services?: boolean; finalPrices?: boolean }) {
+function ItemTable({ items, prices, services = false, finalPrices = false, linePriceBreakdown = false }: { items: BudgetPdfData['products']; prices: boolean; services?: boolean; finalPrices?: boolean; linePriceBreakdown?: boolean }) {
   const discounts = prices && !finalPrices && items.some(item => 'discount' in item && typeof item.discount === 'number' && item.discount > 0)
   const widths = services
-    ? !prices ? ['83%', '17%'] : finalPrices ? ['66%', '17%', '17%'] : discounts ? ['51%', '10%', '13%', '12%', '14%'] : ['59%', '11%', '15%', '15%']
-    : !prices ? ['60%', '23%', '17%'] : finalPrices ? ['43%', '23%', '17%', '17%'] : discounts ? ['34%', '17%', '10%', '13%', '12%', '14%'] : ['42%', '17%', '11%', '15%', '15%']
+    ? !prices ? ['83%', '17%'] : finalPrices ? ['66%', '17%', '17%'] : linePriceBreakdown ? ['46%', '10%', '15%', '14%', '15%'] : discounts ? ['51%', '10%', '13%', '12%', '14%'] : ['59%', '11%', '15%', '15%']
+    : !prices ? ['60%', '23%', '17%'] : finalPrices ? ['43%', '23%', '17%', '17%'] : linePriceBreakdown ? ['31%', '16%', '9%', '14%', '14%', '16%'] : discounts ? ['34%', '17%', '10%', '13%', '12%', '14%'] : ['42%', '17%', '11%', '15%', '15%']
   const quantityColumn = services ? 1 : 2
   const priceColumn = quantityColumn + 1
-  const headers = ['Descrição', ...(!services ? ['Medidas'] : []), 'Qtd. / un.', ...(prices ? finalPrices ? ['Preço final'] : ['Valor unit.', ...(discounts ? ['Desconto'] : []), 'Total'] : [])]
+  const headers = ['Descrição', ...(!services ? ['Medidas'] : []), 'Qtd. / un.', ...(prices ? finalPrices ? ['Preço final'] : linePriceBreakdown ? ['Subtotal item','Desconto','Total'] : ['Valor unit.', ...(discounts ? ['Desconto'] : []), 'Total'] : [])]
   return <View>
     <View style={s.tableHead} minPresenceAhead={45}>
       {headers.map((header, column) => <Text key={header} style={[s.cell, s.headText, column >= quantityColumn ? s.numeric : {}, { width: widths[column] }]}>{display(header)}</Text>)}
@@ -29,9 +29,10 @@ function ItemTable({ items, prices, services = false, finalPrices = false }: { i
           {!services && <Text style={[s.cell, { width: widths[1] }]}>{item.measure || '—'}</Text>}
           <Text style={[s.cell, s.numeric, { width: widths[quantityColumn] }]}>{item.quantity.toLocaleString('pt-BR')} {item.unit}</Text>
           {prices && 'unitPrice' in item && <>
-            {!finalPrices && <Text style={[s.cell, s.numeric, { width: widths[priceColumn] }]}>{money(item.unitPrice)}</Text>}
-            {discounts && <Text style={[s.cell, s.numeric, { width: widths[priceColumn + 1] }]}>{item.discount != null && item.discount > 0 ? money(item.discount) : '—'}</Text>}
-            <Text style={[s.cell, s.numeric, { width: widths[priceColumn + (finalPrices ? 0 : discounts ? 2 : 1)] }]}>{money(item.subtotal)}</Text>
+            {!finalPrices && !linePriceBreakdown && <Text style={[s.cell, s.numeric, { width: widths[priceColumn] }]}>{money(item.unitPrice)}</Text>}
+            {linePriceBreakdown && <Text style={[s.cell, s.numeric, { width: widths[priceColumn] }]}>{money(item.lineSubtotal??null)}</Text>}
+            {(discounts || linePriceBreakdown) && <Text style={[s.cell, s.numeric, { width: widths[priceColumn + 1] }]}>{item.discount != null && item.discount > 0 ? money(item.discount) : '—'}</Text>}
+            <Text style={[s.cell, s.numeric, { width: widths[priceColumn + (finalPrices ? 0 : (discounts || linePriceBreakdown) ? 2 : 1)] }]}>{money(item.subtotal)}</Text>
           </>}
     </View>)}
     {!items.length && <Text style={s.empty}>Nenhum item informado.</Text>}
@@ -99,10 +100,10 @@ export function BudgetPdfDocument({ data }: DocumentProps & { data: BudgetPdfDat
         {data.mode === 'reseller_commercial' && <Text style={s.line}>REVENDA: {display(data.reseller)}</Text>}
       </View>
       <Text style={s.section} minPresenceAhead={65}>ITENS</Text>
-      <ItemTable items={data.products} prices={visibility.itemPrices} finalPrices={data.mode==='reseller_client'||data.mode==='reseller_commercial'} />
+      <ItemTable items={data.products} prices={visibility.itemPrices} finalPrices={data.mode==='reseller_client'||data.mode==='reseller_commercial'} linePriceBreakdown={data.mode==='direct'&&data.finance.linePriceBreakdown===true} />
       {data.services.length > 0 && <>
         <Text style={s.section} minPresenceAhead={65}>SERVIÇOS</Text>
-        <ItemTable items={data.services} prices={visibility.itemPrices} services finalPrices={data.mode==='reseller_client'||data.mode==='reseller_commercial'} />
+        <ItemTable items={data.services} prices={visibility.itemPrices} services finalPrices={data.mode==='reseller_client'||data.mode==='reseller_commercial'} linePriceBreakdown={data.mode==='direct'&&data.finance.linePriceBreakdown===true} />
       </>}
       <Summary data={data} />
       {data.paymentConditions && <>
