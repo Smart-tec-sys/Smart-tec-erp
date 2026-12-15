@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from datetime import datetime
@@ -209,16 +210,53 @@ def resumo(row):
             "pendencias_preparacao": row.snapshot["venda"]["pendencias"]}
 
 
+def _exigir_validacao_producao(tenant, row, xml):
+    # Habilitacao explicita, restrita ao XML revisado e ao cofre da empresa.
+    # Este controle nao habilita nenhuma operacao de rede SEFAZ.
+    from app.tenant.context import TenantOrigin
+    from app.services.fiscal_kms_lambda import lambda_configurado
+
+    if (os.getenv("SMARTTEC_ENV") != "production"
+            or os.getenv("SMARTTEC_AUTH_MODE") != "authenticated"
+            or os.getenv("SMARTTEC_FISCAL_PRODUCAO_VALIDACAO") != "1"
+            or tenant.origem is not TenantOrigin.AUTHENTICATION
+            or row.tipo != "NFE" or row.empresa_id != tenant.empresa_id
+            or os.getenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") != str(row.empresa_id)
+            or not lambda_configurado(row.empresa_id)):
+        raise ValueError("Validação/assinatura em produção permanece bloqueada.")
+    aprovado = os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "")
+    if not xml or not re.fullmatch(r"[a-f0-9]{64}", aprovado) or hashlib.sha256(xml).hexdigest() != aprovado:
+        raise ValueError("XML de produção não corresponde ao hash autorizado para revisão.")
+
+
+def _exigir_cofre_producao(db, row, est):
+    if db.query(CertificadoFiscalDB.id).filter_by(
+            empresa_id=row.empresa_id, estabelecimento_id=est.id).first():
+        raise ValueError("Produção exige certificado do cofre KMS da empresa, sem cofre legado.")
+
+
 def validar(db, tenant, documento_id, revisao):
     xml = revisao.xml.encode("utf-8")
     row = documento(db, tenant, documento_id, bloquear=True)
     if row.status != "PREPARADO":
         raise ValueError("Somente documento preparado pode receber XML para validação.")
     if row.ambiente == "PRODUCAO":
-        raise ValueError("Reserva de numeração em produção permanece bloqueada.")
+        _exigir_validacao_producao(tenant, row, xml)
     if row.tipo != "NFE":
         raise InfraFiscalIndisponivel("Validação/assinatura NFC-e e NFS-e dependem de adaptadores próprios.")
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
+    if row.ambiente == "PRODUCAO":
+        _exigir_cofre_producao(db, row, est)
+        # Serializa reservas da mesma venda; documentos assinados/reservados
+        # de producao exigem tratamento explicito antes de nova tentativa.
+        db.query(PedidoDB).filter_by(id=row.pedido_id, empresa_id=row.empresa_id).with_for_update().one()
+        if db.query(DocumentoFiscalDB.id).filter(
+                DocumentoFiscalDB.empresa_id == row.empresa_id,
+                DocumentoFiscalDB.pedido_id == row.pedido_id,
+                DocumentoFiscalDB.ambiente == "PRODUCAO",
+                DocumentoFiscalDB.id != row.id,
+                DocumentoFiscalDB.numero.is_not(None)).first():
+            raise ValueError("Venda já possui numeração fiscal de produção reservada.")
     atual = fiscal_service.preparar_venda(
         db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
         destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
@@ -349,10 +387,19 @@ def assinar(db, tenant, documento_id):
     if row.status != "VALIDADO":
         raise ValueError("Assinatura exige documento validado e numerado.")
     if row.ambiente == "PRODUCAO":
-        raise ValueError("Assinatura em produção permanece bloqueada.")
+        _exigir_validacao_producao(tenant, row, bytes(row.xml) if row.xml else None)
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
     if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
         raise ValueError("Configuração alterada depois da validação.")
+    if row.ambiente == "PRODUCAO":
+        _exigir_cofre_producao(db, row, est)
+        atual = fiscal_service.preparar_venda(
+            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
+            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
+            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
+        ).model_dump(mode="json")
+        if atual != row.snapshot["venda"]:
+            raise ValueError("Venda alterada depois da validação.")
     cert = db.query(CertificadoFiscalDB).filter_by(empresa_id=row.empresa_id,
                                                   estabelecimento_id=est.id).one_or_none()
     if cert is None:

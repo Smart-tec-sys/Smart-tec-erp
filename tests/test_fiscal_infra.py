@@ -1378,6 +1378,36 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
     assert db.get(DocumentoFiscalDB, nova["id"]).numero is None
     assert db.query(NumeracaoFiscalDB).filter_by(ambiente="HOMOLOGACAO").one().proximo_numero == 1
 
+    # O mesmo rascunho sintetico, com aprovacao explicita por hash.
+    from app.services import fiscal_kms_lambda
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+    monkeypatch.setenv("SMARTTEC_AUTH_MODE", "authenticated")
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_VALIDACAO", "1")
+    monkeypatch.setenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID", "1")
+    monkeypatch.setattr(fiscal_kms_lambda, "lambda_configurado", lambda empresa_id: empresa_id == 1)
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "a" * 64)
+    with pytest.raises(ValueError, match="hash autorizado"):
+        fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", rascunho["xml_sha256"])
+    with pytest.raises(ValueError, match="sem cofre legado"):
+        fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+    db.delete(db.query(CertificadoFiscalDB).one())
+    db.flush()
+    monkeypatch.setattr(fiscal_infra, "abrir_certificado_kms_empresa", lambda *_: (a1[0], "senha-sintetica"))
+    resultado = fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+    assert resultado["status"] == "VALIDADO" and resultado["numero"] == 47
+    monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_VALIDACAO")
+    with pytest.raises(ValueError, match="permanece bloqueada"):
+        fiscal_documentos.assinar(db, tenant, nova["id"])
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_VALIDACAO", "1")
+    resultado = fiscal_documentos.assinar(db, tenant, nova["id"])
+    assert resultado["status"] == "ASSINADO" and not resultado["autorizado"]
+    db.flush()
+    assert db.query(NumeracaoFiscalDB).filter_by(ambiente="PRODUCAO").one().proximo_numero == 48
+    assert db.query(NumeracaoFiscalDB).filter_by(ambiente="HOMOLOGACAO").one().proximo_numero == 1
+    from app.models.fiscal import EmissaoFiscalDB
+    assert db.query(EmissaoFiscalDB).count() == 0
+
 
 @pytest.mark.parametrize("ambiente,ambiente_emissao,amb_xml,amb_prot,ok", [
     ("HOMOLOGACAO", "HOMOLOGACAO", "2", "2", True),
