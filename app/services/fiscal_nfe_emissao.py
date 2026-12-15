@@ -214,6 +214,25 @@ def consultar_estado(db, tenant, documento_id):
         return {"habilitada": False, "consulta_habilitada": False, "emissao": None,
                 "aviso": "Migration de emissão não instalada."}
     emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+    if row.ambiente == "PRODUCAO":
+        adequado = (row.tipo == "NFE" and row.modelo == "55" and row.status == "ASSINADO"
+                    and bool(row.xml_assinado) and bool(row.xml))
+        digest = sha256(bytes(row.xml_assinado)).hexdigest() if row.xml_assinado else None
+        autorizado = False
+        if adequado and emissao is None and _producao_disponivel(tenant):
+            try:
+                fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml))
+                autorizado = digest == os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256")
+            except ValueError:
+                pass
+        return {"habilitada": autorizado,
+                "consulta_habilitada": bool(adequado and emissao and emissao.status == "INCONCLUSIVA"
+                                              and _producao_disponivel(tenant, consulta=True)),
+                "emissao": _resumo(emissao) if emissao else None,
+                "recuperacao_habilitada": False,
+                "xml_assinado_sha256": digest,
+                "aviso": ("Produção SEFAZ-SP: envio fiscal real autorizado para este XML."
+                          if autorizado else "Produção SEFAZ-SP: envio bloqueado ou tentativa já registrada. Consulte antes de qualquer ação.")}
     adequado = row.ambiente == "HOMOLOGACAO" and row.status == "ASSINADO"
     return {"habilitada": _disponivel(tenant) and adequado,
             "consulta_habilitada": consulta_status_disponivel(tenant) and adequado,
@@ -328,18 +347,21 @@ def _registrar(db, tenant, emissao_id, row, retorno, consulta):
 
 
 
-def _preparar_producao(db, tenant, documento_id, *, consulta=False):
+def _producao_disponivel(tenant, *, consulta=False):
     from app.tenant.context import TenantOrigin
     from app.services.fiscal_kms_lambda import lambda_configurado
-    from lxml import etree
+    return (os.getenv("SMARTTEC_ENV") == "production"
+            and os.getenv("SMARTTEC_AUTH_MODE") == "authenticated"
+            and tenant.origem is TenantOrigin.AUTHENTICATION
+            and os.getenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") == str(tenant.empresa_id)
+            and lambda_configurado(tenant.empresa_id)
+            and os.getenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA" if consulta else "SMARTTEC_FISCAL_PRODUCAO_ENVIO") == "1")
 
+
+def _preparar_producao(db, tenant, documento_id, *, consulta=False):
+    from lxml import etree
     # Consulta continua acessivel apos desligar o envio, sem liberar reenvio.
-    if (os.getenv("SMARTTEC_ENV") != "production"
-            or os.getenv("SMARTTEC_AUTH_MODE") != "authenticated"
-            or tenant.origem is not TenantOrigin.AUTHENTICATION
-            or os.getenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") != str(tenant.empresa_id)
-            or not lambda_configurado(tenant.empresa_id)
-            or os.getenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA" if consulta else "SMARTTEC_FISCAL_PRODUCAO_ENVIO") != "1"):
+    if not _producao_disponivel(tenant, consulta=consulta):
         raise InfraFiscalIndisponivel("Operação fiscal de produção não habilitada.")
     _exigir_tabela(db)
     row = fiscal_documentos.documento(db, tenant, documento_id, bloquear=True)

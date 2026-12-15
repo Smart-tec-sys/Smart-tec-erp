@@ -4,8 +4,8 @@ import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
   updateFiscalEstablishment, syncFiscalMunicipality, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
-  diagnoseFiscalWsdl, fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
-  type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
+  diagnoseFiscalWsdl, fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, emitFiscalProduction, consultFiscalProduction, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
+  type FiscalDocumentSummary, type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
 } from '../services/fiscalInfrastructure'
 import {
   prepareSaleFiscal, type FiscalDestinationInput, type FiscalDocumentType, type FiscalPreparation,
@@ -31,7 +31,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [characteristics, setCharacteristics] = useState<NcmCharacteristics | null>(null)
   const [scopedPreparation, setScopedPreparation] = useState<FiscalPreparation | null>(null)
   const [preparingSale, setPreparingSale] = useState(false)
-  const [document, setDocument] = useState<{ id: number; status: string; numero: number | null } | null>(null)
+  const [document, setDocument] = useState<FiscalDocumentSummary | null>(null)
   const [xmlDraft, setXmlDraft] = useState<{ draft: FiscalXmlDraft; fundamento: string; itens: FiscalTaxReview[] } | null>(null)
   const [emission, setEmission] = useState<FiscalEmissionState | null>(null)
   const [fiscalDestination, setFiscalDestination] = useState<FiscalDestinationInput | null>(null)
@@ -39,6 +39,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const selectionRequest = useRef(0)
   const selectedRef = useRef('')
   const current = establishments.find(est => String(est.id) === selected)
+  const producao = document?.ambiente === 'PRODUCAO'
   async function run(action: () => Promise<string>) {
     setBusy(true); setError(''); setMessage('')
     try { setMessage(await action()) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
@@ -69,7 +70,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   }
   return <details>
     <summary>Infraestrutura fiscal — configuração autorizada</summary>
-    <p>Somente OWNER/ADMIN. Requer instalação das migrations aprovadas. Envio restrito à homologação quando habilitado.
+    <p>Somente OWNER/ADMIN. Requer instalação das migrations aprovadas. Envio conforme ambiente do documento e autorização exclusiva do servidor.
       Certificado A3 e emissão NFS-e/NFC-e ainda dependem de adaptadores próprios.</p>
     <button type="button" disabled={busy} onClick={() => void run(async () => {
       setEstablishments(await listFiscalEstablishments()); return 'Estabelecimentos consultados.'
@@ -152,7 +153,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             ...documentos,
             NFE: {
               ...documentos.NFE,
-              ambiente: 'HOMOLOGACAO',
+              ambiente: value(data, 'ambiente'),
               serie: value(data, 'serie'),
               natureza_operacao: value(data, 'natureza'),
               provedor: 'sefaz_sp',
@@ -180,12 +181,15 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <label>Natureza da operação
           <input name="natureza" required maxLength={60} />
         </label>
-        <label>Série de homologação
+        <label>Série NF-e
           <input name="serie" type="number" min={1} max={899}
             defaultValue={String((central.configuracao.documentos as Record<string, Record<string, unknown>>)?.NFE?.serie ?? '')}
             required />
         </label>
-        <p>Ambiente: Homologação SEFAZ-SP.</p>
+        <label>Ambiente fiscal<select name="ambiente" required defaultValue="HOMOLOGACAO">
+          <option value="HOMOLOGACAO">Homologação — sem valor fiscal</option>
+          <option value="PRODUCAO">Produção — valor fiscal real</option>
+        </select></label>
         <label><input type="checkbox" required />Conferi os dados cadastrais e fiscais da empresa.</label>
         <button type="submit" disabled={busy}>Salvar configuração fiscal integrada</button>
       </form>}
@@ -198,7 +202,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         const est = selected
           ? await updateFiscalEstablishment(Number(selected), value(data, 'cnpj'), value(data, 'nome'), cfg as Record<string, unknown>)
           : await createFiscalEstablishment(value(data, 'cnpj'), value(data, 'nome'), cfg as Record<string, unknown>)
-        setEstablishments(await listFiscalEstablishments()); setSelected(String(est.id))
+        setEstablishments(await listFiscalEstablishments()); await selectEstablishment(String(est.id))
         return 'Estabelecimento configurado. Série/numeração exigem configuração específica e revisão.'
       })
     }}>
@@ -216,7 +220,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       })
     }}>
       <h4>Nova série NF-e</h4>
-      <label>Ambiente<select name="ambiente"><option value="HOMOLOGACAO">Homologação</option><option value="PRODUCAO">Produção (transmissão bloqueada)</option></select></label>
+      <label>Ambiente<select name="ambiente"><option value="HOMOLOGACAO">Homologação</option><option value="PRODUCAO">Produção (requer revisão e autorização)</option></select></label>
       <label>Série<input name="serie" type="number" min={0} max={999} required /></label>
       <label>Próximo número conferido<input name="numero" type="number" min={1} max={999999999} required /></label>
       <button type="submit" disabled={busy || !selected}>Configurar nova série</button>
@@ -385,8 +389,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         return `Documento fiscal #${result.id} consultado (${result.status}).`
       })}>{document ? `Documento #${document.id} preparado` : `Salvar preparação ${type === 'NFE' ? 'NF-e' : 'NFC-e'} auditável`}</button>
       : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>}
-    {document && <p>Documento #{document.id} · {document.status} · {document.numero === null ? 'número não reservado' : `número ${document.numero}`} · produção bloqueada.</p>}
-    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation?.ambiente_configurado === 'HOMOLOGACAO' &&
+    {document && <p>Documento #{document.id} · {document.status} · {document.numero === null ? 'número não reservado' : `número ${document.numero}`} · {document.ambiente === 'PRODUCAO' ? 'Produção — valor fiscal real' : 'Homologação — sem valor fiscal'}.</p>}
+    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado &&
       <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         const doc = document
@@ -416,7 +420,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <p>Informe a revisão fiscal estruturada, inclusive grupos de impostos, totais e pagamento. Não serão presumidos tributos.
           A operação com serviços ou destinatário de revenda permanece bloqueada para revisão.</p>
         <label>Revisão fiscal (JSON, sem senhas)<textarea name="revisao" required rows={10} /></label>
-        <button type="submit" disabled={busy}>Gerar rascunho de homologação</button>
+        <button type="submit" disabled={busy}>Gerar rascunho {producao ? 'de produção' : 'de homologação'}</button>
       </form>}
     {document && xmlDraft && document.status === 'PREPARADO' && scopedPreparation &&
       <form onSubmit={e => {
@@ -437,33 +441,34 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         const result = await signFiscalXml(document.id, String(scopedPreparation.empresa_id))
         setDocument(result)
         return 'XML assinado. A nota ainda não foi transmitida ou autorizada.'
-      })}>Assinar XML de homologação</button>}
+      })}>Assinar XML {producao ? 'de produção' : 'de homologação'}</button>}
     {document && ['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(document.status) && scopedPreparation && <>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
         setEmission(estado); return estado.aviso
-      })}>Verificar emissão em homologação</button>
+      })}>Verificar emissão {producao ? 'em produção' : 'em homologação'}</button>
       {emission && <p role="status">{emission.aviso}
         {emission.emissao && ` Situação: ${emission.emissao.status} · ${emission.emissao.motivo_sefaz || 'sem resposta conclusiva'}.`}
       </p>}
-      {emission?.habilitada && !emission.emissao && <form onSubmit={e => {
+      {producao && emission?.xml_assinado_sha256 && <p>SHA-256 do XML assinado: <code>{emission.xml_assinado_sha256}</code></p>}
+      {emission?.habilitada && !emission.emissao && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
         e.preventDefault()
         void run(async () => {
-          const resultado = await emitFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
+          const resultado = await (producao ? emitFiscalProduction : emitFiscalHomologation)(document.id, String(scopedPreparation.empresa_id))
           setEmission({ ...emission, emissao: resultado })
           return resultado.aviso || `Retorno SEFAZ: ${resultado.status}.`
         })
       }}>
-        <label><input type="checkbox" required />Autorizo o envio desta NF-e exclusivamente à homologação da SEFAZ-SP.</label>
-        <button type="submit" disabled={busy}>Emitir NF-e em homologação</button>
+        <label><input type="checkbox" required />{producao ? 'Autorizo a transmissão real desta NF-e à SEFAZ-SP, com valor fiscal e efeitos legais.' : 'Autorizo o envio desta NF-e exclusivamente à homologação da SEFAZ-SP.'}</label>
+        <button type="submit" disabled={busy}>{producao ? 'Emitir NF-e real' : 'Emitir NF-e em homologação'}</button>
       </form>}
       {emission?.consulta_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
         <button type="button" disabled={busy} onClick={() => void run(async () => {
-          const resultado = await consultFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
+          const resultado = await (producao ? consultFiscalProduction : consultFiscalHomologation)(document.id, String(scopedPreparation.empresa_id))
           setEmission({ ...emission, emissao: resultado })
           return resultado.aviso || `Consulta SEFAZ: ${resultado.status}.`
         })}>Consultar chave sem retransmitir</button>}
-      {emission?.recuperacao_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
+      {!producao && emission?.recuperacao_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
         emission.emissao.codigo_sefaz === '217' && <form onSubmit={e => {
           e.preventDefault()
           void run(async () => {
@@ -478,7 +483,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           <label><input type="checkbox" required />Autorizo uma nova tentativa do mesmo XML assinado, somente se a nova consulta confirmar o retorno 217.</label>
           <button type="submit" disabled={busy}>Recuperar emissão de homologação (217)</button>
         </form>}
-      {emission?.consulta_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
+      {!producao && emission?.consulta_habilitada && emission.emissao?.status === 'INCONCLUSIVA' &&
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           const resultado = await diagnoseFiscalWsdl(document.id, String(scopedPreparation.empresa_id))
           return Object.entries(resultado).map(([nome, info]) =>
@@ -488,14 +493,14 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       {emission?.emissao?.status === 'AUTORIZADA' && <>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           await downloadFiscalAuthorizedXml(document.id, String(scopedPreparation.empresa_id))
-          return 'XML autorizado em homologação baixado.'
+          return 'XML autorizado baixado.'
         })}>Baixar XML autorizado</button>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           await downloadFiscalDanfe(document.id, String(scopedPreparation.empresa_id))
-          return 'DANFE de homologação baixado.'
+          return 'DANFE baixado.'
         })}>Baixar DANFE</button>
       </>}
-      {emission?.emissao?.pode_reemitir && document && scopedPreparation && type !== 'NFSE' && <form onSubmit={e => {
+      {!producao && emission?.emissao?.pode_reemitir && document && scopedPreparation && type !== 'NFSE' && <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         const fundamento = value(data, 'fundamento_reemissao')
         void run(async () => {

@@ -1417,13 +1417,20 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
     monkeypatch.setattr(fiscal_nfe_emissao, "abrir_certificado_kms_empresa", lambda *_: (a1[0], "senha-sintetica"))
     emitir = f"/fiscal/infra/documentos/{row.id}/emitir-producao"
     consultar = f"/fiscal/infra/documentos/{row.id}/consultar-producao"
+    estado_url = f"/fiscal/infra/documentos/{row.id}/emissao"
+    estado = client.get(estado_url).json()
+    assert estado["habilitada"] is False and estado["consulta_habilitada"] is False
+    assert estado["recuperacao_habilitada"] is False
+    assert estado["xml_assinado_sha256"] == hashlib.sha256(bytes(row.xml_assinado)).hexdigest()
     with patch.object(fiscal_nfe_emissao, "_autorizar_sp", side_effect=RetornoAutorizacaoInconclusivo("timeout")) as enviar:
         assert client.post(emitir).status_code == 503
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO", "1")
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", "a" * 64)
         assert client.post(emitir).status_code == 409
+        assert client.get(estado_url).json()["habilitada"] is False
         enviar.assert_not_called()
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", hashlib.sha256(bytes(row.xml_assinado)).hexdigest())
+        assert client.get(estado_url).json()["habilitada"] is True
         resultado = client.post(emitir)
         assert resultado.status_code == 200, resultado.text
         assert resultado.json()["status"] == "INCONCLUSIVA"
@@ -1433,6 +1440,9 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
         assert client.post(consultar).status_code == 503
         monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO")
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA", "1")
+        estado = client.get(estado_url).json()
+        assert estado["habilitada"] is False and estado["consulta_habilitada"] is True
+        assert estado["recuperacao_habilitada"] is False
         resposta = f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
         <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>1</tpAmb><cStat>217</cStat>
         <xMotivo>NF-e nao localizada</xMotivo><chNFe>{row.chave}</chNFe></retConsSitNFe></Body></Envelope>""".encode()

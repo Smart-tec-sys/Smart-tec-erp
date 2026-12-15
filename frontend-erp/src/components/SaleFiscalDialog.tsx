@@ -39,7 +39,7 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
     {error ? <p className="api-message error" role="alert">{error}</p> : preparation ? <>
       <h3>Venda {preparation.numero_venda || `#${saleId}`} · Empresa #{preparation.empresa_id}</h3>
       <p>Ambiente configurado: {preparation.ambiente_configurado || 'Não configurado'}.
-        Envio disponível apenas em homologação quando explicitamente habilitado.</p>
+        Envio depende do ambiente do documento, da revisão fiscal e da autorização explícita do servidor.</p>
       <p>Valor comercial da venda: {money(preparation.total_comercial_venda)}.
         Itens selecionados: {money(preparation.total_comercial_itens_selecionados)}.
         Estes valores não são totais de uma nota fiscal.</p>

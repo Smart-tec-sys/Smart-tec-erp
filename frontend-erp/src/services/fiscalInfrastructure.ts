@@ -137,7 +137,7 @@ export const generateFiscalXml = (id: number, input: Record<string, unknown>, em
 
 export const validateFiscalXml = (
   id: number, draft: FiscalXmlDraft, fundamento: string, itens: FiscalTaxReview[], empresaEsperada: string,
-) => call<{ id: number; status: string; numero: number; autorizado: boolean }>(
+) => call<FiscalDocumentSummary>(
   `/documentos/${id}/validar`, 'POST', {
     xml: draft.xml, xml_sha256_conferido: draft.xml_sha256, revisao_fiscal_confirmada: true,
     fundamento_revisao: fundamento, tributacao_itens: itens,
@@ -145,7 +145,7 @@ export const validateFiscalXml = (
 )
 
 export const signFiscalXml = (id: number, empresaEsperada: string) =>
-  call<{ id: number; status: string; numero: number; autorizado: boolean }>(
+  call<FiscalDocumentSummary>(
     `/documentos/${id}/assinar`, 'POST', undefined, empresaEsperada,
   )
 
@@ -154,7 +154,7 @@ export type FiscalEmission = {
   codigo_sefaz: string | null; motivo_sefaz: string | null; protocolo: string | null
   autorizado: boolean; pode_reemitir: boolean; aviso?: string
 }
-export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; recuperacao_habilitada?: boolean; emissao: FiscalEmission | null; aviso: string }
+export type FiscalEmissionState = { habilitada: boolean; consulta_habilitada: boolean; recuperacao_habilitada?: boolean; xml_assinado_sha256?: string | null; emissao: FiscalEmission | null; aviso: string }
 
 type FiscalWsdlResult = { http: number | null; wsdl: boolean; soap12_acao: boolean; erro: string | null; codigo_tls: number | null }
 export const diagnoseFiscalWsdl = (id: number, empresaEsperada: string) =>
@@ -166,6 +166,11 @@ export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/emitir-homologacao`, 'POST', undefined, empresaEsperada)
 export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
+
+export const emitFiscalProduction = (id: number, empresaEsperada: string) =>
+  call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', undefined, empresaEsperada)
+export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
+  call<FiscalEmission>(`/documentos/${id}/consultar-producao`, 'POST', undefined, empresaEsperada)
 
 export const recoverFiscalHomologation217 = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/recuperar-217-homologacao`, 'POST', undefined, empresaEsperada)
@@ -183,7 +188,7 @@ async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xm
   try {
     const link = window.document.createElement('a')
     link.href = url
-    link.download = tipo === 'danfe' ? `danfe-${id}-homologacao.pdf` : `nfe-${id}-homologacao-autorizada.xml`
+    link.download = tipo === 'danfe' ? `danfe-${id}.pdf` : `nfe-${id}-autorizada.xml`
     link.click()
   } finally { URL.revokeObjectURL(url) }
 }
