@@ -9,7 +9,7 @@ import {
 } from '../services/fiscalInfrastructure'
 import {
   prepareSaleFiscal, type FiscalDestinationInput, type FiscalDocumentType, type FiscalPreparation,
-  type FiscalServiceReviewInput,
+  type FiscalCompositionInput, type FiscalServiceReviewInput,
 } from '../services/fiscal'
 
 function tipoComReemissaoNfe(tipo: FiscalDocumentType): 'NFE' | 'NFCE' {
@@ -36,6 +36,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [emission, setEmission] = useState<FiscalEmissionState | null>(null)
   const [fiscalDestination, setFiscalDestination] = useState<FiscalDestinationInput | null>(null)
   const [serviceReviews, setServiceReviews] = useState<FiscalServiceReviewInput[]>([])
+  const [fiscalComposition, setFiscalComposition] = useState<FiscalCompositionInput | null>(null)
   const selectionRequest = useRef(0)
   const selectedRef = useRef('')
   const current = establishments.find(est => String(est.id) === selected)
@@ -55,6 +56,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     setEmission(null)
     setFiscalDestination(null)
     setServiceReviews([])
+    setFiscalComposition(null)
     const requestId = ++selectionRequest.current
     if (!value) return
     setPreparingSale(true)
@@ -310,7 +312,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             inscricao_estadual: value(data, 'dest_ie') || null,
           }
           const preparada = await prepareSaleFiscal(
-            saleId, type, Number(selected), destinatario, serviceReviews,
+            saleId, type, Number(selected), destinatario, serviceReviews, fiscalComposition ?? undefined,
           )
           setFiscalDestination(destinatario); setScopedPreparation(preparada)
           setDocument(null); setXmlDraft(null); setEmission(null)
@@ -338,7 +340,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <label><input type="checkbox" required />Confirmei os dados do destinatário com a documentação fiscal.</label>
         <button type="submit" disabled={busy || preparingSale}>Revisar destinatário fiscal</button>
       </form>}
-    {scopedPreparation && scopedPreparation.itens_fora_escopo_detalhes.length > 0 &&
+    {scopedPreparation && (scopedPreparation.itens_fora_escopo_detalhes.length > 0 || type === 'NFE') &&
       scopedPreparation.estabelecimento_id === Number(selected) && <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         void run(async () => {
@@ -347,16 +349,43 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             encaminhamento: value(data, `instalacao_${item.item_id}`) as FiscalServiceReviewInput['encaminhamento'],
             fundamento: value(data, `fundamento_${item.item_id}`),
           }))
+          const incluirComissao = data.get('incluir_comissao_revenda') === 'on'
+          const itensServico = scopedPreparation.itens_fora_escopo_detalhes
+            .filter(item => data.get(`ratear_instalacao_${item.item_id}`) === 'on')
+            .map(item => item.item_id)
+          const ratearDesconto = data.get('ratear_desconto_venda') === 'on'
+          const compor = incluirComissao || itensServico.length > 0 || ratearDesconto
+          const fundamento = value(data, 'fundamento_composicao')
+          if (compor && data.get('confirmacao_composicao') !== 'on') {
+            throw new Error('Confirme a aprovação expressa da composição fiscal.')
+          }
+          if (compor && fundamento.length < 20) {
+            throw new Error('Fundamente a composição fiscal com pelo menos 20 caracteres.')
+          }
+          if (itensServico.length && data.get('confirmacao_sem_nfse') !== 'on') {
+            throw new Error('Confirme que as instalações selecionadas não foram documentadas em NFS-e.')
+          }
+          const composicao: FiscalCompositionInput | undefined = compor ? {
+            incluir_comissao_revenda: incluirComissao,
+            itens_servico_para_rateio: itensServico,
+            ratear_desconto_venda: ratearDesconto,
+            confirmacao_responsavel_fiscal: true,
+            confirmacao_sem_nfse: itensServico.length > 0,
+            fundamento,
+          } : undefined
           const preparada = await prepareSaleFiscal(
-            saleId, type, Number(selected), fiscalDestination ?? undefined, revisao,
+            saleId, type, Number(selected), fiscalDestination ?? undefined, revisao, composicao,
           )
-          setServiceReviews(revisao); setScopedPreparation(preparada)
+          setServiceReviews(revisao); setFiscalComposition(composicao ?? null); setScopedPreparation(preparada)
           setDocument(null); setXmlDraft(null); setEmission(null)
-          return 'Revisão das instalações registrada na preparação; classificação tributária e emissão de NFS-e continuam pendentes.'
+          return compor
+            ? 'Composição aprovada registrada apenas na preparação fiscal; os valores comerciais da venda permanecem inalterados.'
+            : 'Revisão das instalações registrada sem presumir sua classificação ou tributação.'
         })
       }}>
-        <h4>Revisão fiscal das instalações</h4>
-        <p>Selecione o encaminhamento após análise responsável. Isso não define NCM, CFOP, ISS, retenção ou tributação e não inclui os serviços no XML de NF-e.</p>
+        <h4>Revisão fiscal e composição</h4>
+        <p>Selecione o encaminhamento após análise responsável. A composição não define NCM, CFOP, ISS, retenção ou tributação.
+          A confirmação de ausência de NFS-e é manual; esta versão não consulta prestadores externos.</p>
         {scopedPreparation.itens_fora_escopo_detalhes.map(item => {
           const antiga = serviceReviews.find(review => review.item_id === item.item_id)
           return <fieldset key={item.item_id}>
@@ -369,10 +398,43 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             </select></label>
             <label>Fundamento da revisão<input name={`fundamento_${item.item_id}`} required minLength={20} maxLength={2000}
               defaultValue={antiga?.fundamento ?? item.fundamento_revisao ?? ''} /></label>
+            {type === 'NFE' && <label>
+              <input type="checkbox" name={`ratear_instalacao_${item.item_id}`}
+                defaultChecked={fiscalComposition?.itens_servico_para_rateio.includes(item.item_id) ?? item.incorporado_em_nfe} />
+              Incluir este valor no rateio das mercadorias desta NF-e
+            </label>}
           </fieldset>
         })}
+        {type === 'NFE' && <fieldset>
+          <legend>Composição fiscal explícita</legend>
+          <label><input type="checkbox" name="incluir_comissao_revenda"
+            defaultChecked={fiscalComposition?.incluir_comissao_revenda ?? false} />
+            Incorporar a comissão de revenda salva na venda ao valor fiscal das mercadorias
+          </label>
+          <label><input type="checkbox" name="ratear_desconto_venda"
+            defaultChecked={fiscalComposition?.ratear_desconto_venda ?? false} />
+            Ratear explicitamente o desconto geral salvo na venda entre as mercadorias desta NF-e
+          </label>
+          <label>Fundamento da composição
+            <textarea name="fundamento_composicao" minLength={20} maxLength={2000}
+              defaultValue={fiscalComposition?.fundamento ?? ''} />
+          </label>
+          <label><input type="checkbox" name="confirmacao_composicao"
+            defaultChecked={!!fiscalComposition} />
+            Aprovo expressamente esta composição como responsável fiscal (OWNER/ADMIN)
+          </label>
+          <label><input type="checkbox" name="confirmacao_sem_nfse"
+            defaultChecked={!!fiscalComposition?.confirmacao_sem_nfse} />
+            Confirmo que nenhuma instalação selecionada foi documentada separadamente em NFS-e
+          </label>
+        </fieldset>}
         <button type="submit" disabled={busy || preparingSale}>Salvar revisão sem alterar valores da venda</button>
       </form>}
+    {scopedPreparation?.composicao_fiscal && <p role="status">
+      Total fiscal conciliado: R$ {scopedPreparation.composicao_fiscal.total_fiscal_nfe}.
+      Aprovação registrada pelo usuário #{scopedPreparation.composicao_fiscal.aprovacao.usuario_id}
+      ({scopedPreparation.composicao_fiscal.aprovacao.papel}). Valores comerciais não foram alterados.
+    </p>}
     {type !== 'NFSE' ? <button type="button" disabled={busy || preparingSale || !selected || !scopedPreparation ||
       scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
       scopedPreparation.tipo_documento !== type || preparation.pedido_id !== saleId ||
@@ -383,7 +445,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         }
         const result = await saveFiscalDraft(
           saleId, Number(selected), type, scopedPreparation.referencia_preparacao,
-          fiscalDestination ?? undefined, serviceReviews,
+          fiscalDestination ?? undefined, serviceReviews, undefined, fiscalComposition ?? undefined,
         )
         setDocument(result)
         return `Documento fiscal #${result.id} consultado (${result.status}).`
@@ -508,7 +570,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           const nova = await saveFiscalDraft(
             saleId, Number(selected), reissueType, scopedPreparation.referencia_preparacao,
             fiscalDestination ?? undefined, serviceReviews,
-            { documentoId: document.id, fundamento },
+            { documentoId: document.id, fundamento }, fiscalComposition ?? undefined,
           )
           setDocument(nova); setXmlDraft(null); setEmission(null)
           return `Nova revisão fiscal preparada como documento #${nova.id}; o documento rejeitado foi preservado.`

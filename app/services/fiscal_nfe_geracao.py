@@ -56,12 +56,9 @@ def gerar_xml(db, tenant, documento_id, dados):
     tp_amb = "1" if producao else "2"
     est = estabelecimento(db, tenant, row.estabelecimento_id)
     cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
-    atual = fiscal_service.preparar_venda(
-        db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
-        destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
-        revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
-    ).model_dump(mode="json")
-    if atual != row.snapshot["venda"] or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+    atual = fiscal_service.preparar_venda_do_snapshot(db, row, tenant, est).model_dump(mode="json")
+    if (not fiscal_service.preparacao_equivale_ao_snapshot(atual, row.snapshot["venda"])
+            or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]):
         raise ValueError("Venda ou configuração mudou. Prepare novamente o documento.")
     operacao = cfg.documentos.get("NFE")
     if operacao is None or operacao.ambiente != row.ambiente or not operacao.serie or not operacao.serie.isdigit() or int(operacao.serie) != row.serie:
@@ -170,14 +167,20 @@ def gerar_xml(db, tenant, documento_id, dados):
                 or icms[0].findtext(_tag(campo_cst)) != revisao.cst_csosn):
             raise ValueError("ICMS informado diverge da revisão fiscal do item.")
         quantidade = Decimal(item["quantidade"])
-        preco = Decimal(item["preco_unitario"])
-        desconto = Decimal(item["desconto"])
-        bruto = (quantidade * preco).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        preco = Decimal(item.get("preco_unitario_fiscal") or item["preco_unitario"])
+        desconto = Decimal(item.get("desconto_fiscal", item["desconto"]))
+        bruto_calculado = (quantidade * preco).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        bruto = Decimal(item.get("valor_bruto_fiscal") or bruto_calculado)
+        subtotal_esperado = Decimal(item.get("subtotal_fiscal") or item["subtotal_comercial"])
         qtd_tributavel = Decimal(revisao.quantidade_tributavel)
+        if revisao.unidade_tributavel == "M2":
+            area = Decimal(item.get("area") or 0)
+            if area <= 0 or qtd_tributavel != area:
+                raise ValueError("Quantidade tributável M2 deve corresponder à área salva no item da venda.")
         bruto_tributavel = (qtd_tributavel * Decimal(revisao.valor_unitario_tributavel)).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP,
         )
-        if (bruto - desconto != Decimal(item["subtotal_comercial"])
+        if (bruto_calculado != bruto or bruto - desconto != subtotal_esperado
                 or qtd_tributavel <= 0 or bruto_tributavel != bruto):
             raise ValueError("Valores do item exigem conciliação fiscal.")
         soma_bruta += bruto
@@ -191,7 +194,7 @@ def gerar_xml(db, tenant, documento_id, dados):
             _campo(prod, "CEST", item["cest"])
         for nome, valor in (
             ("CFOP", revisao.cfop), ("uCom", item["unidade"]),
-            ("qCom", item["quantidade"]), ("vUnCom", item["preco_unitario"]), ("vProd", f"{bruto:.2f}"),
+            ("qCom", item["quantidade"]), ("vUnCom", preco), ("vProd", f"{bruto:.2f}"),
             ("cEANTrib", revisao.gtin_tributavel), ("uTrib", revisao.unidade_tributavel),
             ("qTrib", revisao.quantidade_tributavel), ("vUnTrib", revisao.valor_unitario_tributavel),
         ):
@@ -203,8 +206,9 @@ def gerar_xml(db, tenant, documento_id, dados):
 
     total = _fragmento(dados.total_xml, "total")
     total_nfe = total.findtext("n:ICMSTot/n:vNF", namespaces=_NS)
-    if fiscal_documentos._valor_xml(total_nfe) != Decimal(atual["total_comercial_venda"]):
-        raise ValueError("Total fiscal diverge da venda.")
+    total_esperado = Decimal(atual.get("total_fiscal_nfe") or atual["total_comercial_venda"])
+    if fiscal_documentos._valor_xml(total_nfe) != total_esperado:
+        raise ValueError("Total fiscal diverge da composição aprovada.")
     if (fiscal_documentos._valor_xml(total.findtext("n:ICMSTot/n:vProd", namespaces=_NS)) != soma_bruta
             or fiscal_documentos._valor_xml(total.findtext("n:ICMSTot/n:vDesc", namespaces=_NS)) != soma_descontos):
         raise ValueError("Totais fiscais de produtos ou descontos divergem dos itens.")

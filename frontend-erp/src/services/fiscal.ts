@@ -9,6 +9,14 @@ export const fiscalDocumentLabels: Record<FiscalDocumentType, string> = {
 export type FiscalServiceReviewInput = {
   item_id: number; encaminhamento: 'PENDENTE' | 'MERCADORIA_NFE' | 'SERVICO_NFSE'; fundamento: string
 }
+export type FiscalCompositionInput = {
+  incluir_comissao_revenda: boolean
+  itens_servico_para_rateio: number[]
+  ratear_desconto_venda: boolean
+  confirmacao_responsavel_fiscal: true
+  confirmacao_sem_nfse: boolean
+  fundamento: string
+}
 export type FiscalPreparation = {
   empresa_id: number
   pedido_id: number
@@ -25,10 +33,23 @@ export type FiscalPreparation = {
   referencia_preparacao: string
   total_comercial_venda: string | null
   total_comercial_itens_selecionados: string | null
+  total_fiscal_nfe: string | null
+  composicao_fiscal: {
+    solicitacao: FiscalCompositionInput
+    aprovacao: { usuario_id: number; papel: 'OWNER' | 'ADMIN' }
+    componentes: Record<string, { valor: string; rateio_itens: Record<string, string> }>
+    itens_servico_incorporados: number[]
+    total_rateado: string
+    desconto_venda_rateado?: string
+    total_fiscal_nfe: string
+  } | null
   itens: {
     item_id: number; tipo_item: 'PRODUTO' | 'SERVICO'; cadastro_id: number | null
     descricao: string | null; unidade: string | null; quantidade: string | null
-    preco_unitario: string | null; desconto: string | null; subtotal_comercial: string | null
+    area?: string | null; preco_unitario: string | null; desconto: string | null
+    desconto_fiscal?: string | null; subtotal_comercial: string | null
+    preco_unitario_fiscal: string | null; valor_bruto_fiscal: string | null; subtotal_fiscal: string | null
+    rateio_fiscal: Record<string, string>
     ncm: string | null; cest: string | null; origem: string | null
   }[]
   itens_fora_escopo: number[]
@@ -36,6 +57,7 @@ export type FiscalPreparation = {
     item_id: number; tipo_item: 'SERVICO'; descricao: string | null
     quantidade: string | null; preco_unitario: string | null; subtotal_comercial: string | null
     encaminhamento_revisado: FiscalServiceReviewInput['encaminhamento'] | null; fundamento_revisao: string | null
+    incorporado_em_nfe: boolean
   }[]
   pendencias: { codigo: string; campo: string; mensagem: string }[]
   limites: string[]
@@ -63,6 +85,7 @@ async function assertActiveCompany(companyId: string) {
 export async function prepareSaleFiscal(
   saleId: number, type: FiscalDocumentType, establishmentId?: number,
   destinatarioFiscal?: FiscalDestinationInput, revisaoItensServico: FiscalServiceReviewInput[] = [],
+  composicaoFiscal?: FiscalCompositionInput,
 ): Promise<FiscalPreparation> {
   if (!Number.isSafeInteger(saleId) || saleId <= 0 || !Object.hasOwn(fiscalDocumentLabels, type)) {
     throw new Error('Venda ou tipo de documento fiscal inválido.')
@@ -71,7 +94,7 @@ export async function prepareSaleFiscal(
     throw new Error('Estabelecimento fiscal inválido.')
   }
   const companyId = await activeCompanyId()
-  const data = destinatarioFiscal || revisaoItensServico.length
+  const data = destinatarioFiscal || revisaoItensServico.length || composicaoFiscal
     ? await request<FiscalPreparation>(`/fiscal/vendas/${saleId}/preparacao`, {
       method: 'POST',
       headers: await getApiAuthHeaders(),
@@ -79,6 +102,7 @@ export async function prepareSaleFiscal(
         tipo_documento: type, estabelecimento_id: establishmentId,
         destinatario_fiscal: destinatarioFiscal,
         revisao_itens_servico: revisaoItensServico,
+        composicao_fiscal: composicaoFiscal,
       }),
     })
     : await request<FiscalPreparation>(`/fiscal/vendas/${saleId}/preparacao?${new URLSearchParams({

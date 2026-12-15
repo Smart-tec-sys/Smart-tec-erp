@@ -59,9 +59,15 @@ class ItemPreparacaoFiscal(BaseModel):
     descricao: str | None
     unidade: str | None
     quantidade: Decimal | None
+    area: Decimal | None = None
     preco_unitario: Decimal | None
     desconto: Decimal | None
     subtotal_comercial: Decimal | None
+    desconto_fiscal: Decimal | None = None
+    preco_unitario_fiscal: Decimal | None = None
+    valor_bruto_fiscal: Decimal | None = None
+    subtotal_fiscal: Decimal | None = None
+    rateio_fiscal: dict[str, Decimal] = Field(default_factory=dict)
     ncm: str | None = None
     cest: str | None = None
     origem: str | None = None
@@ -78,6 +84,7 @@ class ItemForaEscopoFiscal(BaseModel):
     subtotal_comercial: Decimal | None
     encaminhamento_revisado: Literal["PENDENTE", "MERCADORIA_NFE", "SERVICO_NFSE"] | None = None
     fundamento_revisao: str | None = None
+    incorporado_em_nfe: bool = False
 
 
 class PreparacaoFiscal(BaseModel):
@@ -96,6 +103,8 @@ class PreparacaoFiscal(BaseModel):
     referencia_preparacao: str
     total_comercial_venda: Decimal | None
     total_comercial_itens_selecionados: Decimal | None
+    total_fiscal_nfe: Decimal | None = None
+    composicao_fiscal: dict | None = None
     itens: list[ItemPreparacaoFiscal]
     itens_fora_escopo: list[int]
     itens_fora_escopo_detalhes: list[ItemForaEscopoFiscal] = Field(default_factory=list)

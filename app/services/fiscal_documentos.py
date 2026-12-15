@@ -79,6 +79,10 @@ def preparar(db, tenant, dados):
         raise ValueError("Série fora do intervalo permitido.")
     modelo = "55" if dados.tipo == "NFE" else "65"
     requisicao = dados.model_dump(exclude={"idempotencia", "referencia_preparacao"})
+    if requisicao.get("composicao_fiscal") is None:
+        requisicao.pop("composicao_fiscal", None)
+    elif not requisicao["composicao_fiscal"].get("ratear_desconto_venda", False):
+        requisicao["composicao_fiscal"].pop("ratear_desconto_venda", None)
     if dados.referencia_preparacao is not None:
         requisicao["referencia_preparacao"] = dados.referencia_preparacao
     hash_req = hash_json(requisicao)
@@ -88,10 +92,17 @@ def preparar(db, tenant, dados):
         if anterior.requisicao_hash != hash_req:
             raise ValueError("Chave de idempotência já utilizada para outra requisição.")
         if dados.referencia_preparacao:
+            composicao_anterior = anterior.snapshot["venda"].get("composicao_fiscal")
             consulta_atual = fiscal_service.preparar_venda(
                 db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
                 destinatario_fiscal=dados.destinatario_fiscal,
                 revisao_itens_servico=dados.revisao_itens_servico,
+                composicao_fiscal=dados.composicao_fiscal,
+                aprovacao_fiscal_usuario_id=(
+                    (composicao_anterior.get("aprovacao") or {}).get("usuario_id")
+                    if composicao_anterior else None
+                ),
+                documento_id_ignorar=anterior.id,
             )
             if consulta_atual.referencia_preparacao != dados.referencia_preparacao:
                 raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
@@ -155,6 +166,7 @@ def preparar(db, tenant, dados):
         db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
         destinatario_fiscal=dados.destinatario_fiscal,
         revisao_itens_servico=dados.revisao_itens_servico,
+        composicao_fiscal=dados.composicao_fiscal,
     ).model_dump(mode="json")
     if dados.referencia_preparacao and consulta["referencia_preparacao"] != dados.referencia_preparacao:
         raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
@@ -176,6 +188,15 @@ def preparar(db, tenant, dados):
         "snapshot_hash": hash_json(row.snapshot),
         "reemitido_de_documento_id": row.reemitido_de_documento_id,
         "fundamento_reemissao": dados.fundamento_reemissao,
+        "composicao_fiscal_hash": (
+            hash_json(consulta["composicao_fiscal"]) if consulta.get("composicao_fiscal") else None
+        ),
+        "composicao_aprovada_por": (
+            consulta["composicao_fiscal"]["aprovacao"]
+            if consulta.get("composicao_fiscal") else None
+        ),
+        "total_fiscal_nfe": str(consulta["total_fiscal_nfe"])
+        if consulta.get("total_fiscal_nfe") is not None else None,
     }, row.id)
     return resumo(row)
 
@@ -257,12 +278,9 @@ def validar(db, tenant, documento_id, revisao):
                 DocumentoFiscalDB.id != row.id,
                 DocumentoFiscalDB.numero.is_not(None)).first():
             raise ValueError("Venda já possui numeração fiscal de produção reservada.")
-    atual = fiscal_service.preparar_venda(
-        db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
-        destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
-        revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
-    ).model_dump(mode="json")
-    if atual != row.snapshot["venda"] or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+    atual = fiscal_service.preparar_venda_do_snapshot(db, row, tenant, est).model_dump(mode="json")
+    if (not fiscal_service.preparacao_equivale_ao_snapshot(atual, row.snapshot["venda"])
+            or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]):
         raise ValueError("Venda ou configuração mudou. Prepare novo documento com outra chave idempotente.")
     # Apenas pendências expressamente cobertas pela revisão estruturada e pelo
     # XML validado podem avançar; cadastro incompleto continua bloqueado.
@@ -316,8 +334,9 @@ def validar(db, tenant, documento_id, revisao):
             texto("n:ide/n:cUF") != chave[:2] or texto("n:ide/n:tpEmis") != chave[34] or
             texto("n:ide/n:cNF") != chave[35:43] or texto("n:ide/n:cDV") != chave[-1]):
         raise ValueError("Campos de emissão divergem da chave de acesso.")
-    if _valor_xml(texto("n:total/n:ICMSTot/n:vNF")) != Decimal(atual["total_comercial_venda"]):
-        raise ValueError("Total fiscal diverge da venda. Rateios/acréscimos exigem conciliação explícita.")
+    total_esperado = Decimal(atual.get("total_fiscal_nfe") or atual["total_comercial_venda"])
+    if _valor_xml(texto("n:total/n:ICMSTot/n:vNF")) != total_esperado:
+        raise ValueError("Total fiscal diverge da composição aprovada.")
     destinatario_atual = fiscal_service.destinatario_para_emissao(
         db, row.empresa_id, row.pedido_id, atual,
     )
@@ -348,19 +367,40 @@ def validar(db, tenant, documento_id, revisao):
                 icms[0].findtext(f"{{{NFE_NS}}}orig") != tributo.origem or
                 icms[0].findtext(f"{{{NFE_NS}}}{'CSOSN' if len(tributo.cst_csosn) == 3 else 'CST'}") != tributo.cst_csosn):
             raise ValueError("Tributação do XML diverge da revisão aprovada.")
-        for campo, esperado in [("qCom", item["quantidade"]), ("vUnCom", item["preco_unitario"])]:
+        preco_esperado = item.get("preco_unitario_fiscal") or item["preco_unitario"]
+        for campo, esperado in [("qCom", item["quantidade"]), ("vUnCom", preco_esperado)]:
             valor = produto_xml.findtext(f"{{{NFE_NS}}}{campo}")
             if valor is None or _valor_xml(valor) != Decimal(esperado):
                 raise ValueError("Quantidade/preço fiscal divergem da venda.")
         desconto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vDesc")
         # vDesc é opcional no leiaute; ausência representa desconto zero.
         desconto = _valor_xml(desconto_xml) if desconto_xml is not None else Decimal(0)
-        if desconto != Decimal(item["desconto"]):
+        if desconto != Decimal(item.get("desconto_fiscal", item["desconto"])):
             raise ValueError("Desconto fiscal diverge da venda.")
         bruto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vProd")
-        bruto = (Decimal(item["quantidade"]) * Decimal(item["preco_unitario"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if bruto_xml is None or _valor_xml(bruto_xml) != bruto or bruto - desconto != Decimal(item["subtotal_comercial"]):
+        bruto_calculado = (Decimal(item["quantidade"]) * Decimal(preco_esperado)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP,
+        )
+        bruto = Decimal(item.get("valor_bruto_fiscal") or bruto_calculado)
+        subtotal_esperado = Decimal(item.get("subtotal_fiscal") or item["subtotal_comercial"])
+        if (bruto_xml is None or _valor_xml(bruto_xml) != bruto or bruto_calculado != bruto
+                or bruto - desconto != subtotal_esperado):
             raise ValueError("Valor bruto/líquido do item diverge da venda.")
+        q_tributavel = produto_xml.findtext(f"{{{NFE_NS}}}qTrib")
+        v_un_tributavel = produto_xml.findtext(f"{{{NFE_NS}}}vUnTrib")
+        if (
+            not produto_xml.findtext(f"{{{NFE_NS}}}uTrib")
+            or q_tributavel is None or v_un_tributavel is None
+            or Decimal(q_tributavel) <= 0
+            or (Decimal(q_tributavel) * Decimal(v_un_tributavel)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP,
+            ) != bruto
+        ):
+            raise ValueError("Quantidade/preço tributáveis não conciliam com o valor bruto fiscal.")
+        if produto_xml.findtext(f"{{{NFE_NS}}}uTrib") == "M2":
+            area = item.get("area")
+            if area is None or Decimal(q_tributavel) != Decimal(area) or Decimal(area) <= 0:
+                raise ValueError("Quantidade tributável M2 diverge da área salva no item da venda.")
     contador = db.query(NumeracaoFiscalDB).filter_by(
         empresa_id=row.empresa_id, estabelecimento_id=est.id, modelo=row.modelo,
         serie=row.serie, ambiente=row.ambiente,
@@ -393,12 +433,8 @@ def assinar(db, tenant, documento_id):
         raise ValueError("Configuração alterada depois da validação.")
     if row.ambiente == "PRODUCAO":
         _exigir_cofre_producao(db, row, est)
-        atual = fiscal_service.preparar_venda(
-            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
-            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
-            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
-        ).model_dump(mode="json")
-        if atual != row.snapshot["venda"]:
+        atual = fiscal_service.preparar_venda_do_snapshot(db, row, tenant, est).model_dump(mode="json")
+        if not fiscal_service.preparacao_equivale_ao_snapshot(atual, row.snapshot["venda"]):
             raise ValueError("Venda alterada depois da validação.")
     cert = db.query(CertificadoFiscalDB).filter_by(empresa_id=row.empresa_id,
                                                   estabelecimento_id=est.id).one_or_none()

@@ -117,12 +117,8 @@ def _preparar(db, tenant, documento_id, consulta=False):
     if not consulta:
         if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
             raise ValueError("Configuração fiscal alterada após a assinatura.")
-        atual = fiscal_service.preparar_venda(
-            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
-            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
-            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
-        ).model_dump(mode="json")
-        if atual != row.snapshot["venda"]:
+        atual = fiscal_service.preparar_venda_do_snapshot(db, row, tenant, est).model_dump(mode="json")
+        if not fiscal_service.preparacao_equivale_ao_snapshot(atual, row.snapshot["venda"]):
             raise ValueError("Venda ou cadastros alterados após a assinatura.")
         _montar_requisicao(row.xml_assinado, str(row.id))
     return row, est
@@ -385,12 +381,8 @@ def _preparar_producao(db, tenant, documento_id, *, consulta=False):
             raise ValueError("Conteúdo assinado diverge do XML revisado.")
         if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
             raise ValueError("Configuração fiscal alterada após a assinatura.")
-        atual = fiscal_service.preparar_venda(
-            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
-            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
-            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
-        ).model_dump(mode="json")
-        if atual != row.snapshot["venda"]:
+        atual = fiscal_service.preparar_venda_do_snapshot(db, row, tenant, est).model_dump(mode="json")
+        if not fiscal_service.preparacao_equivale_ao_snapshot(atual, row.snapshot["venda"]):
             raise ValueError("Venda ou cadastros alterados após a assinatura.")
     return row, est
 

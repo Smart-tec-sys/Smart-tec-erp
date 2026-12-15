@@ -67,4 +67,5 @@ def preparar_com_revisao(
         ),
         destinatario_fiscal=dados.destinatario_fiscal,
         revisao_itens_servico=dados.revisao_itens_servico,
+        composicao_fiscal=dados.composicao_fiscal,
     ))

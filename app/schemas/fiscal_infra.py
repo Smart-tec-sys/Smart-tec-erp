@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.schemas.fiscal import ConfiguracaoFiscal, DadosFiscais
 
@@ -9,6 +9,27 @@ class RevisaoItemServicoInput(DadosFiscais):
     item_id: int = Field(gt=0)
     encaminhamento: Literal["PENDENTE", "MERCADORIA_NFE", "SERVICO_NFSE"]
     fundamento: str = Field(min_length=20, max_length=2000)
+
+
+class ComposicaoFiscalInput(DadosFiscais):
+    incluir_comissao_revenda: bool = False
+    itens_servico_para_rateio: list[int] = Field(default_factory=list, max_length=990)
+    ratear_desconto_venda: bool = False
+    confirmacao_responsavel_fiscal: Literal[True]
+    confirmacao_sem_nfse: bool = False
+    fundamento: str = Field(min_length=20, max_length=2000)
+
+    @model_validator(mode="after")
+    def validar_composicao(self):
+        if len(set(self.itens_servico_para_rateio)) != len(self.itens_servico_para_rateio):
+            raise ValueError("A composição fiscal contém itens de serviço duplicados.")
+        if any(item_id <= 0 for item_id in self.itens_servico_para_rateio):
+            raise ValueError("A composição fiscal contém identificador de serviço inválido.")
+        if self.itens_servico_para_rateio and not self.confirmacao_sem_nfse:
+            raise ValueError("Confirme que as instalações selecionadas não foram documentadas em NFS-e.")
+        if not self.incluir_comissao_revenda and not self.itens_servico_para_rateio:
+            raise ValueError("Selecione ao menos um componente para a composição fiscal.")
+        return self
 
 
 class DestinatarioFiscalInput(DadosFiscais):
@@ -63,6 +84,7 @@ class PrepararDocumentoInput(DadosFiscais):
     referencia_preparacao: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     destinatario_fiscal: DestinatarioFiscalInput | None = None
     revisao_itens_servico: list[RevisaoItemServicoInput] = Field(default_factory=list, max_length=990)
+    composicao_fiscal: ComposicaoFiscalInput | None = None
     reemitir_documento_id: int | None = Field(default=None, gt=0)
     fundamento_reemissao: str | None = Field(default=None, min_length=20, max_length=2000)
 
@@ -72,6 +94,7 @@ class PrepararVendaFiscalInput(DadosFiscais):
     estabelecimento_id: int = Field(gt=0)
     destinatario_fiscal: DestinatarioFiscalInput | None = None
     revisao_itens_servico: list[RevisaoItemServicoInput] = Field(default_factory=list, max_length=990)
+    composicao_fiscal: ComposicaoFiscalInput | None = None
 
 
 class ValidarXmlInput(DadosFiscais):

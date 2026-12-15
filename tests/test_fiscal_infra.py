@@ -3,7 +3,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from unittest.mock import patch
 
 import pytest
@@ -19,7 +19,8 @@ from app.models.empresa_usuario import EmpresaUsuarioDB
 from app.models.usuario import UsuarioDB
 from app.models.produto import ProdutoDB
 from app.models.fiscal import (
-    CertificadoFiscalDB, ClassificacaoNcmDB, DocumentoFiscalDB, EventoFiscalDB, NumeracaoFiscalDB, VersaoNcmDB,
+    CertificadoFiscalDB, ClassificacaoNcmDB, DocumentoFiscalDB, EstabelecimentoFiscalDB,
+    EventoFiscalDB, NumeracaoFiscalDB, VersaoNcmDB,
 )
 from app.schemas.fiscal_infra import (
     AprovarNcmInput, CaracteristicasNcm, EstabelecimentoInput, NumeracaoInput, PrepararDocumentoInput, ValidarXmlInput,
@@ -444,6 +445,61 @@ def test_rollback_preparacao_nao_afeta_venda(infra):
     assert response.status_code == 409
     assert db.query(DocumentoFiscalDB).count() == 0
     assert str(venda.total_final) == "140.00"
+
+
+def test_idempotencia_de_documento_legado_sem_composicao(documento_sintetico):
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, _, _ = infra
+    row = db.get(DocumentoFiscalDB, doc_id)
+    dados = PrepararDocumentoInput(
+        pedido_id=row.pedido_id, estabelecimento_id=row.estabelecimento_id,
+        tipo="NFE", idempotencia=row.idempotencia,
+        referencia_preparacao=row.snapshot["venda"]["referencia_preparacao"],
+    )
+    requisicao_legada = dados.model_dump(exclude={"idempotencia", "referencia_preparacao"})
+    requisicao_legada.pop("composicao_fiscal", None)
+    requisicao_legada["referencia_preparacao"] = dados.referencia_preparacao
+    row.requisicao_hash = fiscal_infra.hash_json(requisicao_legada)
+
+    resultado = fiscal_documentos.preparar(db, tenant, dados)
+    assert resultado["id"] == doc_id
+    assert db.query(DocumentoFiscalDB).count() == 1
+
+
+def test_idempotencia_legada_com_composicao_sem_rateio_desconto(infra):
+    from app.schemas.fiscal_infra import ComposicaoFiscalInput, PrepararDocumentoInput
+    from app.services import fiscal_service
+
+    db, venda, tenant, *_ = infra
+    venda.parceiro_id = 1
+    venda.valor_parceiro = Decimal("12.00")
+    db.commit()
+    estabelecimento_id = est(infra)
+    composicao = ComposicaoFiscalInput(
+        incluir_comissao_revenda=True, confirmacao_responsavel_fiscal=True,
+        confirmacao_sem_nfse=False,
+        fundamento="Composição legada sintética para testar idempotência.",
+    )
+    preparacao = fiscal_service.preparar_venda(
+        db, venda.id, "NFE", tenant, estabelecimento_fiscal=db.get(
+            EstabelecimentoFiscalDB, estabelecimento_id,
+        ), composicao_fiscal=composicao,
+    )
+    dados = PrepararDocumentoInput(
+        pedido_id=venda.id, estabelecimento_id=estabelecimento_id,
+        idempotencia="rateio-legado-idempotencia-0001",
+        referencia_preparacao=preparacao.referencia_preparacao,
+        composicao_fiscal=composicao,
+    )
+    criado = fiscal_documentos.preparar(db, tenant, dados)
+    row = db.get(DocumentoFiscalDB, criado["id"])
+    requisicao_legada = dados.model_dump(exclude={"idempotencia", "referencia_preparacao"})
+    requisicao_legada["composicao_fiscal"].pop("ratear_desconto_venda")
+    requisicao_legada["referencia_preparacao"] = dados.referencia_preparacao
+    row.requisicao_hash = fiscal_infra.hash_json(requisicao_legada)
+
+    assert fiscal_documentos.preparar(db, tenant, dados)["id"] == criado["id"]
+    assert db.query(DocumentoFiscalDB).count() == 1
 
 
 def test_sem_rotas_transmissao_autorizacao(infra):
@@ -919,6 +975,282 @@ def test_revisao_instalacao_persistida_sem_presumir_tributacao(infra):
     assert snapshot["revisao_itens_servico"][0]["encaminhamento"] == "SERVICO_NFSE"
     assert snapshot["itens_fora_escopo"] == [2]
     assert snapshot["total_comercial_venda"] == "140.00"
+
+
+def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sintetico, monkeypatch):
+    from copy import deepcopy
+    from lxml import etree
+    from app.models.pedido import PedidoDB, PedidoItemDB
+    from app.schemas.fiscal_infra import (
+        ComposicaoFiscalInput, GerarXmlNfeInput, ItemXmlNfeRevisado,
+        PrepararDocumentoInput, RevisaoItemServicoInput, TributacaoItemRevisada,
+    )
+    from app.services import fiscal_nfe_geracao
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    infra, _, _ = documento_sintetico
+    db, _, tenant, _, client = infra
+    from app.models.cliente import ClienteDB
+    db.get(ClienteDB, 1).nome = "AGROFOODS BRASIL ALIMENTO S/A — DADOS SINTÉTICOS"
+    venda = PedidoDB(
+        id=28, empresa_id=1, numero="AGROFOODS-28-TESTE", cliente_id=1,
+        status="ABERTO", total=1796.05, desconto=173.54, total_final=1622.51,
+        valor_parceiro=649.00, total_cliente_final=2271.51,
+        perfil_comercial="REVENDA",
+    )
+    venda.itens = [
+        PedidoItemDB(
+            id=75, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
+            descricao="Persiana AGROFOODS item 75 — ensaio", unidade="UN",
+            quantidade=3, area=7.8000, preco_unitario=312.2080, desconto=0, subtotal=936.62,
+        ),
+        PedidoItemDB(
+            id=76, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
+            descricao="Persiana AGROFOODS item 76 — ensaio", unidade="UN",
+            quantidade=1, area=2.5584, preco_unitario=307.2127, desconto=0, subtotal=307.21,
+        ),
+        PedidoItemDB(
+            id=77, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
+            descricao="Persiana AGROFOODS item 77 — ensaio", unidade="UN",
+            quantidade=1, area=2.5168, preco_unitario=302.2173, desconto=0, subtotal=302.22,
+        ),
+        PedidoItemDB(
+            id=78, empresa_id=1, tipo_item="SERVICO", servico_id=1,
+            descricao="Instalação AGROFOODS — ensaio", unidade="UN",
+            quantidade=1, preco_unitario=250, desconto=0, subtotal=250,
+        ),
+    ]
+    db.add(venda)
+    db.flush()
+    comercial_original = (
+        Decimal(venda.total_final), Decimal(venda.valor_parceiro),
+        Decimal(venda.total_cliente_final),
+        *(Decimal(item.subtotal) for item in venda.itens),
+    )
+    est_fiscal = db.query(EstabelecimentoFiscalDB).one()
+    revisao_servico = RevisaoItemServicoInput(
+        item_id=78, encaminhamento="MERCADORIA_NFE",
+        fundamento="Composição classificada e aprovada em ensaio local.",
+    )
+    composicao = ComposicaoFiscalInput(
+        incluir_comissao_revenda=True, itens_servico_para_rateio=[78],
+        ratear_desconto_venda=True,
+        confirmacao_responsavel_fiscal=True, confirmacao_sem_nfse=True,
+        fundamento="Composição fiscal sintética aprovada para testar o rateio e o desconto.",
+    )
+    from app.services import fiscal_service
+    sem_desconto_rateado = fiscal_service.preparar_venda(
+        db, 28, "NFE", tenant, estabelecimento_fiscal=est_fiscal,
+        revisao_itens_servico=[revisao_servico],
+        composicao_fiscal=composicao.model_copy(update={"ratear_desconto_venda": False}),
+    )
+    assert Decimal(sem_desconto_rateado.total_fiscal_nfe) == Decimal("2445.05")
+    assert any(p.codigo == "TOTAIS_REQUEREM_CONCILIACAO" for p in sem_desconto_rateado.pendencias)
+    payload = {
+        "tipo_documento": "NFE", "estabelecimento_id": est_fiscal.id,
+        "revisao_itens_servico": [revisao_servico.model_dump(mode="json")],
+        "composicao_fiscal": composicao.model_dump(mode="json"),
+    }
+    response = client.post("/fiscal/vendas/28/preparacao", json=payload)
+    assert response.status_code == 200, response.text
+    preparacao = response.json()
+    assert preparacao["itens_fora_escopo"] == []
+    assert Decimal(preparacao["total_comercial_venda"]) == Decimal("1622.51")
+    assert Decimal(preparacao["total_comercial_itens_selecionados"]) == Decimal("1546.05")
+    assert Decimal(preparacao["total_fiscal_nfe"]) == Decimal("2271.51")
+    assert preparacao["composicao_fiscal"]["aprovacao"] == {"usuario_id": 1, "papel": "OWNER"}
+    assert preparacao["composicao_fiscal"]["total_rateado"] == "899.00"
+    assert preparacao["composicao_fiscal"]["desconto_venda_rateado"] == "173.54"
+    assert preparacao["itens_fora_escopo_detalhes"][0]["incorporado_em_nfe"] is True
+    assert [Decimal(item["subtotal_comercial"]) for item in preparacao["itens"]] == [
+        Decimal("936.62"), Decimal("307.21"), Decimal("302.22"),
+    ]
+    assert [Decimal(item["area"]) for item in preparacao["itens"]] == [
+        Decimal("7.8000"), Decimal("2.5584"), Decimal("2.5168"),
+    ]
+    assert [
+        (Decimal(item["area"]) * Decimal("120.08")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP,
+        )
+        for item in preparacao["itens"]
+    ] == [Decimal(item["subtotal_comercial"]) for item in preparacao["itens"]]
+    assert sum((Decimal(item["desconto_fiscal"]) for item in preparacao["itens"]), Decimal("0")) == Decimal("173.54")
+    assert sum((Decimal(item["subtotal_fiscal"]) for item in preparacao["itens"]), Decimal("0")) == Decimal("2271.51")
+    assert all(item["unidade"] == "UN" for item in preparacao["itens"])
+
+    doc = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=28, estabelecimento_id=est_fiscal.id, tipo="NFE",
+        idempotencia="agrofoods-rateio-local-0001",
+        referencia_preparacao=preparacao["referencia_preparacao"],
+        revisao_itens_servico=[revisao_servico], composicao_fiscal=composicao,
+    ))
+    snapshot = db.get(DocumentoFiscalDB, doc["id"]).snapshot["venda"]
+    assert snapshot["composicao_fiscal"]["itens_servico_incorporados"] == [78]
+    assert snapshot["itens"][0]["subtotal_comercial"] == "936.62"
+    assert snapshot["itens"][0]["desconto_fiscal"] == preparacao["itens"][0]["desconto_fiscal"]
+    assert db.get(DocumentoFiscalDB, doc["id"]).snapshot["venda"]["composicao_fiscal"]["aprovacao"]["usuario_id"] == 1
+    with pytest.raises(ValueError, match="simultaneamente em NF-e e NFS-e"):
+        fiscal_service.preparar_venda(
+            db, 28, "NFSE", tenant, estabelecimento_fiscal=est_fiscal,
+        )
+
+    raiz = fiscal_crypto.ler_xml(gerar_xml_ficticio_nao_assinado(
+        quantidade="1.0000", preco_unitario="100.0000", subtotal="100.00"))
+    ns = {"n": fiscal_crypto.NFE_NS}
+    tag = lambda nome: f"{{{fiscal_crypto.NFE_NS}}}{nome}"
+    info = raiz.find(".//n:infNFe", ns)
+    primeiro_det = info.find("n:det", ns)
+    total_node = info.find("n:total", ns)
+    itens_xml = []
+    quantidades_tributaveis = ["7.8000", "2.5584", "2.5168"]
+    for posicao, item in enumerate(preparacao["itens"], 1):
+        det = primeiro_det if posicao == 1 else deepcopy(primeiro_det)
+        if posicao > 1:
+            info.insert(info.index(total_node), det)
+        det.set("nItem", str(posicao))
+        produto = det.find("n:prod", ns)
+        produto.find("n:xProd", ns).text = item["descricao"]
+        produto.find("n:NCM", ns).text = "01012100"
+        grupo_icms = det.find("n:imposto/n:ICMS", ns)
+        grupo_icms.remove(grupo_icms[0])
+        icms00 = etree.SubElement(grupo_icms, tag("ICMS00"))
+        for nome, valor in (
+            ("orig", "0"), ("CST", "00"), ("modBC", "3"),
+            ("vBC", item["valor_bruto_fiscal"]), ("pICMS", "0.0000"), ("vICMS", "0.00"),
+        ):
+            etree.SubElement(icms00, tag(nome)).text = str(valor)
+        quantidade_tributavel = Decimal(quantidades_tributaveis[posicao - 1])
+        valor_unitario_tributavel = (
+            Decimal(item["valor_bruto_fiscal"]) / quantidade_tributavel
+        ).quantize(Decimal("0.0000000001"), rounding=ROUND_HALF_UP)
+        itens_xml.append(ItemXmlNfeRevisado(
+            item_id=item["item_id"], cfop="5102", cst_csosn="00", origem="0",
+            gtin="SEM GTIN", gtin_tributavel="SEM GTIN", unidade_tributavel="M2",
+            quantidade_tributavel=quantidades_tributaveis[posicao - 1],
+            valor_unitario_tributavel=str(valor_unitario_tributavel),
+            imposto_xml=etree.tostring(det.find("n:imposto", ns), encoding="unicode"),
+        ))
+    total = raiz.find(".//n:ICMSTot", ns)
+    valor_bruto_total = sum(
+        (Decimal(item["valor_bruto_fiscal"]) for item in preparacao["itens"]), Decimal("0"),
+    )
+    desconto_total = sum(
+        (Decimal(item["desconto_fiscal"]) for item in preparacao["itens"]), Decimal("0"),
+    )
+    total.find("n:vProd", ns).text = f"{valor_bruto_total:.2f}"
+    total.find("n:vDesc", ns).text = f"{desconto_total:.2f}"
+    total.find("n:vNF", ns).text = "2271.51"
+    raiz.find(".//n:pag/n:detPag/n:vPag", ns).text = "2271.51"
+    dados = GerarXmlNfeInput(
+        revisao_fiscal_confirmada=True, fundamento_revisao="Revisão fiscal sintética para teste local.",
+        codigo_municipio_destinatario="3550308", indicador_ie_destinatario="9",
+        tipo_operacao="1", destino_operacao="1", finalidade="1", consumidor_final="1",
+        presenca="1", formato_danfe="1", modalidade_frete="9",
+        itens=itens_xml,
+        total_xml=etree.tostring(raiz.find(".//n:total", ns), encoding="unicode"),
+        pagamento_xml=etree.tostring(raiz.find(".//n:pag", ns), encoding="unicode"),
+    )
+    monkeypatch.setattr(fiscal_nfe_geracao, "validar_xsd", lambda *_args, **_kwargs: "a" * 64)
+    monkeypatch.setattr(fiscal_documentos, "validar_xsd", lambda *_args, **_kwargs: "a" * 64)
+    rascunho = fiscal_nfe_geracao.gerar_xml(db, tenant, doc["id"], dados)
+    xml = fiscal_crypto.ler_xml(rascunho["xml"].encode())
+    produtos_xml = xml.findall(".//n:det/n:prod", ns)
+    assert len(produtos_xml) == 3
+    for produto, item, quantidade_tributavel in zip(
+        produtos_xml, preparacao["itens"], quantidades_tributaveis,
+    ):
+        bruto = Decimal(produto.findtext("n:vProd", namespaces=ns))
+        assert produto.findtext("n:uCom", namespaces=ns) == "UN"
+        assert Decimal(produto.findtext("n:qCom", namespaces=ns)) == Decimal(item["quantidade"])
+        assert Decimal(produto.findtext("n:vUnCom", namespaces=ns)) == Decimal(item["preco_unitario_fiscal"])
+        assert produto.findtext("n:uTrib", namespaces=ns) == "M2"
+        assert Decimal(produto.findtext("n:qTrib", namespaces=ns)) == Decimal(quantidade_tributavel)
+        assert (
+            Decimal(produto.findtext("n:qCom", namespaces=ns))
+            * Decimal(produto.findtext("n:vUnCom", namespaces=ns))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) == bruto
+        assert (
+            Decimal(produto.findtext("n:qTrib", namespaces=ns))
+            * Decimal(produto.findtext("n:vUnTrib", namespaces=ns))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) == bruto
+    assert xml.findtext(".//n:total/n:ICMSTot/n:vProd", namespaces=ns) == "2445.05"
+    assert xml.findtext(".//n:total/n:ICMSTot/n:vDesc", namespaces=ns) == "173.54"
+    assert xml.findtext(".//n:total/n:ICMSTot/n:vNF", namespaces=ns) == "2271.51"
+    xml_area_invalida = deepcopy(xml)
+    primeiro_produto = xml_area_invalida.find(".//n:det/n:prod", ns)
+    primeiro_produto.find("n:qTrib", ns).text = "7.7000"
+    primeiro_bruto = Decimal(primeiro_produto.findtext("n:vProd", namespaces=ns))
+    primeiro_produto.find("n:vUnTrib", ns).text = str(
+        (primeiro_bruto / Decimal("7.7000")).quantize(
+            Decimal("0.0000000001"), rounding=ROUND_HALF_UP,
+        ),
+    )
+    texto_area_invalida = etree.tostring(xml_area_invalida, encoding="unicode")
+    revisao_area_invalida = revisao_xml(texto_area_invalida).model_copy(update={
+        "tributacao_itens": [
+            TributacaoItemRevisada(
+                item_id=item["item_id"], cfop="5102", cst_csosn="00", origem="0",
+            )
+            for item in preparacao["itens"]
+        ],
+    })
+    with pytest.raises(ValueError, match="Quantidade tributável M2 diverge da área"):
+        fiscal_documentos.validar(db, tenant, doc["id"], revisao_area_invalida)
+    revisao_xml_rateada = revisao_xml(rascunho["xml"]).model_copy(update={
+        "tributacao_itens": [
+            TributacaoItemRevisada(
+                item_id=item["item_id"], cfop="5102", cst_csosn="00", origem="0",
+            )
+            for item in preparacao["itens"]
+        ],
+    })
+    assert fiscal_documentos.validar(
+        db, tenant, doc["id"], revisao_xml_rateada,
+    )["status"] == "VALIDADO"
+    assert (
+        Decimal(venda.total_final), Decimal(venda.valor_parceiro),
+        Decimal(venda.total_cliente_final),
+        *(Decimal(item.subtotal) for item in venda.itens),
+    ) == comercial_original
+
+
+def test_rateio_fiscal_exige_aprovacao_e_revisao_da_instalacao(infra):
+    from app.schemas.fiscal_infra import ComposicaoFiscalInput, RevisaoItemServicoInput
+    from app.services import fiscal_service
+
+    db, _, tenant, _, _ = infra
+    composicao = ComposicaoFiscalInput(
+        incluir_comissao_revenda=False, itens_servico_para_rateio=[2],
+        confirmacao_responsavel_fiscal=True, confirmacao_sem_nfse=True,
+        fundamento="Aprovação explícita para ensaio fiscal local.",
+    )
+    revisao = RevisaoItemServicoInput(
+        item_id=2, encaminhamento="SERVICO_NFSE",
+        fundamento="Serviço permanece fora da NF-e para este ensaio.",
+    )
+    with pytest.raises(ValueError, match="mercadoria em NF-e"):
+        fiscal_service.preparar_venda(
+            db, 1, "NFE", tenant, composicao_fiscal=composicao,
+            revisao_itens_servico=[revisao],
+        )
+    with pytest.raises(PermissionError, match="OWNER/ADMIN"):
+        fiscal_service.preparar_venda(
+            db, 1, "NFE", TenantContext(empresa_id=1, user_id=2),
+            composicao_fiscal=composicao,
+            revisao_itens_servico=[revisao.model_copy(update={"encaminhamento": "MERCADORIA_NFE"})],
+        )
+
+
+def test_rateio_centavos_tem_desempate_deterministico():
+    from app.services import fiscal_service
+
+    valores = [
+        {"item_id": 2, "subtotal_comercial": Decimal("1.00")},
+        {"item_id": 1, "subtotal_comercial": Decimal("1.00")},
+    ]
+    assert fiscal_service._ratear_centavos(Decimal("0.01"), valores) == {
+        2: Decimal("0.00"), 1: Decimal("0.01"),
+    }
 
 
 def test_reemissao_restrita_a_rejeicao_corrigivel(documento_sintetico):

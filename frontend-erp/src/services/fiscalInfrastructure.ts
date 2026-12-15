@@ -1,6 +1,6 @@
 import { request, apiConfig } from './api'
 import { getApiAuthHeaders } from './auth'
-import type { FiscalDestinationInput, FiscalServiceReviewInput } from './fiscal'
+import type { FiscalCompositionInput, FiscalDestinationInput, FiscalServiceReviewInput } from './fiscal'
 
 export type FiscalEstablishment = { id: number; empresa_id: number; cnpj: string; nome: string; configuracao: Record<string, unknown> }
 export type NcmCharacteristics = { descricao: string; composicao: string; finalidade: string; tipo: string; funcionamento: string }
@@ -97,6 +97,7 @@ export async function saveFiscalDraft(
   pedidoId: number, establishmentId: number, type: 'NFE' | 'NFCE', reference: string,
   destinatarioFiscal?: FiscalDestinationInput, revisaoItensServico: FiscalServiceReviewInput[] = [],
   reemitir?: { documentoId: number; fundamento: string },
+  composicaoFiscal?: FiscalCompositionInput,
 ): Promise<FiscalDocumentSummary> {
   if (!Number.isSafeInteger(pedidoId) || pedidoId <= 0 ||
       !Number.isSafeInteger(establishmentId) || establishmentId <= 0 ||
@@ -112,6 +113,7 @@ export async function saveFiscalDraft(
     referencia_preparacao: reference, idempotencia,
     destinatario_fiscal: destinatarioFiscal,
     revisao_itens_servico: revisaoItensServico,
+    composicao_fiscal: composicaoFiscal,
     reemitir_documento_id: reemitir?.documentoId,
     fundamento_reemissao: reemitir?.fundamento,
   })

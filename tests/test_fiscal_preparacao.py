@@ -202,6 +202,23 @@ def test_repeticao_deterministica_sem_writes_nem_http(fiscal):
     assert "NAO_EXIBIR" not in str(a)
 
 
+def test_snapshot_sem_rateio_permanece_compativel_com_formato_legado(fiscal):
+    db, _, tenant, _, _ = fiscal
+    atual = fiscal_service.preparar_venda(db, 1, "NFE", tenant).model_dump(mode="json")
+    legado = deepcopy(atual)
+    legado.pop("composicao_fiscal", None)
+    legado.pop("total_fiscal_nfe", None)
+    for item in legado["itens"]:
+        for campo in ("preco_unitario_fiscal", "valor_bruto_fiscal", "subtotal_fiscal", "rateio_fiscal"):
+            item.pop(campo, None)
+    for item in legado["itens_fora_escopo_detalhes"]:
+        item.pop("incorporado_em_nfe", None)
+
+    assert fiscal_service.preparacao_equivale_ao_snapshot(atual, legado)
+    legado["itens"][0]["preco_unitario"] = "101.0000"
+    assert not fiscal_service.preparacao_equivale_ao_snapshot(atual, legado)
+
+
 def test_hash_muda_com_dados_sem_reservar_numero(fiscal):
     db, venda, _, _, _ = fiscal
     antes = preparar(fiscal).json()["referencia_preparacao"]
