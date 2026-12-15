@@ -47,6 +47,7 @@ export type FiscalPreparation = {
     item_id: number; tipo_item: 'PRODUTO' | 'SERVICO'; cadastro_id: number | null
     descricao: string | null; unidade: string | null; quantidade: string | null
     area?: string | null; preco_unitario: string | null; desconto: string | null
+    quantidade_fiscal?: string | null; unidade_fiscal?: string | null
     desconto_fiscal?: string | null; subtotal_comercial: string | null
     preco_unitario_fiscal: string | null; valor_bruto_fiscal: string | null; subtotal_fiscal: string | null
     rateio_fiscal: Record<string, string>

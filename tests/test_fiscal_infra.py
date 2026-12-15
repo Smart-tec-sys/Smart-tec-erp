@@ -1001,18 +1001,18 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
     venda.itens = [
         PedidoItemDB(
             id=75, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
-            descricao="Persiana AGROFOODS item 75 — ensaio", unidade="UN",
-            quantidade=3, area=7.8000, preco_unitario=312.2080, desconto=0, subtotal=936.62,
+            descricao="Persiana AGROFOODS item 75 — ensaio", unidade="M²",
+            quantidade=3, area=7.8000, preco_unitario=120.08, desconto=0, subtotal=936.62,
         ),
         PedidoItemDB(
             id=76, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
-            descricao="Persiana AGROFOODS item 76 — ensaio", unidade="UN",
-            quantidade=1, area=2.5584, preco_unitario=307.2127, desconto=0, subtotal=307.21,
+            descricao="Persiana AGROFOODS item 76 — ensaio", unidade="M²",
+            quantidade=1, area=2.5584, preco_unitario=120.08, desconto=0, subtotal=307.21,
         ),
         PedidoItemDB(
             id=77, empresa_id=1, tipo_item="PRODUTO", produto_id=1,
-            descricao="Persiana AGROFOODS item 77 — ensaio", unidade="UN",
-            quantidade=1, area=2.5168, preco_unitario=302.2173, desconto=0, subtotal=302.22,
+            descricao="Persiana AGROFOODS item 77 — ensaio", unidade="M²",
+            quantidade=1, area=2.5168, preco_unitario=120.08, desconto=0, subtotal=302.22,
         ),
         PedidoItemDB(
             id=78, empresa_id=1, tipo_item="SERVICO", servico_id=1,
@@ -1025,7 +1025,11 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
     comercial_original = (
         Decimal(venda.total_final), Decimal(venda.valor_parceiro),
         Decimal(venda.total_cliente_final),
-        *(Decimal(item.subtotal) for item in venda.itens),
+        *(
+            (Decimal(item.quantidade), item.unidade, Decimal(item.area),
+             Decimal(item.preco_unitario), Decimal(item.subtotal))
+            for item in venda.itens
+        ),
     )
     est_fiscal = db.query(EstabelecimentoFiscalDB).one()
     revisao_servico = RevisaoItemServicoInput(
@@ -1068,6 +1072,17 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
     assert [Decimal(item["area"]) for item in preparacao["itens"]] == [
         Decimal("7.8000"), Decimal("2.5584"), Decimal("2.5168"),
     ]
+    assert [Decimal(item["quantidade"]) for item in preparacao["itens"]] == [
+        Decimal("3.0000"), Decimal("1.0000"), Decimal("1.0000"),
+    ]
+    assert [Decimal(item["quantidade_fiscal"]) for item in preparacao["itens"]] == [
+        Decimal("7.8000"), Decimal("2.5584"), Decimal("2.5168"),
+    ]
+    assert [item["unidade"] for item in preparacao["itens"]] == ["M²", "M²", "M²"]
+    assert [item["unidade_fiscal"] for item in preparacao["itens"]] == ["M2", "M2", "M2"]
+    assert [Decimal(item["preco_unitario"]) for item in preparacao["itens"]] == [
+        Decimal("120.0800"), Decimal("120.0800"), Decimal("120.0800"),
+    ]
     assert [
         (Decimal(item["area"]) * Decimal("120.08")).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP,
@@ -1076,7 +1091,6 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
     ] == [Decimal(item["subtotal_comercial"]) for item in preparacao["itens"]]
     assert sum((Decimal(item["desconto_fiscal"]) for item in preparacao["itens"]), Decimal("0")) == Decimal("173.54")
     assert sum((Decimal(item["subtotal_fiscal"]) for item in preparacao["itens"]), Decimal("0")) == Decimal("2271.51")
-    assert all(item["unidade"] == "UN" for item in preparacao["itens"])
 
     doc = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
         pedido_id=28, estabelecimento_id=est_fiscal.id, tipo="NFE",
@@ -1160,8 +1174,8 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
         produtos_xml, preparacao["itens"], quantidades_tributaveis,
     ):
         bruto = Decimal(produto.findtext("n:vProd", namespaces=ns))
-        assert produto.findtext("n:uCom", namespaces=ns) == "UN"
-        assert Decimal(produto.findtext("n:qCom", namespaces=ns)) == Decimal(item["quantidade"])
+        assert produto.findtext("n:uCom", namespaces=ns) == "M2"
+        assert Decimal(produto.findtext("n:qCom", namespaces=ns)) == Decimal(item["area"])
         assert Decimal(produto.findtext("n:vUnCom", namespaces=ns)) == Decimal(item["preco_unitario_fiscal"])
         assert produto.findtext("n:uTrib", namespaces=ns) == "M2"
         assert Decimal(produto.findtext("n:qTrib", namespaces=ns)) == Decimal(quantidade_tributavel)
@@ -1210,7 +1224,11 @@ def test_rateio_agrofoods_concilia_snapshot_xml_e_preserva_venda(documento_sinte
     assert (
         Decimal(venda.total_final), Decimal(venda.valor_parceiro),
         Decimal(venda.total_cliente_final),
-        *(Decimal(item.subtotal) for item in venda.itens),
+        *(
+            (Decimal(item.quantidade), item.unidade, Decimal(item.area),
+             Decimal(item.preco_unitario), Decimal(item.subtotal))
+            for item in venda.itens
+        ),
     ) == comercial_original
 
 

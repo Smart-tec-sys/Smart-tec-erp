@@ -358,7 +358,8 @@ def validar(db, tenant, documento_id, revisao):
         produto_xml = det.find(f"{{{NFE_NS}}}prod")
         if produto_xml is None:
             raise ValueError("Produto fiscal ausente.")
-        for campo, esperado in [("xProd", descricao_xml(item["descricao"])), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
+        unidade_comercial = item.get("unidade_fiscal") or item["unidade"]
+        for campo, esperado in [("xProd", descricao_xml(item["descricao"])), ("uCom", unidade_comercial), ("NCM", item["ncm"])]:
             if produto_xml.findtext(f"{{{NFE_NS}}}{campo}") != esperado:
                 raise ValueError("Descrição/unidade/NCM fiscal divergem da preparação.")
         tributo = tributos[item["item_id"]]
@@ -368,7 +369,12 @@ def validar(db, tenant, documento_id, revisao):
                 icms[0].findtext(f"{{{NFE_NS}}}{'CSOSN' if len(tributo.cst_csosn) == 3 else 'CST'}") != tributo.cst_csosn):
             raise ValueError("Tributação do XML diverge da revisão aprovada.")
         preco_esperado = item.get("preco_unitario_fiscal") or item["preco_unitario"]
-        for campo, esperado in [("qCom", item["quantidade"]), ("vUnCom", preco_esperado)]:
+        quantidade_comercial = item.get("quantidade_fiscal")
+        if quantidade_comercial is None:
+            if item.get("unidade_fiscal") == "M2":
+                raise ValueError("Área fiscal M2 ausente no item da venda.")
+            quantidade_comercial = item["quantidade"]
+        for campo, esperado in [("qCom", quantidade_comercial), ("vUnCom", preco_esperado)]:
             valor = produto_xml.findtext(f"{{{NFE_NS}}}{campo}")
             if valor is None or _valor_xml(valor) != Decimal(esperado):
                 raise ValueError("Quantidade/preço fiscal divergem da venda.")
@@ -378,7 +384,7 @@ def validar(db, tenant, documento_id, revisao):
         if desconto != Decimal(item.get("desconto_fiscal", item["desconto"])):
             raise ValueError("Desconto fiscal diverge da venda.")
         bruto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vProd")
-        bruto_calculado = (Decimal(item["quantidade"]) * Decimal(preco_esperado)).quantize(
+        bruto_calculado = (Decimal(quantidade_comercial) * Decimal(preco_esperado)).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP,
         )
         bruto = Decimal(item.get("valor_bruto_fiscal") or bruto_calculado)

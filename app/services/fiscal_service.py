@@ -31,6 +31,22 @@ LIMITES = [
 _CENTAVO = Decimal("0.01")
 
 
+def _quantidade_fiscal(item):
+    quantidade = item.get("quantidade_fiscal")
+    if quantidade is None:
+        if item.get("unidade_fiscal") == "M2":
+            raise ValueError("Área fiscal M2 ausente no item da venda.")
+        quantidade = item["quantidade"]
+    quantidade = Decimal(str(quantidade))
+    if not quantidade.is_finite() or quantidade <= 0:
+        raise ValueError("Quantidade fiscal deve ser positiva e válida.")
+    return quantidade
+
+
+def _unidade_eh_m2(unidade):
+    return str(unidade or "").strip().upper().replace("²", "2") == "M2"
+
+
 def _ratear_centavos(valor, itens):
     """Rateia um componente por subtotal comercial e distribui sobras determinísticamente."""
     base = sum((item["subtotal_comercial"] for item in itens), Decimal("0"))
@@ -408,11 +424,13 @@ def preparar_venda(
             if origem_fiscal in (None, ""):
                 origem_fiscal = produto.origem if produto is not None else None
 
+            unidade_m2 = tipo != "NFSE" and _unidade_eh_m2(item.unidade)
+            area = valor(item.area, f"{campo}.area", positivo=unidade_m2) if item.area is not None else None
             linha = {
                 "item_id": item.id, "tipo_item": item.tipo_item, "cadastro_id": cadastro_id,
                 "descricao": item.descricao, "unidade": item.unidade,
                 "quantidade": valor(item.quantidade, f"{campo}.quantidade", positivo=True),
-                "area": valor(item.area, f"{campo}.area") if item.area is not None else None,
+                "area": area,
                 "preco_unitario": valor(item.preco_unitario, f"{campo}.preco_unitario"),
                 "desconto": valor(item.desconto, f"{campo}.desconto"),
                 "subtotal_comercial": valor(item.subtotal, f"{campo}.subtotal"),
@@ -422,6 +440,14 @@ def preparar_venda(
                 "cest": produto.cest if produto else None,
                 "origem": origem_fiscal,
             }
+            if unidade_m2:
+                linha["quantidade_fiscal"] = area
+                linha["unidade_fiscal"] = "M2"
+                if area is None:
+                    pendencia(
+                        "AREA_COMERCIAL_M2_INVALIDA", f"{campo}.area",
+                        "Item comercializado em M² exige área positiva salva na venda.",
+                    )
             if tipo != "NFSE":
                 if not re.fullmatch(r"[0-9]{8}", linha["ncm"] or ""):
                     pendencia("NCM_AUSENTE_OU_INVALIDO", f"{campo}.ncm", "NCM ausente ou fora do formato; validar com responsável fiscal.")
@@ -464,7 +490,7 @@ def preparar_venda(
             if not itens:
                 raise ValueError("Rateio fiscal exige ao menos um item de mercadoria na NF-e.")
             if any(
-                item[campo] is None
+                item.get(campo) is None
                 for item in itens
                 for campo in ("quantidade", "preco_unitario", "desconto", "subtotal_comercial")
             ):
@@ -504,7 +530,7 @@ def preparar_venda(
                 componentes.append((f"instalacao_item_{item_id}", subtotal_servico.quantize(_CENTAVO)))
 
             for item in itens:
-                quantidade = Decimal(item["quantidade"])
+                quantidade = _quantidade_fiscal(item)
                 bruto_original = (quantidade * Decimal(item["preco_unitario"])).quantize(
                     _CENTAVO, rounding=ROUND_HALF_UP,
                 )
@@ -546,7 +572,7 @@ def preparar_venda(
                 }
 
             for item in itens:
-                quantidade = Decimal(item["quantidade"])
+                quantidade = _quantidade_fiscal(item)
                 bruto_original = (quantidade * Decimal(item["preco_unitario"])).quantize(
                     _CENTAVO, rounding=ROUND_HALF_UP,
                 )
@@ -667,6 +693,14 @@ def preparacao_equivale_ao_snapshot(atual, snapshot):
     for item_atual, item_snapshot in zip(atual.get("itens", []), snapshot.get("itens", [])):
         if "area" not in item_snapshot:
             item_atual.pop("area", None)
+        if item_atual.get("quantidade_fiscal") is None:
+            item_atual.pop("quantidade_fiscal", None)
+        if item_atual.get("unidade_fiscal") is None:
+            item_atual.pop("unidade_fiscal", None)
+        if item_snapshot.get("quantidade_fiscal") is None:
+            item_snapshot.pop("quantidade_fiscal", None)
+        if item_snapshot.get("unidade_fiscal") is None:
+            item_snapshot.pop("unidade_fiscal", None)
         if item_atual.get("desconto_fiscal") is None:
             item_atual.pop("desconto_fiscal", None)
         if item_snapshot.get("desconto_fiscal") is None:

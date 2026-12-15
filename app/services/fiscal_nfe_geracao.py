@@ -166,7 +166,8 @@ def gerar_xml(db, tenant, documento_id, dados):
         if (len(icms) != 1 or icms[0].findtext(_tag("orig")) != revisao.origem
                 or icms[0].findtext(_tag(campo_cst)) != revisao.cst_csosn):
             raise ValueError("ICMS informado diverge da revisão fiscal do item.")
-        quantidade = Decimal(item["quantidade"])
+        quantidade = fiscal_service._quantidade_fiscal(item)
+        unidade_comercial = item.get("unidade_fiscal") or item["unidade"]
         preco = Decimal(item.get("preco_unitario_fiscal") or item["preco_unitario"])
         desconto = Decimal(item.get("desconto_fiscal", item["desconto"]))
         bruto_calculado = (quantidade * preco).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -193,8 +194,8 @@ def gerar_xml(db, tenant, documento_id, dados):
         if item["cest"]:
             _campo(prod, "CEST", item["cest"])
         for nome, valor in (
-            ("CFOP", revisao.cfop), ("uCom", item["unidade"]),
-            ("qCom", item["quantidade"]), ("vUnCom", preco), ("vProd", f"{bruto:.2f}"),
+            ("CFOP", revisao.cfop), ("uCom", unidade_comercial),
+            ("qCom", quantidade), ("vUnCom", preco), ("vProd", f"{bruto:.2f}"),
             ("cEANTrib", revisao.gtin_tributavel), ("uTrib", revisao.unidade_tributavel),
             ("qTrib", revisao.quantidade_tributavel), ("vUnTrib", revisao.valor_unitario_tributavel),
         ):

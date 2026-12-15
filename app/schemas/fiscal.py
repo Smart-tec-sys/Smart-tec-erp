@@ -60,6 +60,8 @@ class ItemPreparacaoFiscal(BaseModel):
     unidade: str | None
     quantidade: Decimal | None
     area: Decimal | None = None
+    quantidade_fiscal: Decimal | None = None
+    unidade_fiscal: str | None = None
     preco_unitario: Decimal | None
     desconto: Decimal | None
     subtotal_comercial: Decimal | None

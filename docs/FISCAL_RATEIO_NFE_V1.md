@@ -14,12 +14,13 @@ composição o selecionar expressamente, o valor é distribuído pelos itens de
 mercadoria, registrado como `vDesc` e incluído na conciliação do total fiscal.
 Sem essa seleção, divergências entre desconto e itens continuam pendentes.
 
-A unidade comercial preserva a venda (por exemplo, peças em `qCom`/`uCom`).
-Quando a revisão tributária usar `M2`, `qTrib` deve coincidir com a área salva
-no item. Os valores unitários comerciais e tributáveis devem conciliar com o
-valor bruto fiscal de cada linha após os acréscimos rateados; a validação do XML
-confere os dois produtos quantidade × valor unitário e os arredondamentos em
-centavos.
+Para itens salvos com unidade `M²`, a área registrada determina a quantidade
+fiscal e a unidade é normalizada para `M2`; a quantidade original de peças,
+preço e unidade comercial continuam preservados separadamente. Quando a revisão
+tributária usar `M2`, `qTrib` também deve coincidir com a área salva. Os valores
+unitários comerciais e tributáveis devem conciliar com o valor bruto fiscal de
+cada linha após os acréscimos rateados; a validação confere os dois produtos
+quantidade × valor unitário e os arredondamentos em centavos.
 
 A aprovação exige confirmação e fundamento, além de vínculo `OWNER` ou `ADMIN`
 ativo. O projeto não possui um papel separado de responsável fiscal; a aprovação
