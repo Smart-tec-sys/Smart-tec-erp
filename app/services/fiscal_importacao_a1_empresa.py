@@ -35,13 +35,16 @@ def importacao_empresa_disponivel(tenant) -> bool:
         and tenant.empresa_id > 0
         and tenant.empresa_id != EMPRESA_LAB
         and (lambda_configurado(tenant.empresa_id)
-             or situacao_kms_aws() == "CONFIGURACAO_OIDC_DETECTADA_NAO_VERIFICADA")
+             or (os.getenv("SMARTTEC_ENV") != "production"
+                 and situacao_kms_aws() == "CONFIGURACAO_OIDC_DETECTADA_NAO_VERIFICADA"))
     )
 
 
 def criar_provedor_kms_empresa(empresa_id):
     if lambda_configurado(empresa_id):
         return criar_provedor_kms_via_lambda(empresa_id)
+    if os.getenv("SMARTTEC_ENV") == "production":
+        raise CofreIndisponivel("Cofre de producao nao configurado.")
     return criar_provedor_kms_staging()
 
 

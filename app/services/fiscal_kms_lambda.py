@@ -1,4 +1,4 @@
-"""Acesso ao KMS por Lambda privado no Render Hobby, apenas em staging."""
+"""Acesso ao KMS por Lambda privado no Render Hobby, com habilitacao separada por ambiente."""
 from base64 import b64decode, b64encode
 import json
 import os
@@ -12,15 +12,27 @@ FUNCAO = re.compile(r"arn:aws:lambda:us-east-2:([0-9]{12}):function:[A-Za-z0-9_-
 
 def _config(empresa_id):
     ambiente = os.environ
-    if (ambiente.get("SMARTTEC_ENV") != "staging"
-        or ambiente.get("SMARTTEC_AUTH_MODE") != "authenticated"
-        or ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_ENABLED") != "1"
-        or type(empresa_id) is not int or empresa_id <= 0
-        or ambiente.get("SMARTTEC_FISCAL_SEFAZ_SP_EMPRESA_ID") != str(empresa_id)):
+    modo = ambiente.get("SMARTTEC_ENV")
+    if (ambiente.get("SMARTTEC_AUTH_MODE") != "authenticated"
+        or type(empresa_id) is not int or empresa_id <= 0):
+        return None
+    if modo == "staging":
+        if (ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_ENABLED") != "1"
+            or ambiente.get("SMARTTEC_FISCAL_SEFAZ_SP_EMPRESA_ID") != str(empresa_id)):
+            return None
+    elif modo == "production":
+        if (ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_PRODUCAO") != "1"
+            or ambiente.get("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") != str(empresa_id)
+            or ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_ARN", "").split(":")[-1]
+                != "smarttec-fiscal-a1-producao-cofre"):
+            return None
+    else:
         return None
     chave = KEY_ARN.fullmatch(ambiente.get("SMARTTEC_FISCAL_A1_KMS_KEY_ARN", ""))
     funcao = FUNCAO.fullmatch(ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_ARN", ""))
     if not chave or not funcao or chave.group(1) != "us-east-2" or chave.group(2) != funcao.group(1):
+        return None
+    if modo == "staging" and funcao.group(0).endswith(":smarttec-fiscal-a1-producao-cofre"):
         return None
     acesso = ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_ACCESS_KEY_ID")
     segredo = ambiente.get("SMARTTEC_FISCAL_A1_LAMBDA_SECRET_ACCESS_KEY")
@@ -41,7 +53,7 @@ class ClienteKmsViaLambda:
 
     def _invocar(self, operacao, conteudo, contexto):
         if contexto.get("smarttec:empresa_id") != self.empresa_id:
-            raise CofreIndisponivel("Empresa divergente do cofre em homologação.")
+            raise CofreIndisponivel("Empresa divergente do cofre fiscal.")
         retorno = self.cliente.invoke(
             FunctionName=self.funcao, InvocationType="RequestResponse",
             Payload=json.dumps({
@@ -52,7 +64,7 @@ class ClienteKmsViaLambda:
         with retorno["Payload"] as stream:
             resposta = stream.read(8193)
         if retorno.get("StatusCode") != 200 or retorno.get("FunctionError") or len(resposta) > 8192:
-            raise CofreIndisponivel("Resposta inválida do Lambda de homologação.")
+            raise CofreIndisponivel("Resposta inválida do Lambda fiscal.")
         dados = json.loads(resposta)
         return dados["key_id"], b64decode(dados["conteudo"], validate=True)
 
@@ -68,7 +80,7 @@ class ClienteKmsViaLambda:
 def criar_provedor_kms_via_lambda(empresa_id):
     config = _config(empresa_id)
     if config is None:
-        raise CofreIndisponivel("Lambda de homologação indisponível.")
+        raise CofreIndisponivel("Lambda fiscal indisponível.")
     chave, funcao, acesso, segredo = config
     import boto3
     from botocore.config import Config
