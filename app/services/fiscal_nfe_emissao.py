@@ -20,6 +20,7 @@ from app.services.fiscal_infra import (
 from app.services.fiscal_nfe_autorizacao_sp import (
     RetornoAutorizacaoInconclusivo, autorizar_homologacao_sp, consultar_homologacao_sp,
     montar_nfe_proc, montar_nfe_proc_consulta, _montar_requisicao, interpretar_consulta, interpretar_retorno,
+    _autorizar_sp, _consultar_sp,
 )
 from app.services.fiscal_sefaz_status_sp import _contexto_tls, consulta_status_disponivel
 
@@ -44,7 +45,8 @@ def _resumo(emissao):
               "protocolo": emissao.protocolo,
               "autorizado": emissao.status == "AUTORIZADA",
               "pode_reemitir": (
-                  emissao.status == "REJEITADA"
+                  emissao.ambiente == "HOMOLOGACAO"
+                  and emissao.status == "REJEITADA"
                   and emissao.codigo_sefaz in _REJEICOES_REEMITIR
               )}
     if emissao.status == "INCONCLUSIVA":
@@ -301,12 +303,16 @@ def consultar(db, tenant, documento_id):
 
 def _registrar(db, tenant, emissao_id, row, retorno, consulta):
     emissao = db.query(EmissaoFiscalDB).filter_by(id=emissao_id, empresa_id=row.empresa_id).with_for_update().one()
+    if emissao.ambiente != row.ambiente:
+        raise ValueError("Ambiente da emissão diverge do documento.")
     if emissao.status != "INCONCLUSIVA":
         return _resumo(emissao)
     codigo = retorno.status if consulta else retorno.status_nfe or retorno.status_lote
     motivo = retorno.motivo if consulta else retorno.motivo_nfe or retorno.motivo_lote
     if retorno.autorizada:
-        proc = (montar_nfe_proc_consulta if consulta else montar_nfe_proc)(row.xml_assinado, retorno.xml_resposta)
+        montar = montar_nfe_proc_consulta if consulta else montar_nfe_proc
+        proc = (montar(row.xml_assinado, retorno.xml_resposta, tp_amb="1")
+                if row.ambiente == "PRODUCAO" else montar(row.xml_assinado, retorno.xml_resposta))
         if validar_xsd(proc, processado=True) != row.schema_hash:
             raise ValueError("Schema mudou após assinatura. Resultado não pode ser confirmado.")
         emissao.status, emissao.protocolo, emissao.xml_autorizado = "AUTORIZADA", retorno.protocolo, proc
@@ -316,6 +322,101 @@ def _registrar(db, tenant, emissao_id, row, retorno, consulta):
     ) or (consulta and retorno.status in {"301", "302"}):
         emissao.status = "REJEITADA"
     emissao.codigo_sefaz, emissao.motivo_sefaz, emissao.resposta_xml = codigo, motivo, retorno.xml_resposta
-    auditar(db, tenant, "RETORNO_HOMOLOGACAO", {"codigo": codigo, "status": emissao.status}, row.id)
+    auditar(db, tenant, "RETORNO_PRODUCAO" if row.ambiente == "PRODUCAO" else "RETORNO_HOMOLOGACAO", {"codigo": codigo, "status": emissao.status}, row.id)
     db.commit()
     return _resumo(emissao)
+
+
+
+def _preparar_producao(db, tenant, documento_id, *, consulta=False):
+    from app.tenant.context import TenantOrigin
+    from app.services.fiscal_kms_lambda import lambda_configurado
+    from lxml import etree
+
+    # Consulta continua acessivel apos desligar o envio, sem liberar reenvio.
+    if (os.getenv("SMARTTEC_ENV") != "production"
+            or os.getenv("SMARTTEC_AUTH_MODE") != "authenticated"
+            or tenant.origem is not TenantOrigin.AUTHENTICATION
+            or os.getenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") != str(tenant.empresa_id)
+            or not lambda_configurado(tenant.empresa_id)
+            or os.getenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA" if consulta else "SMARTTEC_FISCAL_PRODUCAO_ENVIO") != "1"):
+        raise InfraFiscalIndisponivel("Operação fiscal de produção não habilitada.")
+    _exigir_tabela(db)
+    row = fiscal_documentos.documento(db, tenant, documento_id, bloquear=True)
+    if (row.tipo != "NFE" or row.modelo != "55" or row.ambiente != "PRODUCAO"
+            or row.status != "ASSINADO" or not row.xml_assinado or not row.xml):
+        raise ValueError("Operação exige NF-e assinada em produção.")
+    est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
+    fiscal_documentos._exigir_cofre_producao(db, row, est)
+    _, chave = _montar_requisicao(bytes(row.xml_assinado), str(row.id), tp_amb="1")
+    if chave != row.chave:
+        raise ValueError("Chave do XML assinado diverge do documento.")
+    # A consulta nao requer nova aprovacao nem venda inalterada: deve permitir
+    # reconciliar o resultado de uma tentativa ja registrada.
+    if not consulta:
+        fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml))
+        if sha256(bytes(row.xml_assinado)).hexdigest() != os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256"):
+            raise ValueError("XML assinado de produção não autorizado para envio.")
+        original = ler_xml(bytes(row.xml))[0]
+        assinado = ler_xml(bytes(row.xml_assinado))[0]
+        if etree.tostring(original, method="c14n", exclusive=True) != etree.tostring(assinado, method="c14n", exclusive=True):
+            raise ValueError("Conteúdo assinado diverge do XML revisado.")
+        if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
+            raise ValueError("Configuração fiscal alterada após a assinatura.")
+        atual = fiscal_service.preparar_venda(
+            db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
+            destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
+            revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
+        ).model_dump(mode="json")
+        if atual != row.snapshot["venda"]:
+            raise ValueError("Venda ou cadastros alterados após a assinatura.")
+    return row, est
+
+
+def transmitir_producao(db, tenant, documento_id):
+    row, est = _preparar_producao(db, tenant, documento_id)
+    anterior = db.query(EmissaoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+    if anterior:
+        return {**_resumo(anterior), "aviso": "Tentativa já registrada; consulte a chave. Não retransmita."}
+    if db.query(EmissaoFiscalDB.id).filter_by(
+            empresa_id=row.empresa_id, pedido_id=row.pedido_id, ambiente="PRODUCAO").first():
+        raise ValueError("Venda já possui tentativa fiscal de produção. Não retransmita.")
+    contexto = _contexto(db, tenant, row, est)
+    emissao = EmissaoFiscalDB(empresa_id=row.empresa_id, documento_id=row.id,
+                              pedido_id=row.pedido_id, ambiente="PRODUCAO", status="INCONCLUSIVA")
+    db.add(emissao)
+    db.flush()
+    auditar(db, tenant, "EMISSAO_PRODUCAO_INICIADA", {
+        "chave": row.chave, "xml_sha256": sha256(bytes(row.xml_assinado)).hexdigest(),
+    }, row.id)
+    xml_assinado, lote, emissao_id = bytes(row.xml_assinado), str(row.id), emissao.id
+    db.commit()  # tentativa imutavel persistida antes da rede
+    try:
+        retorno = _autorizar_sp(xml_assinado, lote, contexto, tp_amb="1")
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Retorno inconclusivo. Consulte a chave; não retransmita."}
+    return _registrar(db, tenant, emissao_id, row, retorno, consulta=False)
+
+
+def consultar_producao(db, tenant, documento_id):
+    row, est = _preparar_producao(db, tenant, documento_id, consulta=True)
+    emissao = db.query(EmissaoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, documento_id=row.id, ambiente="PRODUCAO").with_for_update().one_or_none()
+    if emissao is None:
+        raise ValueError("Não existe tentativa de emissão de produção para este documento.")
+    if emissao.status != "INCONCLUSIVA":
+        return _resumo(emissao)
+    contexto = _contexto(db, tenant, row, est)
+    try:
+        retorno = _consultar_sp(row.chave, contexto, tp_amb="1")
+    except RetornoAutorizacaoInconclusivo:
+        return {**_resumo(emissao), "aviso": "Consulta inconclusiva. Não retransmita."}
+    # Nunca reclassificar uma rejeicao nem reenviar por causa de 217.
+    if not retorno.autorizada and retorno.status not in {"301", "302"} and emissao.codigo_sefaz:
+        auditar(db, tenant, "CONSULTA_PRODUCAO_SEM_CONCLUSAO", {
+            "codigo": retorno.status, "resposta_sha256": sha256(retorno.xml_resposta).hexdigest(),
+        }, row.id)
+        db.commit()
+        return {**_resumo(emissao), "aviso": "Consulta não conclusiva. Retorno anterior preservado. Não retransmita."}
+    return _registrar(db, tenant, emissao.id, row, retorno, consulta=True)

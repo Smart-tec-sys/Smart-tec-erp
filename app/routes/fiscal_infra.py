@@ -225,6 +225,16 @@ def recuperar_217_homologacao(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_nfe_emissao.recuperar_217(db, tenant, documento_id))
 
 
+@router.post("/infra/documentos/{documento_id}/emitir-producao")
+def emitir_producao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.transmitir_producao(db, tenant, documento_id))
+
+
+@router.post("/infra/documentos/{documento_id}/consultar-producao")
+def consultar_producao(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.consultar_producao(db, tenant, documento_id))
+
+
 @router.get("/infra/documentos/{documento_id}/xml-autorizado")
 def xml_autorizado(documento_id: int, db: Db, tenant: Tenant):
     def obter():
@@ -237,7 +247,7 @@ def xml_autorizado(documento_id: int, db: Db, tenant: Tenant):
             raise ValueError("Não há XML autorizado para este documento.")
         return Response(emissao.xml_autorizado, media_type="application/xml", headers={
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'attachment; filename="nfe-{row.id}-homologacao-autorizada.xml"',
+            "Content-Disposition": f'attachment; filename="nfe-{row.id}-{row.ambiente.lower()}-autorizada.xml"',
         })
     return executar(db, tenant, obter)
 
@@ -257,9 +267,10 @@ def xml(documento_id: int, db: Db, tenant: Tenant):
 @router.get("/infra/documentos/{documento_id}/danfe")
 def danfe(documento_id: int, db: Db, tenant: Tenant):
     def obter():
+        row = fiscal_documentos.documento(db, tenant, documento_id)
         pdf = fiscal_nfe_danfe.gerar(db, tenant, documento_id)
         return Response(pdf, media_type="application/pdf", headers={
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'attachment; filename="danfe-{documento_id}-homologacao.pdf"',
+            "Content-Disposition": f'attachment; filename="danfe-{documento_id}-{row.ambiente.lower()}.pdf"',
         })
     return executar(db, tenant, obter)

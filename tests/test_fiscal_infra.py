@@ -1408,6 +1408,56 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
     from app.models.fiscal import EmissaoFiscalDB
     assert db.query(EmissaoFiscalDB).count() == 0
 
+    # Transporte de producao totalmente simulado; assinatura e XSD reais de ensaio.
+    db.commit()
+    row = db.get(DocumentoFiscalDB, nova["id"])
+    monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO", raising=False)
+    monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA", raising=False)
+    monkeypatch.setattr(fiscal_nfe_emissao, "_contexto_tls", lambda *_: object())
+    monkeypatch.setattr(fiscal_nfe_emissao, "abrir_certificado_kms_empresa", lambda *_: (a1[0], "senha-sintetica"))
+    emitir = f"/fiscal/infra/documentos/{row.id}/emitir-producao"
+    consultar = f"/fiscal/infra/documentos/{row.id}/consultar-producao"
+    with patch.object(fiscal_nfe_emissao, "_autorizar_sp", side_effect=RetornoAutorizacaoInconclusivo("timeout")) as enviar:
+        assert client.post(emitir).status_code == 503
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO", "1")
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", "a" * 64)
+        assert client.post(emitir).status_code == 409
+        enviar.assert_not_called()
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", hashlib.sha256(bytes(row.xml_assinado)).hexdigest())
+        resultado = client.post(emitir)
+        assert resultado.status_code == 200, resultado.text
+        assert resultado.json()["status"] == "INCONCLUSIVA"
+        assert client.post(emitir).json()["status"] == "INCONCLUSIVA"
+        enviar.assert_called_once()
+        assert enviar.call_args.kwargs == {"tp_amb": "1"}
+        assert client.post(consultar).status_code == 503
+        monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO")
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_CONSULTA", "1")
+        resposta = f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+        <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>1</tpAmb><cStat>217</cStat>
+        <xMotivo>NF-e nao localizada</xMotivo><chNFe>{row.chave}</chNFe></retConsSitNFe></Body></Envelope>""".encode()
+        with patch.object(fiscal_nfe_emissao, "_consultar_sp", return_value=interpretar_consulta(resposta, row.chave, tp_amb="1")) as consultar_mock:
+            assert client.post(consultar).json()["codigo_sefaz"] == "217"
+            consultar_mock.assert_called_once()
+            assert consultar_mock.call_args.kwargs == {"tp_amb": "1"}
+        assert client.post(f"/fiscal/infra/documentos/{row.id}/recuperar-217-homologacao").status_code in (409, 503)
+        enviar.assert_called_once()
+        digest = fiscal_crypto.ler_xml(row.xml_assinado).findtext("ds:Signature/ds:SignedInfo/ds:Reference/ds:DigestValue", namespaces={"ds": fiscal_crypto.DS_NS})
+        resposta = f"""<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+        <retConsSitNFe xmlns="{fiscal_crypto.NFE_NS}"><tpAmb>1</tpAmb><cStat>100</cStat>
+        <xMotivo>Autorizado o uso da NF-e</xMotivo><chNFe>{row.chave}</chNFe>
+        <protNFe versao="4.00"><infProt><tpAmb>1</tpAmb><verAplic>SP_TESTE</verAplic>
+        <chNFe>{row.chave}</chNFe><dhRecbto>2026-12-15T10:00:00-03:00</dhRecbto>
+        <nProt>135261000000001</nProt><digVal>{digest}</digVal><cStat>100</cStat>
+        <xMotivo>Autorizado o uso da NF-e</xMotivo></infProt></protNFe></retConsSitNFe></Body></Envelope>""".encode()
+        with patch.object(fiscal_nfe_emissao, "_consultar_sp", return_value=interpretar_consulta(resposta, row.chave, tp_amb="1")):
+            resultado = client.post(consultar)
+            assert resultado.status_code == 200, resultado.text
+            assert resultado.json()["status"] == "AUTORIZADA"
+        assert client.get(f"/fiscal/infra/documentos/{row.id}/xml-autorizado").status_code == 200
+        assert client.get(f"/fiscal/infra/documentos/{row.id}/danfe").status_code == 200
+        enviar.assert_called_once()
+
 
 @pytest.mark.parametrize("ambiente,ambiente_emissao,amb_xml,amb_prot,ok", [
     ("HOMOLOGACAO", "HOMOLOGACAO", "2", "2", True),
