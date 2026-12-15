@@ -158,7 +158,7 @@ class EmissaoFiscalDB(Base):
         Index("uq_fiscal_emissao_venda_ativa", "empresa_id", "pedido_id", "ambiente", unique=True,
               postgresql_where=text("status IN ('INCONCLUSIVA','AUTORIZADA')"),
               sqlite_where=text("status IN ('INCONCLUSIVA','AUTORIZADA')")),
-        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_fiscal_emissao_homologacao"),
+        CheckConstraint("ambiente IN ('HOMOLOGACAO','PRODUCAO')", name="ck_fiscal_emissao_ambientes"),
         CheckConstraint("status IN ('INCONCLUSIVA','REJEITADA','AUTORIZADA')", name="ck_fiscal_emissao_status"),
     )
     id = Column(Integer, primary_key=True)

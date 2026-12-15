@@ -1,4 +1,4 @@
-"""DANFE de homologação a partir do XML autorizado persistido."""
+"""DANFE a partir do XML autorizado persistido, com ambiente conferido."""
 from brazilfiscalreport.danfe import Danfe
 from lxml import etree
 
@@ -15,6 +15,10 @@ def gerar(db, tenant, documento_id):
     ).one_or_none()
     if emissao is None or not emissao.xml_autorizado or not emissao.protocolo:
         raise ValueError("Não há XML autorizado para gerar o DANFE.")
+    ambientes = {"HOMOLOGACAO": "2", "PRODUCAO": "1"}
+    tp_amb = ambientes.get(row.ambiente)
+    if tp_amb is None or emissao.ambiente != row.ambiente:
+        raise ValueError("Ambiente do DANFE diverge da emissão registrada.")
     xml = bytes(emissao.xml_autorizado)
     if validar_xsd(xml, processado=True) != row.schema_hash:
         raise ValueError("Schema mudou após a autorização; DANFE bloqueado.")
@@ -30,6 +34,7 @@ def gerar(db, tenant, documento_id):
             or protocolo.findtext("n:chNFe", namespaces=ns) != row.chave
             or protocolo.findtext("n:nProt", namespaces=ns) != emissao.protocolo
             or protocolo.findtext("n:cStat", namespaces=ns) != "100"
-            or protocolo.findtext("n:tpAmb", namespaces=ns) != "2"):
+            or info.findtext("n:ide/n:tpAmb", namespaces=ns) != tp_amb
+            or protocolo.findtext("n:tpAmb", namespaces=ns) != tp_amb):
         raise ValueError("XML autorizado diverge da emissão registrada.")
     return bytes(Danfe(xml=xml.decode("utf-8")).output())

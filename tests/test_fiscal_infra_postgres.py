@@ -131,7 +131,7 @@ def seed(conn):
     conn.commit()
 
 
-def criar_documento_assinado(conn, idempotencia, numero, reemitido_de=None):
+def criar_documento_assinado(conn, idempotencia, numero, reemitido_de=None, ambiente="HOMOLOGACAO"):
     snapshot = {"venda": {}, "estabelecimento": {}, "reemissao": None}
     if reemitido_de is not None:
         snapshot["reemissao"] = {
@@ -143,9 +143,9 @@ def criar_documento_assinado(conn, idempotencia, numero, reemitido_de=None):
             INSERT INTO fiscal_documentos(
               empresa_id,estabelecimento_id,pedido_id,usuario_id,idempotencia,requisicao_hash,
               snapshot,tipo,modelo,ambiente,serie,reemitido_de_documento_id)
-            VALUES(1,1,1,1,%s,repeat('a',64),%s::json,'NFE','55','HOMOLOGACAO',1,%s)
+            VALUES(1,1,1,1,%s,repeat('a',64),%s::json,'NFE','55',%s,1,%s)
             RETURNING id
-        """, (idempotencia, json.dumps(snapshot), reemitido_de))
+        """, (idempotencia, json.dumps(snapshot), ambiente, reemitido_de))
         documento_id = c.fetchone()[0]
         c.execute("""
             UPDATE fiscal_documentos SET status='VALIDADO',numero=%s,
@@ -429,3 +429,45 @@ def test_ncm_importacao_oficial_integrada(pg, monkeypatch):
     finally:
         db.rollback()
         db.close()
+
+
+def test_emissao_ambientes_separados(pg):
+    """DDL e invariantes no schema descartavel, sem certificado ou SEFAZ."""
+    conn, _ = pg
+    seed(conn)
+    with conn.cursor() as c:
+        c.execute(migration_arquivo("20261215_fiscal_emissao_ambientes_up.sql"))
+        c.execute("""INSERT INTO fiscal_numeracoes(id,empresa_id,estabelecimento_id,ambiente,modelo,serie,proximo_numero)
+                     VALUES(2,1,1,'PRODUCAO','55',1,47)""")
+    conn.commit()
+    hom = criar_documento_assinado(conn, "teste-ambiente-homologacao", 1)
+    prod = criar_documento_assinado(conn, "teste-ambiente-producao", 47, ambiente="PRODUCAO")
+    duplicado = criar_documento_assinado(conn, "teste-ambiente-duplicado", 48, ambiente="PRODUCAO")
+    with pytest.raises(psycopg2.Error):
+        with conn.cursor() as c:
+            c.execute("""INSERT INTO fiscal_emissoes(empresa_id,documento_id,pedido_id,ambiente,status)
+                         VALUES(1,%s,1,'PRODUCAO','INCONCLUSIVA')""", (hom,))
+    conn.rollback()
+    with conn.cursor() as c:
+        for doc, amb in [(hom, "HOMOLOGACAO"), (prod, "PRODUCAO")]:
+            c.execute("""INSERT INTO fiscal_emissoes(empresa_id,documento_id,pedido_id,ambiente,status)
+                         VALUES(1,%s,1,%s,'INCONCLUSIVA')""", (doc, amb))
+    conn.commit()
+    for consulta, args in [
+        ("""INSERT INTO fiscal_emissoes(empresa_id,documento_id,pedido_id,ambiente,status)
+             VALUES(1,%s,1,'PRODUCAO','INCONCLUSIVA')""", (duplicado,)),
+        ("UPDATE fiscal_emissoes SET ambiente='HOMOLOGACAO' WHERE documento_id=%s", (prod,)),
+        ("UPDATE fiscal_emissoes SET status='AUTORIZADA',codigo_sefaz='100' WHERE documento_id=%s", (prod,)),
+        ("DELETE FROM fiscal_emissoes WHERE documento_id=%s", (prod,)),
+    ]:
+        with pytest.raises(psycopg2.Error):
+            with conn.cursor() as c:
+                c.execute(consulta, args)
+        conn.rollback()
+    with conn.cursor() as c:
+        c.execute("UPDATE fiscal_emissoes SET codigo_sefaz='1234' WHERE documento_id=%s", (prod,))
+        c.execute("SELECT ambiente,proximo_numero FROM fiscal_numeracoes ORDER BY ambiente")
+        assert c.fetchall() == [("HOMOLOGACAO", 1), ("PRODUCAO", 47)]
+        c.execute("SELECT count(*) FROM fiscal_emissoes")
+        assert c.fetchone()[0] == 2
+    conn.rollback()

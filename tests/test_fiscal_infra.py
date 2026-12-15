@@ -1377,3 +1377,47 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
         fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
     assert db.get(DocumentoFiscalDB, nova["id"]).numero is None
     assert db.query(NumeracaoFiscalDB).filter_by(ambiente="HOMOLOGACAO").one().proximo_numero == 1
+
+
+@pytest.mark.parametrize("ambiente,ambiente_emissao,amb_xml,amb_prot,ok", [
+    ("HOMOLOGACAO", "HOMOLOGACAO", "2", "2", True),
+    ("PRODUCAO", "PRODUCAO", "1", "1", True),
+    ("PRODUCAO", "HOMOLOGACAO", "1", "1", False),
+    ("PRODUCAO", "PRODUCAO", "2", "1", False),
+    ("PRODUCAO", "PRODUCAO", "1", "2", False),
+    ("HOMOLOGACAO", "HOMOLOGACAO", "1", "1", False),
+    ("DESCONHECIDO", "DESCONHECIDO", "1", "1", False),
+])
+def test_danfe_ambientes_conferidos(ambiente, ambiente_emissao, amb_xml, amb_prot, ok, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.services import fiscal_nfe_danfe as svc
+    chave = "1" * 44
+    ns = svc.NFE_NS
+    # Dados sintéticos. Validação XSD e renderizador simulados neste teste;
+    # o teste de fluxo existente continua verificando XSD e PDF reais.
+    nota = (f'<NFe xmlns="{ns}"><infNFe Id="NFe{chave}"><ide>'
+            f'<tpAmb>{amb_xml}</tpAmb></ide></infNFe></NFe>')
+    protocolo = "135261000000001"
+    proc = (f'<nfeProc xmlns="{ns}">{nota}<protNFe><infProt>'
+            f'<tpAmb>{amb_prot}</tpAmb><chNFe>{chave}</chNFe><nProt>{protocolo}</nProt>'
+            '<cStat>100</cStat></infProt></protNFe></nfeProc>')
+    row = SimpleNamespace(id=1, empresa_id=1, ambiente=ambiente, chave=chave,
+                          schema_hash="teste", xml_assinado=nota.encode())
+    emissao = SimpleNamespace(ambiente=ambiente_emissao, protocolo=protocolo,
+                              xml_autorizado=proc.encode())
+    db = Mock()
+    db.query.return_value.filter_by.return_value.one_or_none.return_value = emissao
+    monkeypatch.setattr(svc.fiscal_documentos, "documento", lambda *a: row)
+    monkeypatch.setattr(svc.fiscal_nfe_emissao, "_exigir_tabela", lambda *a: None)
+    monkeypatch.setattr(svc, "validar_xsd", lambda *a, **kw: "teste")
+    renderer = Mock()
+    renderer.return_value.output.return_value = b"%PDF-sintetico"
+    monkeypatch.setattr(svc, "Danfe", renderer)
+    if ok:
+        assert svc.gerar(db, object(), 1) == b"%PDF-sintetico"
+        renderer.assert_called_once()
+    else:
+        with pytest.raises(ValueError):
+            svc.gerar(db, object(), 1)
+        renderer.assert_not_called()
