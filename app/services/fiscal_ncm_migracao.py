@@ -148,6 +148,54 @@ def main():
                 if cur.fetchone()[0] != 1:
                     raise RuntimeError("Trigger de protecao fiscal ausente ou alterado.")
 
+                # Segunda protecao: criacao da revisao vinculada. Mesma transacao.
+                original_reemissao = pasta / "20261211_fiscal_nfe_reemissao_up.sql"
+                migracao_reemissao = pasta / "20261214_fiscal_reemissao_391_up.sql"
+                corpo_reemissao_original = corpo_funcao(original_reemissao)
+                corpo_reemissao_novo = corpo_funcao(migracao_reemissao)
+                cur.execute("""
+                    SELECT p.prosrc FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.proname = 'fiscal_proteger_reemissao'
+                      AND p.pronargs = 0 AND p.prorettype = 'trigger'::regtype
+                """)
+                funcoes = cur.fetchall()
+                if len(funcoes) != 1:
+                    raise RuntimeError("Funcao de protecao de reemissao ausente ou ambigua.")
+                instalado = funcoes[0][0].strip()
+                if normalizar_corpo(instalado) == normalizar_corpo(corpo_reemissao_original):
+                    cur.execute(migracao_reemissao.read_text(encoding="utf-8"))
+                    print("MIGRACAO REEMISSAO 391 APLICADA", flush=True)
+                elif normalizar_corpo(instalado) == normalizar_corpo(corpo_reemissao_novo):
+                    print("MIGRACAO REEMISSAO 391 JA INSTALADA", flush=True)
+                else:
+                    import difflib
+                    for linha in list(difflib.unified_diff(
+                        corpo_reemissao_original.splitlines(), instalado.splitlines(),
+                        fromfile="repositorio", tofile="instalado", n=2, lineterm="",
+                    ))[:100]:
+                        print("REEMISSAO 391 DIFF " + linha[:400], flush=True)
+                    raise RuntimeError("Protecao de reemissao inesperada. Migracao bloqueada.")
+                cur.execute("""
+                    SELECT count(*) FROM pg_trigger
+                    WHERE tgrelid = 'public.fiscal_documentos'::regclass
+                      AND tgname = 'fiscal_documento_reemissao_imutavel'
+                      AND tgenabled IN ('O', 'A') AND tgtype = 23
+                      AND tgfoid = 'public.fiscal_proteger_reemissao()'::regprocedure
+                """)
+                if cur.fetchone()[0] != 1:
+                    raise RuntimeError("Trigger de reemissao ausente ou alterado.")
+                cur.execute("""
+                    SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                    WHERE i.indrelid = 'public.fiscal_documentos'::regclass
+                      AND c.relname = 'uq_fiscal_doc_reemissao'
+                      AND i.indisunique AND i.indisvalid AND i.indisready
+                      AND pg_get_expr(i.indpred, i.indrelid) = '(reemitido_de_documento_id IS NOT NULL)'
+                """)
+                if cur.fetchone()[0] != 1:
+                    raise RuntimeError("Indice unico de reemissao ausente ou alterado.")
+
+        print("MIGRACAO REEMISSAO 391 CONFIRMADA", flush=True)
         print("MIGRACAO PROTECAO 391 CONFIRMADA", flush=True)
         print("MIGRACAO NCM CONFIRMADA", flush=True)
         print("MIGRACAO CLASSIFICACOES CONFIRMADA", flush=True)
