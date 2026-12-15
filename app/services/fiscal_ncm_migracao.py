@@ -39,6 +39,9 @@ def main():
     def corpo_funcao(arquivo):
         return arquivo.read_text(encoding="utf-8").split("AS $$", 1)[1].split("$$;", 1)[0].strip()
 
+    def normalizar_corpo(corpo):
+        return tuple(linha.strip() for linha in corpo.strip().splitlines())
+
     original_emissao = pasta / "20261210_fiscal_emissao_homologacao_up.sql"
     migracao_391 = pasta / "20261214_fiscal_rejeicao_391_up.sql"
     corpo_original = corpo_funcao(original_emissao)
@@ -119,12 +122,21 @@ def main():
                 if len(funcoes) != 1:
                     raise RuntimeError("Funcao de protecao fiscal ausente ou ambigua.")
                 instalado = funcoes[0][0].strip()
-                if instalado == corpo_original:
+                if normalizar_corpo(instalado) == normalizar_corpo(corpo_original):
                     cur.execute(migracao_391.read_text(encoding="utf-8"))
                     print("MIGRACAO PROTECAO 391 APLICADA", flush=True)
-                elif instalado == corpo_391:
+                elif normalizar_corpo(instalado) == normalizar_corpo(corpo_391):
                     print("MIGRACAO PROTECAO 391 JA INSTALADA", flush=True)
                 else:
+                    # Diagnostico somente do codigo da funcao, nao de registros fiscais.
+                    import difflib
+                    import hashlib
+                    print("PROTECAO 391 DIAGNOSTICO sha256=" + hashlib.sha256(instalado.encode()).hexdigest(), flush=True)
+                    for linha in list(difflib.unified_diff(
+                        corpo_original.splitlines(), instalado.splitlines(),
+                        fromfile="repositorio", tofile="instalado", n=2, lineterm="",
+                    ))[:100]:
+                        print("PROTECAO 391 DIFF " + linha[:400], flush=True)
                     raise RuntimeError("Protecao fiscal inesperada. Migracao 391 bloqueada.")
                 cur.execute("""
                     SELECT count(*) FROM pg_trigger
