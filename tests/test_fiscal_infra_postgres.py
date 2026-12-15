@@ -471,3 +471,24 @@ def test_emissao_ambientes_separados(pg):
         c.execute("SELECT count(*) FROM fiscal_emissoes")
         assert c.fetchone()[0] == 2
     conn.rollback()
+
+
+
+def test_instalador_producao_transacional_e_idempotente(pg):
+    from app.services import fiscal_producao_migracao as mig
+    conn, schema = pg
+    with conn.cursor() as c:
+        c.execute(reemissao_migration("down"))
+        c.execute(emissao_migration("down"))
+        assert mig.inspecionar(c, schema) == "PENDENTE"
+        assert mig.instalar(c, schema) == "APLICADA"
+        assert mig.inspecionar(c, schema) == "INSTALADA"
+        assert mig.instalar(c, schema) == "JA_INSTALADA"
+    # Reverte toda a instalacao: estrutura original do fixture deve voltar.
+    conn.rollback()
+    with conn.cursor() as c:
+        c.execute("SELECT to_regclass(%s)", (schema + ".fiscal_ncm_contextos",))
+        assert c.fetchone()[0] is None
+        with pytest.raises(RuntimeError, match="parcial"):
+            mig.inspecionar(c, schema)
+    conn.rollback()
