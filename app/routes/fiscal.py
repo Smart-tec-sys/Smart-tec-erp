@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.fiscal import PreparacaoFiscal, TipoDocumentoFiscal
+from app.schemas.fiscal_infra import PrepararVendaFiscalInput
 from app.services import fiscal_infra, fiscal_service
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
@@ -49,4 +50,21 @@ def preparar(
         db, pedido_id, tipo_documento, tenant,
         estabelecimento_fiscal=fiscal_infra.estabelecimento(db, tenant, estabelecimento_id)
         if estabelecimento_id is not None else None,
+    ))
+
+
+@router.post("/vendas/{pedido_id}/preparacao", response_model=PreparacaoFiscal)
+def preparar_com_revisao(
+    pedido_id: Annotated[int, Path(gt=0)],
+    dados: PrepararVendaFiscalInput,
+    db: Session = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant),
+):
+    return _consultar(lambda: fiscal_service.preparar_venda(
+        db, pedido_id, dados.tipo_documento, tenant,
+        estabelecimento_fiscal=fiscal_infra.estabelecimento(
+            db, tenant, dados.estabelecimento_id,
+        ),
+        destinatario_fiscal=dados.destinatario_fiscal,
+        revisao_itens_servico=dados.revisao_itens_servico,
     ))

@@ -1,0 +1,17 @@
+{
+  "versao": "PL_010i_v1.02",
+  "origem": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=DPdtd5rxWgs=",
+  "pacote_sha256": "47816c411efac8b585e98d2f7526e9ccf30c96aa4824599f3684270adaf5f25b",
+  "principal": "nfe_v4.00.xsd",
+  "principal_assinado": "nfe_v4.00.xsd",
+  "principal_processado": "procNFe_v4.00.xsd",
+  "validacao_pre_assinatura": "assinatura_estrutural_temporaria",
+  "arquivos": {
+    "DFeTiposBasicos_v1.00.xsd": "e7e675cf0be2842487ed2b50da946f1acc1d9a527d981b6e47bc3f761af3e851",
+    "leiauteNFe_v4.00.xsd": "920eaf722fb4bf1dc807ae23629cc6dca2829a5db46661f635392a1e32cd44ea",
+    "nfe_v4.00.xsd": "adce3646c13ceb54922ec3142fc1dc45bd4fb839ac35ad583e86c733c07d27df",
+    "procNFe_v4.00.xsd": "972b54a3f61ff1fffac5ac24f654d31829ac596a57165895b078f2f6221102d4",
+    "tiposBasico_v4.00.xsd": "772619c85723e598840667ca66e7298a250442df47eeb94b397d2a333ce62047",
+    "xmldsig-core-schema_v1.01.xsd": "f56744a5f51c03f027de13f39f869307091781a9ef1d91b1ebe14719ce28e1ac"
+  }
+}

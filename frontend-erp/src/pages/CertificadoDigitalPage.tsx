@@ -1,3 +1,4 @@
+import { consultarStatusSefazSP } from '../services/fiscal'
 import { useEffect, useState } from 'react'
 import { useAuthSession } from '../components/AuthGate'
 import { setEmpresaId } from '../services/auth'
@@ -40,7 +41,21 @@ export function CertificadoDigitalPage() {
     </header>
     <section className="fiscal-v1-panel">
       <h2>Certificado A1</h2>
-      {laboratorioAtivo ? <FiscalA1Laboratorio /> : <>
+      {laboratorioAtivo ? <>
+        <p>Ambiente exclusivo de testes.</p>
+        {session?.empresas
+          .filter(empresa => empresa.id !== EMPRESA_LAB_A1)
+          .map(empresa => <button
+            key={empresa.id}
+            className="fiscal-v1-add"
+            type="button"
+            onClick={() => {
+              setEmpresaId(empresa.id)
+              window.location.reload()
+            }}
+          >Voltar à empresa #{empresa.id}</button>)}
+        <FiscalA1Laboratorio />
+      </> : <>
         {!podeGerenciar && <p>O proprietário ou administrador da empresa pode gerenciar o certificado.</p>}
         {podeGerenciar && !status && !erro && <p role="status">Consultando certificado…</p>}
         {podeGerenciar && erro && <p className="fiscal-v1-error" role="alert">{erro}</p>}
@@ -50,6 +65,24 @@ export function CertificadoDigitalPage() {
               importarArquivo={(arquivo, senha) => importarFiscalA1Empresa(arquivo, senha, status.empresa_id)}
             />
           : <p>A importação do certificado da empresa ainda não está disponível.</p>)}
+        {podeGerenciar && status?.certificado_armazenado && status.importacao_habilitada && <button
+          className="fiscal-v1-add"
+          type="button"
+          onClick={async (event) => {
+            const botao = event.currentTarget
+            botao.disabled = true
+            botao.textContent = 'Consultando SEFAZ...'
+            try {
+              const resposta = await consultarStatusSefazSP(status.empresa_id)
+              window.alert(`SEFAZ-SP - Homologação\nCódigo: ${resposta.cStat}\n${resposta.xMotivo}`)
+            } catch (erro) {
+              window.alert(erro instanceof Error ? erro.message : 'Falha na consulta SEFAZ.')
+            } finally {
+              botao.disabled = false
+              botao.textContent = 'Consultar SEFAZ'
+            }
+          }}
+        >Consultar SEFAZ</button>}
         {laboratorio && <button className="fiscal-v1-add" type="button" onClick={() => {
           setEmpresaId(laboratorio.id)
           window.location.reload()

@@ -16,6 +16,7 @@ from app.database import Base, get_db
 from app.models.cliente import ClienteDB
 from app.models.empresa import EmpresaDB
 from app.models.funcionario import FuncionarioDB  # noqa: F401
+from app.models.fiscal_produto import FiscalProdutoDB
 from app.models.pedido import PedidoDB, PedidoItemDB
 from app.models.produto import ProdutoDB
 from app.models.servico import ServicoDB
@@ -116,6 +117,50 @@ def test_ncm_nao_inventado_e_preco_descricao_negociados(fiscal):
     assert item["ncm"] is None
     assert "NCM_AUSENTE_OU_INVALIDO" in codigos(data)
     assert "TRIBUTACAO_ITEM_PENDENTE" in codigos(data)
+
+
+@pytest.mark.parametrize("origem_fiscal,origem_antiga,esperada", [
+    ("3", "1", "3"),
+    ("0", "1", "0"),
+    ("0", None, "0"),
+    (None, "2", "2"),
+    ("", "2", "2"),
+])
+def test_origem_efetiva_do_produto(fiscal, origem_fiscal, origem_antiga, esperada):
+    db, _, _, _, _ = fiscal
+    FiscalProdutoDB.__table__.create(db.bind)
+    db.get(ProdutoDB, 1).origem = origem_antiga
+    db.add(FiscalProdutoDB(empresa_id=1, produto_id=1, origem_mercadoria=origem_fiscal))
+    db.commit()
+
+    resposta = preparar(fiscal)
+    assert resposta.status_code == 200, resposta.text
+    dados = resposta.json()
+    assert dados["itens"][0]["origem"] == esperada
+    assert "ORIGEM_MERCADORIA" not in codigos(dados)
+
+
+def test_origem_antiga_usada_sem_cadastro_fiscal(fiscal):
+    db, _, _, _, _ = fiscal
+    FiscalProdutoDB.__table__.create(db.bind)
+    db.get(ProdutoDB, 1).origem = "0"
+    db.commit()
+
+    dados = preparar(fiscal).json()
+    assert dados["itens"][0]["origem"] == "0"
+    assert "ORIGEM_MERCADORIA" not in codigos(dados)
+
+
+def test_origem_fiscal_invalida_nao_e_mascarada_pelo_cadastro_antigo(fiscal):
+    db, _, _, _, _ = fiscal
+    FiscalProdutoDB.__table__.create(db.bind)
+    db.get(ProdutoDB, 1).origem = "1"
+    db.add(FiscalProdutoDB(empresa_id=1, produto_id=1, origem_mercadoria="9"))
+    db.commit()
+
+    resposta = preparar(fiscal)
+    assert resposta.status_code == 409
+    assert "origem_mercadoria" in resposta.json()["detail"]
 
 
 def test_perfil_central_complementa_fiscal_consultivo_sem_substituir_configuracao(fiscal):
@@ -285,7 +330,7 @@ def test_configuracao_por_empresa_nao_habilita_emissao(fiscal, tipo):
 
 def test_nao_ha_endpoints_de_gravacao_ou_transmissao(fiscal):
     client = fiscal[-1]
-    assert client.post("/fiscal/vendas/1/preparacao").status_code == 405
+    assert client.post("/fiscal/vendas/1/preparacao", json={}).status_code == 422
     for caminho in ["/transmitir", "/autorizar", "/numeracao", "/importar"]:
         assert client.post("/fiscal" + caminho, json={}).status_code == 404
     assert client.get("/fiscal/vendas/0/preparacao").status_code == 422

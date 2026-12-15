@@ -3,16 +3,17 @@ import base64
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from sqlalchemy import update
+from sqlalchemy import inspect, update
+from sqlalchemy.orm import object_session
 
 from app.models.fiscal import (
-    CertificadoFiscalDB, DocumentoFiscalDB, EstabelecimentoFiscalDB, EventoFiscalDB, NumeracaoFiscalDB,
+    CertificadoFiscalDB, DocumentoFiscalDB, EmissaoFiscalDB, EstabelecimentoFiscalDB, EventoFiscalDB, NumeracaoFiscalDB,
 )
 from app.models.pedido import PedidoDB
-from app.models.cliente import ClienteDB
 from app.schemas.fiscal import ConfiguracaoFiscal
 from app.services import fiscal_service
 from app.services.fiscal_crypto import (
@@ -21,6 +22,20 @@ from app.services.fiscal_crypto import (
 from app.services.fiscal_infra import (
     auditar, autorizar, contexto_certificado, estabelecimento, exigir_instalacao, hash_json,
 )
+
+
+def descricao_xml(texto):
+    """Normaliza tipografia para xProd sem alterar o snapshot comercial."""
+    if not isinstance(texto, str):
+        raise ValueError("Descrição fiscal ausente.")
+    descricao = unicodedata.normalize("NFC", texto).translate(str.maketrans({
+        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    }))
+    descricao = re.sub(r"\s+", " ", descricao).strip()
+    if not 1 <= len(descricao) <= 120 or not re.fullmatch(r"[!-ÿ](?:[ -ÿ]*[!-ÿ])?", descricao):
+        raise ValueError("Descrição fiscal incompatível com o leiaute NF-e; revise o item da venda.")
+    return descricao
 
 
 def _valor_xml(texto):
@@ -47,6 +62,12 @@ def configurar_numeracao(db, tenant, est_id, dados):
 
 
 def preparar(db, tenant, dados):
+    colunas_documento = {coluna["name"] for coluna in inspect(db.connection()).get_columns("fiscal_documentos")}
+    if "reemitido_de_documento_id" not in colunas_documento:
+        raise InfraFiscalIndisponivel("Migration de reemissão fiscal não instalada.")
+    tabelas = set(inspect(db.connection()).get_table_names())
+    if dados.reemitir_documento_id is not None and "fiscal_emissoes" not in tabelas:
+        raise InfraFiscalIndisponivel("Migration de emissão fiscal não instalada; reemissão bloqueada.")
     est = estabelecimento(db, tenant, dados.estabelecimento_id, bloquear=True)
     cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
     operacao = cfg.documentos.get(dados.tipo)
@@ -68,26 +89,93 @@ def preparar(db, tenant, dados):
         if dados.referencia_preparacao:
             consulta_atual = fiscal_service.preparar_venda(
                 db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
+                destinatario_fiscal=dados.destinatario_fiscal,
+                revisao_itens_servico=dados.revisao_itens_servico,
             )
             if consulta_atual.referencia_preparacao != dados.referencia_preparacao:
                 raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
         return resumo(anterior)
+    pedido = db.query(PedidoDB).filter_by(
+        id=dados.pedido_id, empresa_id=tenant.empresa_id,
+    ).one_or_none()
+    if pedido is None:
+        raise LookupError("Venda não encontrada para a empresa ativa.")
+    reemissao_origem = None
+    if dados.reemitir_documento_id is not None:
+        if not dados.fundamento_reemissao:
+            raise ValueError("Reemissão exige fundamentação da correção realizada.")
+        reemissao_origem = db.query(DocumentoFiscalDB).filter_by(
+            id=dados.reemitir_documento_id, empresa_id=tenant.empresa_id,
+        ).with_for_update().one_or_none()
+        if (reemissao_origem is None or reemissao_origem.pedido_id != dados.pedido_id
+                or reemissao_origem.estabelecimento_id != est.id
+                or reemissao_origem.tipo != dados.tipo
+                or reemissao_origem.ambiente != "HOMOLOGACAO"
+                or reemissao_origem.status != "ASSINADO"):
+            raise ValueError("Documento anterior não é compatível com esta reemissão.")
+        emissao_anterior = db.query(EmissaoFiscalDB).filter_by(
+            empresa_id=tenant.empresa_id, documento_id=reemissao_origem.id,
+        ).one_or_none()
+        if (emissao_anterior is None or emissao_anterior.status != "REJEITADA"
+                or emissao_anterior.codigo_sefaz not in {"297", "391"}
+                or emissao_anterior.protocolo or emissao_anterior.xml_autorizado):
+            raise ValueError("Somente rejeição corrigível confirmada (297 ou 391) pode iniciar reemissão nesta etapa.")
+        if emissao_anterior.codigo_sefaz == "391":
+            evento = db.query(EventoFiscalDB.id).filter_by(
+                empresa_id=tenant.empresa_id, documento_id=reemissao_origem.id,
+                acao="REJEICAO_391_CONFIRMADA",
+            ).first()
+            if evento is None:
+                raise ValueError("Rejeição 391 exige confirmação da consulta antes de reemitir.")
+        if db.query(DocumentoFiscalDB.id).filter_by(
+            empresa_id=tenant.empresa_id, reemitido_de_documento_id=reemissao_origem.id,
+        ).first():
+            raise ValueError("Já existe documento de reemissão para esta rejeição.")
+        pendente_ou_autorizada = db.query(EmissaoFiscalDB.id).filter(
+            EmissaoFiscalDB.empresa_id == tenant.empresa_id,
+            EmissaoFiscalDB.pedido_id == dados.pedido_id,
+            EmissaoFiscalDB.ambiente == "HOMOLOGACAO",
+            EmissaoFiscalDB.status.in_(("INCONCLUSIVA", "AUTORIZADA")),
+        ).first()
+        if pendente_ou_autorizada:
+            raise ValueError("Há emissão inconclusiva ou autorizada para a venda; consulte antes de reemitir.")
+    elif dados.fundamento_reemissao is not None:
+        raise ValueError("Fundamento de reemissão exige documento anterior.")
+    elif "fiscal_emissoes" in tabelas:
+        rejeicao_anterior = db.query(EmissaoFiscalDB.id).filter(
+            EmissaoFiscalDB.empresa_id == tenant.empresa_id,
+            EmissaoFiscalDB.pedido_id == dados.pedido_id,
+            EmissaoFiscalDB.ambiente == "HOMOLOGACAO",
+            EmissaoFiscalDB.status == "REJEITADA",
+        ).first()
+        if rejeicao_anterior:
+            raise ValueError("Venda rejeitada exige reemissão explícita vinculada ao documento anterior.")
     consulta = fiscal_service.preparar_venda(
         db, dados.pedido_id, dados.tipo, tenant, estabelecimento_fiscal=est,
+        destinatario_fiscal=dados.destinatario_fiscal,
+        revisao_itens_servico=dados.revisao_itens_servico,
     ).model_dump(mode="json")
     if dados.referencia_preparacao and consulta["referencia_preparacao"] != dados.referencia_preparacao:
         raise ValueError("A preparação consultiva mudou. Atualize a análise antes de salvar o documento.")
     row = DocumentoFiscalDB(
         empresa_id=tenant.empresa_id, estabelecimento_id=est.id, pedido_id=dados.pedido_id,
         usuario_id=int(tenant.user_id), idempotencia=dados.idempotencia, requisicao_hash=hash_req,
+        reemitido_de_documento_id=reemissao_origem.id if reemissao_origem else None,
         snapshot={"venda": consulta, "estabelecimento": {
             "cnpj": est.cnpj, "nome": est.nome, "configuracao": est.configuracao,
-        }},
+        }, "reemissao": ({
+            "documento_anterior_id": reemissao_origem.id,
+            "fundamento": dados.fundamento_reemissao,
+        } if reemissao_origem else None)},
         tipo=dados.tipo, modelo=modelo, ambiente=operacao.ambiente, serie=serie, status="PREPARADO",
     )
     db.add(row)
     db.flush()
-    auditar(db, tenant, "DOCUMENTO_PREPARADO", {"snapshot_hash": hash_json(row.snapshot)}, row.id)
+    auditar(db, tenant, "DOCUMENTO_PREPARADO", {
+        "snapshot_hash": hash_json(row.snapshot),
+        "reemitido_de_documento_id": row.reemitido_de_documento_id,
+        "fundamento_reemissao": dados.fundamento_reemissao,
+    }, row.id)
     return resumo(row)
 
 
@@ -104,11 +192,18 @@ def documento(db, tenant, documento_id, bloquear=False):
 
 
 def resumo(row):
+    status = row.status
+    db = object_session(row)
+    if status == "ASSINADO" and db is not None and "fiscal_emissoes" in inspect(db.connection()).get_table_names():
+        emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+        if emissao and emissao.status in ("AUTORIZADA", "REJEITADA"):
+            status = "AUTORIZADO" if emissao.status == "AUTORIZADA" else "REJEITADO"
     return {"id": row.id, "empresa_id": row.empresa_id, "estabelecimento_id": row.estabelecimento_id,
             "pedido_id": row.pedido_id, "tipo": row.tipo,
             "referencia_preparacao": row.snapshot["venda"]["referencia_preparacao"],
-            "status": row.status, "numero": row.numero, "serie": row.serie,
-            "ambiente": row.ambiente, "modelo": row.modelo, "autorizado": row.status == "AUTORIZADO",
+            "reemitido_de_documento_id": row.reemitido_de_documento_id,
+            "status": status, "numero": row.numero, "serie": row.serie,
+            "ambiente": row.ambiente, "modelo": row.modelo, "autorizado": status == "AUTORIZADO",
             "persistido": True, "transmissao_disponivel": False,
             "pendencias": row.snapshot["venda"]["pendencias"] if row.status == "PREPARADO" else [],
             "pendencias_preparacao": row.snapshot["venda"]["pendencias"]}
@@ -124,6 +219,8 @@ def validar(db, tenant, documento_id, revisao):
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
     atual = fiscal_service.preparar_venda(
         db, row.pedido_id, row.tipo, tenant, estabelecimento_fiscal=est,
+        destinatario_fiscal=row.snapshot["venda"].get("destinatario_fiscal"),
+        revisao_itens_servico=row.snapshot["venda"].get("revisao_itens_servico"),
     ).model_dump(mode="json")
     if atual != row.snapshot["venda"] or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
         raise ValueError("Venda ou configuração mudou. Prepare novo documento com outra chave idempotente.")
@@ -181,12 +278,14 @@ def validar(db, tenant, documento_id, revisao):
         raise ValueError("Campos de emissão divergem da chave de acesso.")
     if _valor_xml(texto("n:total/n:ICMSTot/n:vNF")) != Decimal(atual["total_comercial_venda"]):
         raise ValueError("Total fiscal diverge da venda. Rateios/acréscimos exigem conciliação explícita.")
-    pedido = db.query(PedidoDB).filter_by(id=row.pedido_id, empresa_id=row.empresa_id).one()
-    cliente = db.query(ClienteDB).filter_by(id=pedido.cliente_id, empresa_id=row.empresa_id).one_or_none()
-    if cliente is None or pedido.parceiro_id is not None:
+    destinatario_atual = fiscal_service.destinatario_para_emissao(
+        db, row.empresa_id, row.pedido_id, atual,
+    )
+    if destinatario_atual is None:
         raise ValueError("Destinatário fiscal exige definição explícita.")
     destinatario = info.xpath("n:dest/n:CNPJ|n:dest/n:CPF", namespaces=ns)
-    if len(destinatario) != 1 or destinatario[0].text != re.sub(r"\D", "", cliente.documento or ""):
+    if (len(destinatario) != 1 or
+            destinatario[0].text != re.sub(r"\D", "", destinatario_atual.get("documento") or "")):
         raise ValueError("XML diverge do destinatário fiscal da venda.")
     detalhes = info.findall(f"{{{NFE_NS}}}det")
     if len(detalhes) != len(atual["itens"]):
@@ -200,7 +299,7 @@ def validar(db, tenant, documento_id, revisao):
         produto_xml = det.find(f"{{{NFE_NS}}}prod")
         if produto_xml is None:
             raise ValueError("Produto fiscal ausente.")
-        for campo, esperado in [("xProd", item["descricao"]), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
+        for campo, esperado in [("xProd", descricao_xml(item["descricao"])), ("uCom", item["unidade"]), ("NCM", item["ncm"])]:
             if produto_xml.findtext(f"{{{NFE_NS}}}{campo}") != esperado:
                 raise ValueError("Descrição/unidade/NCM fiscal divergem da preparação.")
         tributo = tributos[item["item_id"]]
@@ -253,15 +352,24 @@ def assinar(db, tenant, documento_id):
     cert = db.query(CertificadoFiscalDB).filter_by(empresa_id=row.empresa_id,
                                                   estabelecimento_id=est.id).one_or_none()
     if cert is None:
-        raise ValueError("Certificado A1 ausente.")
-    pacote = json.loads(CofreFiscal().abrir(cert.envelope, contexto_certificado(est)))
-    assinador = AssinadorA1(base64.b64decode(pacote["pfx"], validate=True), pacote["senha"], est.cnpj)
+        from app.services.fiscal_infra import abrir_certificado_kms_empresa
+        pacote = abrir_certificado_kms_empresa(db, tenant, est)
+        if pacote is None:
+            raise ValueError("Certificado A1 ausente.")
+        pfx, senha = pacote
+        assinador = AssinadorA1(pfx, senha, est.cnpj)
+        from cryptography.hazmat.primitives import hashes
+        fingerprint = assinador.certificado.fingerprint(hashes.SHA256()).hex()
+    else:
+        pacote = json.loads(CofreFiscal().abrir(cert.envelope, contexto_certificado(est)))
+        assinador = AssinadorA1(base64.b64decode(pacote["pfx"], validate=True), pacote["senha"], est.cnpj)
+        fingerprint = cert.fingerprint
     if validar_xsd(row.xml) != row.schema_hash:
         raise ValueError("Pacote XSD mudou após a validação. Revisão necessária.")
     xml = assinador.assinar(row.xml, "NFe" + row.chave)
     validar_xsd(xml, assinado=True)
-    row.xml_assinado, row.certificado_fingerprint, row.status = xml, cert.fingerprint, "ASSINADO"
-    auditar(db, tenant, "XML_ASSINADO", {"fingerprint": cert.fingerprint}, row.id)
+    row.xml_assinado, row.certificado_fingerprint, row.status = xml, fingerprint, "ASSINADO"
+    auditar(db, tenant, "XML_ASSINADO", {"fingerprint": fingerprint}, row.id)
     return resumo(row)
 
 

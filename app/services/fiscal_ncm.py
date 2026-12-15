@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 import requests
 from sqlalchemy import inspect
 
-from app.models.fiscal import ClassificacaoNcmDB, VersaoNcmDB
+from app.models.fiscal import ClassificacaoNcmDB, VersaoNcmDB, ContextoNcmDB
 from app.models.produto import ProdutoDB
 from app.models.fiscal_produto import FiscalProdutoDB
 from app.services.fiscal_infra import autorizar, auditar, exigir_instalacao, hash_json
@@ -52,6 +52,23 @@ def importar_tabela(db, tenant, conteudo):
         versao = dados["Data_Ultima_Atualizacao_NCM"]
         if not isinstance(versao, str) or not versao or len(versao) > 200:
             raise ValueError()
+        hierarquia = {}
+        for linha in dados["Nomenclaturas"]:
+            codigo = linha["Codigo"].replace(".", "")
+            if re.fullmatch(r"[0-9]{2,7}", codigo):
+                if "Data_Inicio" not in linha and "Data_Fim" not in linha:
+                    continue
+
+                inicio = datetime.strptime(linha["Data_Inicio"], "%d/%m/%Y").date()
+                fim = datetime.strptime(linha["Data_Fim"], "%d/%m/%Y").date()
+                if inicio > fim or not linha["Descricao"]:
+                    raise ValueError()
+                hierarquia.setdefault(codigo, []).append({
+                    "descricao": linha["Descricao"],
+                    "inicio": inicio.isoformat(),
+                    "fim": fim.isoformat(),
+                })
+
         codigos = {}
         for linha in dados["Nomenclaturas"]:
             codigo = linha["Codigo"].replace(".", "")
@@ -63,7 +80,18 @@ def importar_tabela(db, tenant, conteudo):
             fim = datetime.strptime(linha["Data_Fim"], "%d/%m/%Y").date()
             if codigo in codigos or inicio > fim or not linha["Descricao"]:
                 raise ValueError()
-            codigos[codigo] = {"descricao": linha["Descricao"], "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+            contexto = []
+            for tamanho in range(2, 8):
+                for pai in hierarquia.get(codigo[:tamanho], []):
+                    if pai["inicio"] <= inicio.isoformat() and pai["fim"] >= fim.isoformat():
+                        contexto.append(pai["descricao"])
+
+            codigos[codigo] = {
+                "descricao": linha["Descricao"],
+                "inicio": inicio.isoformat(),
+                "fim": fim.isoformat(),
+                "contexto": " > ".join(contexto),
+            }
         if not codigos:
             raise ValueError()
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -71,10 +99,47 @@ def importar_tabela(db, tenant, conteudo):
     sha = hashlib.sha256(conteudo).hexdigest()
     row = db.query(VersaoNcmDB).filter_by(empresa_id=empresa, sha256=sha).one_or_none()
     if row is None:
-        row = VersaoNcmDB(empresa_id=empresa, versao=versao, origem=URL_NCM, sha256=sha, conteudo=codigos)
+        row = VersaoNcmDB(empresa_id=empresa, versao=versao, origem=URL_NCM, sha256=sha, conteudo={c: {k: v for k, v in item.items() if k != "contexto"} for c, item in codigos.items()})
         db.add(row)
         db.flush()
         auditar(db, tenant, "TABELA_NCM_IMPORTADA", {"versao_id": row.id, "sha256": sha, "codigos": len(codigos)})
+    else:
+        campos_oficiais = ("descricao", "inicio", "fim")
+
+        def dados_originais(itens):
+            return {
+                codigo: {campo: item[campo] for campo in campos_oficiais}
+                for codigo, item in itens.items()
+            }
+
+        if dados_originais(row.conteudo) != dados_originais(codigos):
+            raise ValueError("Conteudo oficial divergente para o mesmo SHA256.")
+
+    contextos = {
+        codigo: item["contexto"]
+        for codigo, item in codigos.items()
+        if item.get("contexto")
+    }
+
+    complemento = db.query(ContextoNcmDB).filter_by(
+        versao_id=row.id, empresa_id=empresa
+    ).one_or_none()
+
+    if complemento is None:
+        db.add(ContextoNcmDB(
+            versao_id=row.id,
+            empresa_id=empresa,
+            contexto=contextos,
+        ))
+        db.flush()
+        auditar(db, tenant, "TABELA_NCM_CONTEXTO_REGISTRADO", {
+            "versao_id": row.id,
+            "sha256": sha,
+            "codigos": len(contextos),
+        })
+    elif complemento.contexto != contextos:
+        raise ValueError("Contexto NCM divergente para a mesma versao.")
+
     return {"id": row.id, "empresa_id": empresa, "versao": row.versao, "sha256": sha, "codigos": len(row.conteudo)}
 
 
@@ -120,8 +185,39 @@ def ncm_aprovado(db, empresa_id, produto):
     if not versao or not row or not _vigente(versao, row.codigo) or row.caracteristicas["cadastro_hash"] != _cadastro(produto):
         return None
     origem = db.query(VersaoNcmDB).filter_by(id=row.versao_id, empresa_id=empresa_id).one()
-    if origem.conteudo.get(row.codigo) != versao.conteudo.get(row.codigo):
+    anterior = origem.conteudo.get(row.codigo)
+    atual = versao.conteudo.get(row.codigo)
+
+    if not anterior or not atual:
         return None
+
+    if any(anterior.get(campo) != atual.get(campo)
+           for campo in ("descricao", "inicio", "fim")):
+        return None
+
+    if origem.id != versao.id:
+        if "fiscal_ncm_contextos" not in tabelas:
+            return None
+
+        def contexto_oficial(versao_id):
+            complemento = db.query(ContextoNcmDB).filter_by(
+                versao_id=versao_id,
+                empresa_id=empresa_id,
+            ).one_or_none()
+
+            if complemento is None:
+                return None
+
+            return complemento.contexto.get(row.codigo, "")
+
+        contexto_anterior = contexto_oficial(origem.id)
+        contexto_atual = contexto_oficial(versao.id)
+
+        if contexto_anterior is None or contexto_atual is None:
+            return None
+
+        if contexto_anterior != contexto_atual:
+            return None
     return {"codigo": row.codigo, "aprovacao_id": row.id, "versao_id": versao.id}
 
 
@@ -233,12 +329,33 @@ def pesquisar_ncm(db, tenant, busca, limite=30):
     palavras = termo.split()
     resultados = []
 
-    for ncm, item in versao.conteudo.items():
+    complemento = db.query(ContextoNcmDB).filter_by(
+        versao_id=versao.id, empresa_id=empresa
+    ).one_or_none()
+
+    contextos = complemento.contexto if complemento else {}
+
+    for ncm, item_original in versao.conteudo.items():
+        item = {
+            **item_original,
+            "contexto": contextos.get(ncm, item_original.get("contexto", "")),
+        }
 
         if not _vigente(versao, ncm):
             continue
 
         descricao = normalizar(item["descricao"])
+        contexto = normalizar(item.get("contexto", ""))
+        descricao_completa = f"{contexto} {descricao}".strip()
+
+        equivalencias = {
+            "persiana": "estores",
+            "persianas": "estores",
+        }
+
+        palavras_busca = [
+            equivalencias.get(p, p) for p in palavras
+        ]
         score = 0
 
         if numerico.isdigit():
@@ -256,11 +373,15 @@ def pesquisar_ncm(db, tenant, busca, limite=30):
                 score = 90
             elif all(p in descricao for p in palavras):
                 score = 70
+            elif all(p in descricao_completa for p in palavras):
+                score = 60
+            elif all(p in descricao_completa for p in palavras_busca):
+                score = 40
 
         if score:
             resultados.append({
                 "codigo": ncm,
-                "descricao": item["descricao"],
+                "descricao": " > ".join(filter(None, [item.get("contexto"), item["descricao"]])),
                 "versao_id": versao.id,
                 "vigente": True,
                 "relevancia": score,

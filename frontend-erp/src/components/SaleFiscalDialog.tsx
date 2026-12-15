@@ -35,11 +35,11 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
     className="budget-preview" role="dialog" aria-modal="true" aria-labelledby="sale-fiscal-title">
     <header><h2 id="sale-fiscal-title">Preparar {fiscalDocumentLabels[type]}</h2>
       <button type="button" className="secondary-button" onClick={onClose}>Fechar</button></header>
-    <p role="status">Somente análise cadastral. Nenhuma nota foi salva, transmitida ou autorizada. Nenhum número foi reservado.</p>
+    <p role="status">A análise inicial é consultiva. A infraestrutura fiscal abaixo permite operações adicionais após revisão.</p>
     {error ? <p className="api-message error" role="alert">{error}</p> : preparation ? <>
       <h3>Venda {preparation.numero_venda || `#${saleId}`} · Empresa #{preparation.empresa_id}</h3>
       <p>Ambiente configurado: {preparation.ambiente_configurado || 'Não configurado'}.
-        Transmissão indisponível nesta etapa.</p>
+        Envio disponível apenas em homologação quando explicitamente habilitado.</p>
       <p>Valor comercial da venda: {money(preparation.total_comercial_venda)}.
         Itens selecionados: {money(preparation.total_comercial_itens_selecionados)}.
         Estes valores não são totais de uma nota fiscal.</p>
@@ -60,7 +60,6 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
       <h3>Limites desta preparação</h3>
       <ul>{preparation.limites.map(limite => <li key={limite}>{limite}</li>)}</ul>
       <p>Referência de análise: <code>{preparation.referencia_preparacao}</code>. Não é chave de acesso fiscal nem protocolo.</p>
-      <button type="button" className="secondary-button" disabled title="Integração e homologação fiscal ainda pendentes">Transmitir indisponível</button>
       <FiscalInfrastructurePanel saleId={saleId} type={type} preparation={preparation} />
     </> : <p role="status">Consultando venda e cadastros da empresa...</p>}
   </section></div>, document.body)

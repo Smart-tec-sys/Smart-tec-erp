@@ -1,10 +1,12 @@
 """Persistência fiscal isolada; transação pertence à rota/chamador."""
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import inspect
 
+from app.schemas.fiscal import ConfiguracaoFiscal
 from app.models.empresa import EmpresaDB
 from app.models.empresa_usuario import EmpresaUsuarioDB
 from app.models.usuario import UsuarioDB
@@ -37,9 +39,9 @@ def autorizar(db, tenant):
 
 def exigir_instalacao(db):
     nomes = set(inspect(db.connection()).get_table_names())
-    from app.models.fiscal import DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB
+    from app.models.fiscal import DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB, ContextoNcmDB
     classes = [EstabelecimentoFiscalDB, CertificadoFiscalDB, EventoFiscalDB,
-               DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB]
+               DocumentoFiscalDB, VersaoNcmDB, ClassificacaoNcmDB, NumeracaoFiscalDB, ContextoNcmDB]
     if any(c.__tablename__ not in nomes for c in classes):
         raise InfraFiscalIndisponivel("Infraestrutura fiscal não instalada. Migration pendente de ensaio/autorização.")
 
@@ -93,6 +95,47 @@ def atualizar_estabelecimento(db, tenant, identificador, dados):
     return resumo_estabelecimento(row)
 
 
+def sincronizar_municipio_central(db, tenant, identificador):
+    est = estabelecimento(db, tenant, identificador, bloquear=True)
+    central = preparar_estabelecimento_central(db, tenant)
+
+    if (central["empresa_id"] != est.empresa_id
+            or central["estabelecimento_id"] != est.id
+            or central["cnpj"] != est.cnpj):
+        raise ValueError("Cadastro central incompatível.")
+
+    cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
+    endereco = cfg.endereco
+    origem = ConfiguracaoFiscal.model_validate(
+        central["configuracao"]
+    ).endereco
+
+    if any(getattr(endereco, campo) != getattr(origem, campo)
+           for campo in ("uf", "cidade", "cep")):
+        raise ValueError("Endereços fiscais divergentes.")
+
+    codigo = origem.codigo_municipio
+    if not re.fullmatch(r"[0-9]{7}", codigo or ""):
+        raise ValueError("Código IBGE ausente ou inválido.")
+
+    if endereco.codigo_municipio:
+        if endereco.codigo_municipio != codigo:
+            raise ValueError("Código IBGE divergente.")
+        return resumo_estabelecimento(est)
+
+    antes = hash_json(est.configuracao)
+    endereco.codigo_municipio = codigo
+    est.configuracao = cfg.model_dump(mode="json")
+
+    auditar(db, tenant, "MUNICIPIO_FISCAL_SINCRONIZADO", {
+        "estabelecimento_id": est.id,
+        "antes": antes,
+        "depois": hash_json(est.configuracao),
+    })
+
+    return resumo_estabelecimento(est)
+
+
 def resumo_estabelecimento(row):
     return {"id": row.id, "empresa_id": row.empresa_id, "cnpj": row.cnpj,
             "nome": row.nome, "configuracao": row.configuracao}
@@ -126,7 +169,14 @@ def status_certificado(db, tenant, identificador):
     row = db.query(CertificadoFiscalDB).filter_by(empresa_id=est.empresa_id,
                                                  estabelecimento_id=est.id).one_or_none()
     if row is None:
-        return {"situacao": "AUSENTE"}
+        pacote = abrir_certificado_kms_empresa(db, tenant, est)
+        if pacote is None:
+            return {"situacao": "AUSENTE"}
+        pfx, senha = pacote
+        _, cert, _ = validar_a1(pfx, senha, est.cnpj)
+        from cryptography.hazmat.primitives import hashes
+        return {"situacao": "VALIDO", "valido_ate": cert.not_valid_after_utc,
+                "fingerprint": cert.fingerprint(hashes.SHA256()).hex()}
     validade = row.valido_ate.replace(tzinfo=timezone.utc) if row.valido_ate.tzinfo is None else row.valido_ate
     if validade <= datetime.now(timezone.utc):
         return {"situacao": "EXPIRADO", "valido_ate": validade}
@@ -135,3 +185,61 @@ def status_certificado(db, tenant, identificador):
     pacote = json.loads(cofre.abrir(row.envelope, contexto_certificado(est)))
     validar_a1(base64.b64decode(pacote["pfx"], validate=True), pacote["senha"], est.cnpj)
     return {"situacao": "VALIDO", "valido_ate": validade, "fingerprint": row.fingerprint}
+
+
+def abrir_certificado_kms_empresa(db, tenant, est):
+    from app.services.fiscal_cofre_a1 import CofreIndisponivel, abrir_a1_interno
+    from app.services.fiscal_cofre_a1_repository import consultar_envelope_interno
+    from app.services.fiscal_importacao_a1_empresa import criar_provedor_kms_empresa, importacao_empresa_disponivel
+
+    if not importacao_empresa_disponivel(tenant):
+        return None
+    empresa = db.query(EmpresaDB).filter_by(id=est.empresa_id, status="ATIVA").one()
+    if re.sub(r"\D", "", empresa.documento or "") != est.cnpj:
+        raise ValueError("Certificado da empresa não corresponde ao CNPJ do estabelecimento.")
+    envelope = consultar_envelope_interno(db, tenant)
+    if envelope is None:
+        return None
+    try:
+        pfx, senha = abrir_a1_interno(est.empresa_id, envelope, criar_provedor_kms_empresa(est.empresa_id))
+        return pfx, senha.decode("utf-8")
+    except (CofreIndisponivel, UnicodeDecodeError) as exc:
+        raise InfraFiscalIndisponivel("Não foi possível abrir o certificado no cofre KMS.") from exc
+
+
+def preparar_estabelecimento_central(db, tenant):
+    from app.services.fiscal_service import _empresa, _configuracao
+    from app.services.fiscal_cadastros import ler_empresa
+
+    empresa_id = autorizar(db, tenant)
+    exigir_instalacao(db)
+
+    empresa = _empresa(db, empresa_id)
+    central = ler_empresa(db, tenant)["dados"]
+    cnpj = re.sub(r"\D", "", empresa.documento or "")
+
+    if not cnpj_valido(cnpj):
+        raise ValueError("Revise o CNPJ no cadastro central da empresa.")
+
+    cfg = _configuracao(empresa).model_dump(mode="json")
+    cfg["certificado_referencia"] = None
+
+    operacao = cfg["documentos"].get("NFE", {})
+    cfg["documentos"]["NFE"] = {
+        **operacao,
+        "ambiente": "HOMOLOGACAO",
+        "serie": str(central["serie_nfe"]) if central.get("serie_nfe") else operacao.get("serie"),
+        "proximo_numero": None,
+    }
+
+    existente = db.query(EstabelecimentoFiscalDB).filter_by(
+        empresa_id=empresa_id, cnpj=cnpj,
+    ).one_or_none()
+
+    return {
+        "empresa_id": empresa_id,
+        "cnpj": cnpj,
+        "nome": empresa.nome,
+        "configuracao": cfg,
+        "estabelecimento_id": existente.id if existente else None,
+    }

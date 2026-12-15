@@ -110,7 +110,10 @@ def atualizar_empresa(db, tenant, dados: FiscalEmpresaPatch):
 def _dados_produto(registro) -> FiscalProdutoDados:
     if registro is None:
         return FiscalProdutoDados()
-    return FiscalProdutoDados.model_validate({campo: getattr(registro, campo) for campo in FISCAL_PRODUTO_CAMPOS})
+    dados = {campo: getattr(registro, campo) for campo in FISCAL_PRODUTO_CAMPOS}
+    if dados["origem_mercadoria"] == "":
+        dados["origem_mercadoria"] = None
+    return FiscalProdutoDados.model_validate(dados)
 
 
 def ler_produto(db, tenant, produto_id: int):
