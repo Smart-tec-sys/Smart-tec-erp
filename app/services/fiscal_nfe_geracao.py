@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
+import os
 import re
 import secrets
 
@@ -47,8 +48,12 @@ def _chave(cnpj, serie, numero, emissao, codigo):
 
 def gerar_xml(db, tenant, documento_id, dados):
     row = fiscal_documentos.documento(db, tenant, documento_id)
-    if row.status != "PREPARADO" or row.tipo != "NFE" or row.ambiente != "HOMOLOGACAO":
-        raise ValueError("Geração disponível somente para NF-e preparada em homologação.")
+    if row.status != "PREPARADO" or row.tipo != "NFE" or row.ambiente not in ("HOMOLOGACAO", "PRODUCAO"):
+        raise ValueError("Geração exige NF-e preparada em ambiente reconhecido.")
+    producao = row.ambiente == "PRODUCAO"
+    if producao and os.getenv("SMARTTEC_FISCAL_PRODUCAO_RASCUNHO") != "1":
+        raise ValueError("Rascunho de produção não habilitado.")
+    tp_amb = "1" if producao else "2"
     est = estabelecimento(db, tenant, row.estabelecimento_id)
     cfg = ConfiguracaoFiscal.model_validate(est.configuracao)
     atual = fiscal_service.preparar_venda(
@@ -58,7 +63,11 @@ def gerar_xml(db, tenant, documento_id, dados):
     ).model_dump(mode="json")
     if atual != row.snapshot["venda"] or est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
         raise ValueError("Venda ou configuração mudou. Prepare novamente o documento.")
-    if cfg.endereco.uf != "SP" or any(p["codigo"] not in _COBERTAS for p in atual["pendencias"]) or atual["itens_fora_escopo"]:
+    operacao = cfg.documentos.get("NFE")
+    if operacao is None or operacao.ambiente != row.ambiente or not operacao.serie or not operacao.serie.isdigit() or int(operacao.serie) != row.serie:
+        raise ValueError("Ambiente ou série diverge da configuração fiscal.")
+    cobertas = _COBERTAS | ({"PRODUCAO_BLOQUEADA"} if producao else set())
+    if cfg.endereco.uf != "SP" or any(p["codigo"] not in cobertas for p in atual["pendencias"]) or atual["itens_fora_escopo"]:
         raise ValueError("Preparação possui pendências ou operação não suportada para geração.")
     destinatario = fiscal_service.destinatario_para_emissao(
         db, row.empresa_id, row.pedido_id, atual,
@@ -99,7 +108,7 @@ def gerar_xml(db, tenant, documento_id, dados):
         ("mod", "55"), ("serie", row.serie), ("nNF", contador.proximo_numero),
         ("dhEmi", emissao.isoformat()), ("tpNF", dados.tipo_operacao), ("idDest", dados.destino_operacao),
         ("cMunFG", cfg.endereco.codigo_municipio), ("tpImp", dados.formato_danfe),
-        ("tpEmis", "1"), ("cDV", chave[-1]), ("tpAmb", "2"), ("finNFe", dados.finalidade),
+        ("tpEmis", "1"), ("cDV", chave[-1]), ("tpAmb", tp_amb), ("finNFe", dados.finalidade),
         ("indFinal", dados.consumidor_final), ("indPres", dados.presenca),
     ]
     if dados.intermediador is not None:
@@ -127,7 +136,11 @@ def gerar_xml(db, tenant, documento_id, dados):
     if not _valid_document(documento):
         raise ValueError("Documento do destinatário inválido.")
     _campo(dest, "CNPJ" if len(documento) == 14 else "CPF", documento)
-    _campo(dest, "xNome", "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL")
+    nome_homologacao = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
+    nome_destinatario = str(destinatario.get("nome") or "").strip() if producao else nome_homologacao
+    if producao and (not nome_destinatario or nome_destinatario.upper() == nome_homologacao):
+        raise ValueError("Nome real do destinatário obrigatório em produção.")
+    _campo(dest, "xNome", nome_destinatario)
     endereco = etree.SubElement(dest, _tag("enderDest"))
     for nome, valor in (("xLgr", destinatario.get("logradouro")), ("nro", destinatario.get("numero"))):
         _campo(endereco, nome, valor)

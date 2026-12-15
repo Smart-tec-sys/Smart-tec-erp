@@ -130,3 +130,48 @@ def test_nfe_proc_preserva_assinatura_sintetica_original():
     resposta = retorno(chave=chave).replace(b"AA==", digest.encode("ascii"))
     proc = etree.fromstring(sefaz.montar_nfe_proc(xml, resposta))
     assert verificar_xml_assinado_laboratorio(etree.tostring(proc[0]))
+
+
+@pytest.mark.parametrize("protocolo", ["135261000000001", "13526100000000123"])
+def test_transporte_producao_sp_ambiente_e_protocolo(protocolo):
+    resposta = Mock(status=200)
+    resposta.read.return_value = retorno(protocolo=protocolo).replace(b"<tpAmb>2</tpAmb>", b"<tpAmb>1</tpAmb>")
+    contexto = ssl.create_default_context()
+    with patch.object(sefaz, "HTTPSConnection") as conexao:
+        conexao.return_value.getresponse.return_value = resposta
+        resultado = sefaz._autorizar_sp(nota("1"), "1", contexto, tp_amb="1")
+        assert resultado.autorizada and resultado.protocolo == protocolo
+        conexao.assert_called_once_with("nfe.fazenda.sp.gov.br", timeout=45, context=contexto)
+        assert b"<tpAmb>1</tpAmb>" in conexao.return_value.request.call_args.kwargs["body"]
+
+
+@pytest.mark.parametrize("xml_amb, destino", [("1", "2"), ("2", "1"), ("2", "3")])
+def test_transporte_recusa_ambiente_errado_antes_da_rede(xml_amb, destino):
+    with patch.object(sefaz, "HTTPSConnection") as conexao:
+        with pytest.raises(ValueError):
+            sefaz._autorizar_sp(nota(xml_amb), "1", ssl.create_default_context(), tp_amb=destino)
+        conexao.assert_not_called()
+
+
+def test_producao_recusa_resposta_homologacao():
+    with pytest.raises(sefaz.RetornoAutorizacaoInconclusivo):
+        sefaz.interpretar_retorno(retorno(), CHAVE, tp_amb="1")
+    with pytest.raises(sefaz.RetornoAutorizacaoInconclusivo):
+        sefaz.interpretar_retorno(retorno().replace(b"<tpAmb>2</tpAmb>", b"<tpAmb>1</tpAmb>"), CHAVE)
+
+
+def test_consulta_producao_sp_sem_transmissao_nfe():
+    xml = f'<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body><retConsSitNFe xmlns="{NS_NFE}"><tpAmb>1</tpAmb><cStat>217</cStat><xMotivo>Nao localizada</xMotivo><chNFe>{CHAVE}</chNFe></retConsSitNFe></Body></Envelope>'.encode()
+    resposta = Mock(status=200)
+    resposta.read.return_value = xml
+    with patch.object(sefaz, "HTTPSConnection") as conexao:
+        conexao.return_value.getresponse.return_value = resposta
+        resultado = sefaz._consultar_sp(CHAVE, ssl.create_default_context(), tp_amb="1")
+        assert resultado.status == "217"
+        conexao.assert_called_once_with("nfe.fazenda.sp.gov.br", timeout=45, context=conexao.call_args.kwargs["context"])
+        req = conexao.return_value.request.call_args
+        assert req.args == ("POST", "/ws/nfeconsultaprotocolo4.asmx")
+        assert b"<tpAmb>1</tpAmb>" in req.kwargs["body"]
+        assert b"<enviNFe" not in req.kwargs["body"]
+    with pytest.raises(sefaz.RetornoAutorizacaoInconclusivo):
+        sefaz.interpretar_consulta(xml, CHAVE)

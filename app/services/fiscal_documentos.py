@@ -214,6 +214,8 @@ def validar(db, tenant, documento_id, revisao):
     row = documento(db, tenant, documento_id, bloquear=True)
     if row.status != "PREPARADO":
         raise ValueError("Somente documento preparado pode receber XML para validação.")
+    if row.ambiente == "PRODUCAO":
+        raise ValueError("Reserva de numeração em produção permanece bloqueada.")
     if row.tipo != "NFE":
         raise InfraFiscalIndisponivel("Validação/assinatura NFC-e e NFS-e dependem de adaptadores próprios.")
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
@@ -346,6 +348,8 @@ def assinar(db, tenant, documento_id):
     row = documento(db, tenant, documento_id, bloquear=True)
     if row.status != "VALIDADO":
         raise ValueError("Assinatura exige documento validado e numerado.")
+    if row.ambiente == "PRODUCAO":
+        raise ValueError("Assinatura em produção permanece bloqueada.")
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
     if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
         raise ValueError("Configuração alterada depois da validação.")

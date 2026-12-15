@@ -13,6 +13,16 @@ from lxml import etree
 from app.services.fiscal_nfe_xml_homologacao import NS_DS, NS_NFE, VERSAO_XML
 
 _HOST = "homologacao.nfe.fazenda.sp.gov.br"
+_HOST_PRODUCAO = "nfe.fazenda.sp.gov.br"
+
+
+def _host_ambiente(tp_amb: str) -> str:
+    if tp_amb == "2":
+        return _HOST
+    if tp_amb == "1":
+        return _HOST_PRODUCAO
+    raise ValueError("Ambiente NF-e inválido.")
+
 _PATH = "/ws/nfeautorizacao4.asmx"
 _PATH_CONSULTA = "/ws/nfeconsultaprotocolo4.asmx"
 _SOAP = "http://www.w3.org/2003/05/soap-envelope"
@@ -62,7 +72,8 @@ def _ler_xml(xml: bytes):
     return raiz
 
 
-def _montar_requisicao(xml_assinado: bytes, id_lote: str) -> tuple[bytes, str]:
+def _montar_requisicao(xml_assinado: bytes, id_lote: str, *, tp_amb: str = "2") -> tuple[bytes, str]:
+    _host_ambiente(tp_amb)
     if not 0 < len(xml_assinado) <= _MAX_NOTA:
         raise ValueError("XML da NF-e ausente ou acima do limite.")
     if re.fullmatch(r"[1-9][0-9]{0,14}", id_lote) is None:
@@ -80,14 +91,14 @@ def _montar_requisicao(xml_assinado: bytes, id_lote: str) -> tuple[bytes, str]:
     if (
         inf.get("versao") != VERSAO_XML
         or re.fullmatch(r"NFe[0-9]{44}", ident) is None
-        or inf.findtext("n:ide/n:tpAmb", namespaces=_NS) != "2"
+        or inf.findtext("n:ide/n:tpAmb", namespaces=_NS) != tp_amb
         or inf.findtext("n:ide/n:cUF", namespaces=_NS) != "35"
         or inf.findtext("n:ide/n:mod", namespaces=_NS) != "55"
         or nota.findtext("ds:Signature/ds:SignatureValue", namespaces=_NS) in (None, "")
         or nota.find("ds:Signature/ds:SignedInfo/ds:Reference", _NS) is None
         or nota.find("ds:Signature/ds:SignedInfo/ds:Reference", _NS).get("URI") != "#" + ident
     ):
-        raise ValueError("O XML precisa ser uma NF-e 4.00 assinada de homologação de SP.")
+        raise ValueError("O XML precisa ser uma NF-e 4.00 assinada de SP no ambiente solicitado (homologação ou produção).")
 
     # Remove apenas a declaracao XML e whitespace EXTERNO ao elemento NFe.
     # A quebra de linha apos ?> nao pode entrar no lote (rejeicao 588).
@@ -110,7 +121,8 @@ def _montar_requisicao(xml_assinado: bytes, id_lote: str) -> tuple[bytes, str]:
     return inicio + dados + b"</enviNFe></nfeDadosMsg></Body></Envelope>", ident[3:]
 
 
-def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
+def interpretar_retorno(resposta: bytes, chave: str, *, tp_amb: str = "2") -> RetornoAutorizacao:
+    _host_ambiente(tp_amb)
     if not 0 < len(resposta) <= _MAX_RESPOSTA:
         raise RetornoAutorizacaoInconclusivo("Resposta ausente ou acima do limite.")
     try:
@@ -122,8 +134,8 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
     if len(corpos) == 1 and corpos[0].find("s:Fault", _NS) is not None:
         raise RetornoAutorizacaoInconclusivo("Falha SOAP na autorizacao.")
     lotes = corpos[0].findall(".//n:retEnviNFe", _NS) if len(corpos) == 1 else []
-    if len(lotes) != 1 or lotes[0].findtext("n:tpAmb", namespaces=_NS) != "2":
-        raise RetornoAutorizacaoInconclusivo("Retorno do lote de homologação ausente.")
+    if len(lotes) != 1 or lotes[0].findtext("n:tpAmb", namespaces=_NS) != tp_amb:
+        raise RetornoAutorizacaoInconclusivo("Retorno do lote ausente ou de ambiente divergente.")
     lote = lotes[0]
 
     status_lote = lote.findtext("n:cStat", namespaces=_NS)
@@ -141,7 +153,7 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
     status_nfe = inf.findtext("n:cStat", namespaces=_NS)
     ambiente = inf.findtext("n:tpAmb", namespaces=_NS)
     chave_retorno = inf.findtext("n:chNFe", namespaces=_NS)
-    if ambiente != "2" or chave_retorno != chave:
+    if ambiente != tp_amb or chave_retorno != chave:
         # Diagnostico estritamente numerico/categorizado. Nunca registrar
         # a chave, o XML, xMotivo remoto ou qualquer identificador fiscal.
         codigo = status_nfe if re.fullmatch(r"[0-9]{3,4}", status_nfe or "") else "invalido"
@@ -163,7 +175,7 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
     motivo_nfe = inf.findtext("n:xMotivo", namespaces=_NS)
     protocolo = inf.findtext("n:nProt", namespaces=_NS)
     if (not re.fullmatch(r"[0-9]{3,4}", status_nfe or "") or not motivo_nfe or len(motivo_nfe) > 255
-            or (status_nfe == "100" and not re.fullmatch(r"[0-9]{15}", protocolo or ""))):
+            or (status_nfe == "100" and not re.fullmatch(r"(?:[0-9]{15}|[0-9]{17})", protocolo or ""))):
         raise RetornoAutorizacaoInconclusivo("Resultado da nota incompleto.")
     return RetornoAutorizacao(status_lote, motivo_lote, status_nfe, motivo_nfe, protocolo, recibo, resposta)
 
@@ -171,11 +183,17 @@ def interpretar_retorno(resposta: bytes, chave: str) -> RetornoAutorizacao:
 def autorizar_homologacao_sp(
     xml_assinado: bytes, id_lote: str, contexto_tls: ssl.SSLContext,
 ) -> RetornoAutorizacao:
+    return _autorizar_sp(xml_assinado, id_lote, contexto_tls, tp_amb="2")
+
+
+def _autorizar_sp(
+    xml_assinado: bytes, id_lote: str, contexto_tls: ssl.SSLContext, *, tp_amb: str,
+) -> RetornoAutorizacao:
     """Envia uma nota já assinada e validada por XSD com contexto mTLS do emitente."""
     if not contexto_tls.check_hostname or contexto_tls.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("O contexto TLS deve verificar o certificado e o nome do servidor.")
-    corpo, chave = _montar_requisicao(xml_assinado, id_lote)
-    conexao = HTTPSConnection(_HOST, timeout=45, context=contexto_tls)
+    corpo, chave = _montar_requisicao(xml_assinado, id_lote, tp_amb=tp_amb)
+    conexao = HTTPSConnection(_host_ambiente(tp_amb), timeout=45, context=contexto_tls)
     etapa, http = "requisicao", None
     logger = logging.getLogger(__name__)
     try:
@@ -190,7 +208,7 @@ def autorizar_homologacao_sp(
         etapa = "leitura"
         xml = resposta.read(_MAX_RESPOSTA + 1)
         etapa = "interpretacao"
-        resultado = interpretar_retorno(xml, chave)
+        resultado = interpretar_retorno(xml, chave, tp_amb=tp_amb)
         logger.info("SEFAZ_AUTORIZACAO_RETORNO http=%s lote=%s nota=%s",
                     http, resultado.status_lote, resultado.status_nfe)
         return resultado
@@ -242,7 +260,8 @@ def diagnosticar_wsdl_homologacao_sp(contexto_tls: ssl.SSLContext) -> dict:
     return resultados
 
 
-def interpretar_consulta(resposta: bytes, chave: str) -> RetornoConsulta:
+def interpretar_consulta(resposta: bytes, chave: str, *, tp_amb: str = "2") -> RetornoConsulta:
+    _host_ambiente(tp_amb)
     if re.fullmatch(r"35[0-9]{42}", chave) is None:
         raise ValueError("Chave de NF-e de SP inválida.")
     if not 0 < len(resposta) <= _MAX_RESPOSTA:
@@ -256,7 +275,7 @@ def interpretar_consulta(resposta: bytes, chave: str) -> RetornoConsulta:
     if len(retornos) != 1:
         raise RetornoAutorizacaoInconclusivo("Retorno de consulta ausente ou ambíguo.")
     consulta = retornos[0]
-    if consulta.findtext("n:tpAmb", namespaces=_NS) != "2" or consulta.findtext("n:chNFe", namespaces=_NS) != chave:
+    if consulta.findtext("n:tpAmb", namespaces=_NS) != tp_amb or consulta.findtext("n:chNFe", namespaces=_NS) != chave:
         raise RetornoAutorizacaoInconclusivo("Consulta não corresponde à chave ou ao ambiente.")
     status = consulta.findtext("n:cStat", namespaces=_NS)
     motivo = consulta.findtext("n:xMotivo", namespaces=_NS)
@@ -269,15 +288,20 @@ def interpretar_consulta(resposta: bytes, chave: str) -> RetornoConsulta:
             raise RetornoAutorizacaoInconclusivo("Protocolo de autorização ausente ou ambíguo.")
         info = protocolos[0]
         protocolo = info.findtext("n:nProt", namespaces=_NS)
-        if (info.findtext("n:tpAmb", namespaces=_NS) != "2"
+        if (info.findtext("n:tpAmb", namespaces=_NS) != tp_amb
                 or info.findtext("n:chNFe", namespaces=_NS) != chave
                 or info.findtext("n:cStat", namespaces=_NS) != "100"
-                or not re.fullmatch(r"[0-9]{15}", protocolo or "")):
+                or not re.fullmatch(r"(?:[0-9]{15}|[0-9]{17})", protocolo or "")):
             raise RetornoAutorizacaoInconclusivo("Protocolo não corresponde à NF-e consultada.")
     return RetornoConsulta(status, motivo, protocolo, resposta)
 
 
 def consultar_homologacao_sp(chave: str, contexto_tls: ssl.SSLContext) -> RetornoConsulta:
+    return _consultar_sp(chave, contexto_tls, tp_amb="2")
+
+
+def _consultar_sp(chave: str, contexto_tls: ssl.SSLContext, *, tp_amb: str) -> RetornoConsulta:
+    host = _host_ambiente(tp_amb)
     if re.fullmatch(r"35[0-9]{42}", chave) is None:
         raise ValueError("Chave de NF-e de SP inválida.")
     if not contexto_tls.check_hostname or contexto_tls.verify_mode != ssl.CERT_REQUIRED:
@@ -285,10 +309,10 @@ def consultar_homologacao_sp(chave: str, contexto_tls: ssl.SSLContext) -> Retorn
     corpo = (
         f'<Envelope xmlns="{_SOAP}"><Body><nfeDadosMsg xmlns="{_WSDL_CONSULTA}">'
         f'<consSitNFe xmlns="{NS_NFE}" versao="4.00">'
-        f"<tpAmb>2</tpAmb><xServ>CONSULTAR</xServ><chNFe>{chave}</chNFe>"
+        f"<tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{chave}</chNFe>"
         "</consSitNFe></nfeDadosMsg></Body></Envelope>"
     ).encode("ascii")
-    conexao = HTTPSConnection(_HOST, timeout=45, context=contexto_tls)
+    conexao = HTTPSConnection(host, timeout=45, context=contexto_tls)
     try:
         conexao.request("POST", _PATH_CONSULTA, body=corpo, headers={
             "Content-Type": f'application/soap+xml; charset=utf-8; action="{_WSDL_CONSULTA}/nfeConsultaNF"',
@@ -301,12 +325,12 @@ def consultar_homologacao_sp(chave: str, contexto_tls: ssl.SSLContext) -> Retorn
         raise RetornoAutorizacaoInconclusivo("Falha de comunicação com a SEFAZ-SP.") from exc
     finally:
         conexao.close()
-    return interpretar_consulta(xml, chave)
+    return interpretar_consulta(xml, chave, tp_amb=tp_amb)
 
 
-def montar_nfe_proc(xml_assinado: bytes, resposta: bytes) -> bytes:
-    _, chave = _montar_requisicao(xml_assinado, "1")
-    resultado = interpretar_retorno(resposta, chave)
+def montar_nfe_proc(xml_assinado: bytes, resposta: bytes, *, tp_amb: str = "2") -> bytes:
+    _, chave = _montar_requisicao(xml_assinado, "1", tp_amb=tp_amb)
+    resultado = interpretar_retorno(resposta, chave, tp_amb=tp_amb)
     if not resultado.autorizada:
         raise ValueError("Somente uma NF-e autorizada pode gerar nfeProc.")
     raiz = _ler_xml(resposta)
@@ -315,9 +339,9 @@ def montar_nfe_proc(xml_assinado: bytes, resposta: bytes) -> bytes:
     return _montar_nfe_proc(xml_assinado, protocolos)
 
 
-def montar_nfe_proc_consulta(xml_assinado: bytes, resposta: bytes) -> bytes:
-    _, chave = _montar_requisicao(xml_assinado, "1")
-    resultado = interpretar_consulta(resposta, chave)
+def montar_nfe_proc_consulta(xml_assinado: bytes, resposta: bytes, *, tp_amb: str = "2") -> bytes:
+    _, chave = _montar_requisicao(xml_assinado, "1", tp_amb=tp_amb)
+    resultado = interpretar_consulta(resposta, chave, tp_amb=tp_amb)
     if not resultado.autorizada:
         raise ValueError("Somente uma NF-e autorizada pode gerar nfeProc.")
     raiz = _ler_xml(resposta)

@@ -1204,7 +1204,7 @@ def test_autorizacao_fault_sem_expor_payload():
 def test_autorizacao_diagnostico_http_sem_rede(monkeypatch, caplog):
     import ssl
     from app.services import fiscal_nfe_autorizacao_sp as cliente
-    monkeypatch.setattr(cliente, "_montar_requisicao", lambda *_: (b"XML-SIGILOSO-TESTE", "35" + "1" * 42))
+    monkeypatch.setattr(cliente, "_montar_requisicao", lambda *_, **kwargs: (b"XML-SIGILOSO-TESTE", "35" + "1" * 42))
     class Resposta:
         status = 500
     class Conexao:
@@ -1305,3 +1305,75 @@ def test_reconciliar_391_sem_retransmitir(documento_sintetico, monkeypatch, caso
     else:
         with pytest.raises(ValueError):
             fiscal_documentos.preparar(db, tenant, dados)
+
+
+def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
+    from pathlib import Path
+    from lxml import etree
+    from app.schemas.fiscal_infra import GerarXmlNfeInput
+    from app.services import fiscal_cofre_a1, fiscal_cofre_a1_repository, fiscal_importacao_a1_empresa
+    from app.services import fiscal_nfe_emissao, fiscal_nfe_geracao
+    from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacaoInconclusivo, interpretar_consulta
+    from app.services.fiscal_nfe_xml_homologacao import gerar_xml_ficticio_nao_assinado
+
+    infra, doc_id, _ = documento_sintetico
+    db, _, tenant, _, client = infra
+    pasta = Path(__file__).resolve().parents[1] / "app" / "services" / "schemas" / "nfe-pl010i-v102"
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_DIR", str(pasta))
+    monkeypatch.setenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256",
+                       hashlib.sha256((pasta / "manifest.json").read_bytes()).hexdigest())
+    raiz = fiscal_crypto.ler_xml(gerar_xml_ficticio_nao_assinado(
+        quantidade="1.0000", preco_unitario="100.0000", subtotal="100.00"))
+    ns = {"n": fiscal_crypto.NFE_NS}
+    tag = lambda nome: f"{{{fiscal_crypto.NFE_NS}}}{nome}"
+    imposto = raiz.find(".//n:imposto", ns)
+    icms = imposto.find("n:ICMS", ns)
+    icms.remove(icms[0])
+    grupo = etree.SubElement(icms, tag("ICMS00"))
+    for nome, valor in (("orig", "0"), ("CST", "00"), ("modBC", "3"), ("vBC", "100.00"),
+                        ("pICMS", "0.0000"), ("vICMS", "0.00")):
+        etree.SubElement(grupo, tag(nome)).text = valor
+    total = raiz.find(".//n:total", ns)
+    total.find("n:ICMSTot/n:vDesc", ns).text = "10.00"
+    total.find("n:ICMSTot/n:vNF", ns).text = "90.00"
+    pag = raiz.find(".//n:pag", ns)
+    pag.find("n:detPag/n:tPag", ns).text = "17"
+    pag.find("n:detPag/n:vPag", ns).text = "90.00"
+    dados = GerarXmlNfeInput(
+        revisao_fiscal_confirmada=True, fundamento_revisao="Revisão exclusivamente sintética da operação",
+        codigo_municipio_destinatario="3550308", indicador_ie_destinatario="9",
+        tipo_operacao="1", destino_operacao="1", finalidade="1", consumidor_final="1",
+        presenca="1", formato_danfe="1", modalidade_frete="9",
+        itens=[{"item_id": 1, "cfop": "5102", "cst_csosn": "00", "origem": "0",
+                "gtin": "SEM GTIN", "gtin_tributavel": "SEM GTIN", "unidade_tributavel": "UN",
+                "quantidade_tributavel": "1.0000", "valor_unitario_tributavel": "100.0000",
+                "imposto_xml": etree.tostring(imposto, encoding="unicode")}],
+        total_xml=etree.tostring(total, encoding="unicode"), pagamento_xml=etree.tostring(pag, encoding="unicode"),
+    )
+    from copy import deepcopy
+    from app.models.cliente import ClienteDB
+    row = db.get(DocumentoFiscalDB, doc_id)
+    est_fiscal = fiscal_infra.estabelecimento(db, tenant, row.estabelecimento_id)
+    cfg = deepcopy(est_fiscal.configuracao)
+    cfg["documentos"]["NFE"]["ambiente"] = "PRODUCAO"
+    est_fiscal.configuracao = cfg
+    db.flush()
+    fiscal_documentos.configurar_numeracao(db, tenant, est_fiscal.id, NumeracaoInput(
+        ambiente="PRODUCAO", modelo="55", serie=1, proximo_numero=47))
+    db.flush()
+    nova = fiscal_documentos.preparar(db, tenant, PrepararDocumentoInput(
+        pedido_id=1, estabelecimento_id=est_fiscal.id, idempotencia="rascunho-real-sintetico-0001"))
+    monkeypatch.delenv("SMARTTEC_FISCAL_PRODUCAO_RASCUNHO", raising=False)
+    with pytest.raises(ValueError, match="não habilitado"):
+        fiscal_nfe_geracao.gerar_xml(db, tenant, nova["id"], dados)
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_RASCUNHO", "1")
+    rascunho = fiscal_nfe_geracao.gerar_xml(db, tenant, nova["id"], dados)
+    xml = fiscal_crypto.ler_xml(rascunho["xml"].encode())
+    assert xml.findtext(".//n:ide/n:tpAmb", namespaces=ns) == "1"
+    assert xml.findtext(".//n:dest/n:xNome", namespaces=ns) == db.get(ClienteDB, 1).nome
+    assert rascunho["numero_sugerido"] == 47
+    assert db.query(NumeracaoFiscalDB).filter_by(ambiente="PRODUCAO").one().proximo_numero == 47
+    with pytest.raises(ValueError, match="permanece bloqueada"):
+        fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+    assert db.get(DocumentoFiscalDB, nova["id"]).numero is None
+    assert db.query(NumeracaoFiscalDB).filter_by(ambiente="HOMOLOGACAO").one().proximo_numero == 1
