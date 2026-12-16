@@ -29,24 +29,45 @@ export function structuredPaymentNotes(budget: ApiBudget) {
  })].join('\n')
 }
 
-export function externalBudgetNotes(budget: ApiBudget, reseller: boolean) {
- const source = budget.observacao || ''
+const legacyPaymentMarker = 'CONDICOES DE PAGAMENTO (alternativas, nao cumulativas):\n'
+
+// Venda: o campo público é explícito. Separar o texto livre da estrutura legada
+// de pagamento, sem ler observacao_interna nem alterar a validação financeira.
+export function splitSaleCustomerNotes(source: string | null | undefined) {
+ const text = (source ?? '').replace(/\r\n/g, '\n')
+ const index = text.indexOf(legacyPaymentMarker)
+ return {
+  customerNotes: (index < 0 ? text : text.slice(0, index)).trim(),
+  legacyPaymentNotes: index < 0 ? '' : text.slice(index),
+ }
+}
+
+export function assertSaleCustomerNotesSafe(notes: string) {
+ assertCustomerTextSafe([notes])
+ const internal = /\b(?:repasses? comerciais?|valor.base smart.tec|smart.tec recebe|parceir[oa] recebe)\b|(?:^|\n)\s*(?:repasse|margem|custo)\s*[:=]/i
+ if (internal.test(notes.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))) {
+  throw new Error('Confira as observações para o cliente: há indicação de informação interna. Use o campo interno.')
+ }
+}
+
+export function externalBudgetNotes(budget: ApiBudget, reseller: boolean, customerNotesSeparated = false) {
+ const source = customerNotesSeparated ? (budget.observacao || '').replace(/\r\n/g, '\n') : budget.observacao || ''
  const warnings: string[] = []
  const lines: string[] = []
  const prazo = source.match(/^PRAZO DE ENTREGA: (\d+) dias uteis a partir da aprovacao do orcamento, confirmacao das medidas e confirmacao do pagamento inicial\.$/m)
  const garantia = source.match(/^GARANTIA: (\d+) anos contra defeitos de fabricacao\.$/m)
- if (prazo) lines.push(`Prazo de entrega: ${prazo[1]} dias úteis após aprovação, confirmação das medidas e pagamento inicial.`)
- if (garantia) lines.push(`Garantia: ${garantia[1]} anos contra defeitos de fabricação.`)
+ if (!customerNotesSeparated && prazo) lines.push(`Prazo de entrega: ${prazo[1]} dias úteis após aprovação, confirmação das medidas e pagamento inicial.`)
+ if (!customerNotesSeparated && garantia) lines.push(`Garantia: ${garantia[1]} anos contra defeitos de fabricação.`)
  const structured = structuredPaymentNotes(budget)
  if (structured) {
   lines.push('', structured)
   if (!reseller) return { notes: lines.join('\n'), warnings }
  }
- const marker = 'CONDICOES DE PAGAMENTO (alternativas, nao cumulativas):\n'
+ const marker = legacyPaymentMarker
  const payment = source.includes(marker) ? source.slice(source.indexOf(marker) + marker.length) : ''
  if (!payment) {
   if (source.includes(marker)) throw new Error('Condições de pagamento vazias. Revise antes de exportar.')
-  if (source) warnings.push('Observações livres não foram incluídas no PDF externo. Confira prazo, garantia e pagamentos antes de enviar.')
+  if (source && !customerNotesSeparated) warnings.push('Observações livres não foram incluídas no PDF externo. Confira prazo, garantia e pagamentos antes de enviar.')
   return { notes: lines.join('\n'), warnings }
  }
  // Only the canonical saved payment block is accepted; free text is never copied externally.

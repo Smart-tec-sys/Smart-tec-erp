@@ -1,11 +1,11 @@
 import { moneyToCents, commercialPercentage, commercialBankTotal } from '../utils/commercialDecimal'
 import type { ApiBudget,ApiBudgetItem,ApiClient } from '../types/budget'
-import { externalBudgetNotes, externalItemObservation, finalItemPrices, structuredPaymentNotes, assertCustomerTextSafe } from './budgetPdfVisibility'
+import { externalBudgetNotes, externalItemObservation, finalItemPrices, structuredPaymentNotes, assertCustomerTextSafe, splitSaleCustomerNotes, assertSaleCustomerNotesSafe } from './budgetPdfVisibility'
 export type BudgetPdfMode='direct'|'reseller_internal'|'reseller_client'|'reseller_commercial'
 export type BudgetPdfContext={documentKind?:'budget'|'sale';companyName?:string;companyTradeName?:string;companyDocument?:string;companyLogo?:string;companyAddress?:string;companyPhones?:string[];companyEmail?:string;companySite?:string;warnings?:string[];client?:ApiClient;resellerName?:string;sellerName?:string;representativeName?:string}
 type Item={description:string;internalCode:string;material:string;observation:string;measure:string;quantity:number;unit:string;color:string}
 type PricedItem=Item&{unitPrice:number|null;discount:number|null;subtotal:number|null;lineSubtotal?:number}
-type Common={documentKind?:'budget'|'sale';number:string;date:string;validity:string;commercialTable:string;company:string;companyDocument:string;companyLegalName:string;companyLogo?:string;companyAddress:string;companyPhones:string[];companyEmail:string;companySite:string;companySeller:string;customer:{name:string;document:string;phone:string;email:string;address:string};notes:string;paymentConditions:string;warnings:string[]}
+type Common={documentKind?:'budget'|'sale';number:string;date:string;validity:string;commercialTable:string;company:string;companyDocument:string;companyLegalName:string;companyLogo?:string;companyAddress:string;companyPhones:string[];companyEmail:string;companySite:string;companySeller:string;customer:{name:string;document:string;phone:string;email:string;address:string};notes:string;saleCustomerNotes?:string;paymentConditions:string;warnings:string[]}
 export type BudgetPdfData=Common&(
  |{mode:'reseller_client';products:PricedItem[];services:PricedItem[];finance:{kind:'customer';customerTotal:number|null}}
  |{mode:'reseller_commercial';products:PricedItem[];services:PricedItem[];reseller:string;finance:{kind:'reseller';smartTotal:number|null;resellerValue:number|null;resellerPercent:number|null;rt:number|null;rtPercent:number|null;customerTotal:number|null}}
@@ -68,8 +68,10 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
      'Condições alternativas, não cumulativas.'
     ].join('\n')
   : paymentNotes
- const directNotes=[budget.observacao||'',alternativeNotes].filter(Boolean).join('\n\n')
- const projection=external?externalBudgetNotes(budget,mode==='reseller_commercial'):{notes:directNotes,warnings:[]}
+ const saleNotes=context.documentKind==='sale'?splitSaleCustomerNotes(budget.observacao):null
+ if(saleNotes&&mode!=='reseller_internal')assertSaleCustomerNotesSafe(saleNotes.customerNotes)
+ const directNotes=[saleNotes?saleNotes.legacyPaymentNotes:budget.observacao||'',alternativeNotes].filter(Boolean).join('\n\n')
+ const projection=external?externalBudgetNotes(budget,mode==='reseller_commercial',saleNotes!==null):{notes:directNotes,warnings:[]}
  if(external && alternative && paymentNotes){
   projection.notes=projection.notes.replace(
    paymentNotes,alternativeNotes
@@ -78,7 +80,7 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
  const paymentConditions=alternative&&alternativeNotes!==paymentNotes?alternativeNotes:''
  if(paymentConditions)projection.notes=projection.notes.replace(paymentConditions,'').trim()
  if(external&&budget.itens.some(item=>item.observacao_item&&item.tipo_item!=='SERVICO'&&!externalItemObservation(item)))projection.warnings.push('Observações de itens sem ambiente reconhecido foram omitidas do PDF externo. Confira os ambientes antes de enviar.')
- const common:Common={documentKind:context.documentKind??'budget',number:String(budget.numero||budget.id),date:date(budget.criado_em),validity:date(budget.validade),commercialTable:external?'':commercialTable,company:context.companyTradeName?.trim()||context.companyName?.trim()||'',companyLegalName:context.companyName?.trim()||context.companyTradeName?.trim()||'',companyDocument:context.companyDocument?.trim()||'',companyLogo:context.companyLogo,companyAddress:context.companyAddress?.trim()||'',companyPhones:(context.companyPhones??[]).map(phone=>phone.trim()).filter(Boolean),companyEmail:context.companyEmail?.trim()||'',companySite:context.companySite?.trim()||'',companySeller:context.sellerName?.trim()||'',customer,notes:projection.notes,paymentConditions,warnings:projection.warnings}
+ const common:Common={documentKind:context.documentKind??'budget',number:String(budget.numero||budget.id),date:date(budget.criado_em),validity:date(budget.validade),commercialTable:external?'':commercialTable,company:context.companyTradeName?.trim()||context.companyName?.trim()||'',companyLegalName:context.companyName?.trim()||context.companyTradeName?.trim()||'',companyDocument:context.companyDocument?.trim()||'',companyLogo:context.companyLogo,companyAddress:context.companyAddress?.trim()||'',companyPhones:(context.companyPhones??[]).map(phone=>phone.trim()).filter(Boolean),companyEmail:context.companyEmail?.trim()||'',companySite:context.companySite?.trim()||'',companySeller:context.sellerName?.trim()||'',customer,notes:projection.notes,saleCustomerNotes:saleNotes?.customerNotes,paymentConditions,warnings:projection.warnings}
  const itemData=(item:ApiBudgetItem):Item=>{
   const curtain=item.modelo_tecnico?.trim().toUpperCase()==='CORTINA'?item.dados_tecnicos?.cortina:undefined
   const models:Record<string,string>={WAVE:'Wave',FRANZIDO:'Franzido',PREGA_MACHO:'Prega macho',PREGA_FEMEA:'Prega fêmea'}
