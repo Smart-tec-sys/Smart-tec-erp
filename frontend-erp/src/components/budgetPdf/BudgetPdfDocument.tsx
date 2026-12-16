@@ -110,11 +110,14 @@ export function BudgetPdfDocument({ data }: DocumentProps & { data: BudgetPdfDat
         <Text style={s.section} minPresenceAhead={35}>CONDIÇÕES DE PAGAMENTO</Text>
         <Text style={s.notes}>{data.paymentConditions}</Text>
       </>}
-      {data.notes && <>
+      {(data.saleCustomerNotes || data.notes.trim()) && <>
         <Text style={s.section} minPresenceAhead={35}>OBSERVAÇÕES</Text>
-        {data.mode==='reseller_client'||data.mode==='reseller_commercial'
-          ? data.notes.split('\n\n').map((paragraph,index)=><View key={index} wrap={false}><Text style={s.notes}>{paragraph}</Text></View>)
-          : <Text style={s.notes}>{data.notes}</Text>}
+        {data.saleCustomerNotes && <Text style={s.notes}>{data.saleCustomerNotes}</Text>}
+        {data.notes.trim() && (isSale
+          ? <Text style={[s.notes, data.saleCustomerNotes ? {marginTop: 5} : {}]}>{data.notes.trim()}</Text>
+          : data.mode==='reseller_client'||data.mode==='reseller_commercial'
+            ? data.notes.split('\n\n').map((paragraph,index)=><View key={index} wrap={false}><Text style={s.notes}>{paragraph}</Text></View>)
+            : <Text style={s.notes}>{data.notes}</Text>)}
       </>}
       {data.mode === 'reseller_internal' && data.internalNotes && <>
         <Text style={s.section} minPresenceAhead={35}>DEMONSTRATIVO E OBSERVAÇÕES INTERNAS — NÃO ENVIAR AO CLIENTE</Text>
