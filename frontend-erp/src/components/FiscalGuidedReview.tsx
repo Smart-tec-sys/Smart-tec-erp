@@ -46,15 +46,15 @@ export function FiscalGuidedReview({ preparation, configuracao, busy, onGenerate
       onGenerate(revisao, input.fundamento, itens.map(({ item_id, cfop, cst_csosn, origem }) => ({ item_id, cfop, cst_csosn, origem })))
     } catch (err) { setError(err instanceof Error ? err.message : String(err)) }
   }}>
-    <h4>Conferência da NF-e</h4>
-    <p>Venda interna presencial a consumidor final não contribuinte, Simples Nacional. Os códigos abaixo vêm do cadastro fiscal do produto.</p>
+    <h4>Dados fiscais da operação</h4>
+    <p>Simples Nacional · Venda interna presencial · Consumidor final não contribuinte.</p>
     <fieldset>
       <legend>Mercadorias</legend>
       {preparation.itens.map(item => {
         const perfil = profiles[item.cadastro_id ?? 0]
         return <div key={item.item_id}>
           <strong>{item.descricao}</strong>
-          <p>NCM {item.ncm} · CFOP {perfil.cfop_padrao_saida} · Origem {item.origem} · CSOSN {perfil.csosn} · PIS/COFINS {perfil.cst_pis}/{perfil.cst_cofins}</p>
+          <small className="sale-fiscal-tax-codes">NCM {item.ncm} · CFOP {perfil.cfop_padrao_saida} · Origem {item.origem} · CSOSN {perfil.csosn} · PIS/COFINS {perfil.cst_pis}/{perfil.cst_cofins}</small>
           <label>Valor aproximado dos tributos (R$), conforme fonte fiscal conferida
             <input name={'tributos_' + item.item_id} inputMode="decimal" type="number" min="0" step="0.01" required />
           </label>
@@ -80,9 +80,10 @@ export function FiscalGuidedReview({ preparation, configuracao, busy, onGenerate
     </select></label>
     <label>Fundamento da revisão<input name="fundamento" required minLength={20} maxLength={2000}
       defaultValue="Revisão fiscal conforme classificação cadastrada e operação conferida." /></label>
-    <p>Total fiscal: R$ {preparation.total_fiscal_nfe ?? preparation.total_comercial_venda}.</p>
+    
     <label><input type="checkbox" name="confirmacao" required />Confirmei dados do destinatário, operação presencial interna, códigos, estimativa, ausência de frete cobrado e demais encargos. Revisei ICMS 102, PIS e COFINS 99 com valores a zero nesta operação. Assumo a responsabilidade fiscal pela revisão.</label>
     {error && <p role="alert">{error}</p>}
-    <button type="submit" disabled={busy}>Conferir rascunho da NF-e</button>
+    <button type="submit" disabled={busy}>Continuar para validação</button>
   </form>
 }
+

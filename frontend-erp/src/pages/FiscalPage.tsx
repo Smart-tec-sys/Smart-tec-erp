@@ -63,6 +63,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
   const [catalog,setCatalog]=useState<ApiProduct[]>([])
   const [query,setQuery]=useState('')
   const [catalogLoading,setCatalogLoading]=useState(false)
+  const [productLoading,setProductLoading]=useState(false)
   const [catalogError,setCatalogError]=useState('')
   const [loading,setLoading]=useState(false)
   const [saving,setSaving]=useState(false)
@@ -76,6 +77,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     setEmitente({razao_social:'',nome_fantasia:'',documento:''})
     setProduct(emptyProduct)
     setSelectedId(null)
+    setProductLoading(false)
     setCatalog([])
     setLoading(true)
     setError('')
@@ -131,20 +133,20 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
 
   async function selectProduct(id:number){
     const version = ++selectionVersion.current
-    setError('');setMessage('');setSelectedId(null);setProduct(emptyProduct);setLoading(true)
-    if(modoHomologacao){setProduct(demoProductsSaved[id]??emptyProduct);setSelectedId(id);setLoading(false);return}
+    setError('');setMessage('');setSelectedId(null);setProduct(emptyProduct);setProductLoading(true)
+    if(modoHomologacao){setProduct(demoProductsSaved[id]??emptyProduct);setSelectedId(id);setProductLoading(false);return}
     try{
       const result=await getFiscalProduto(id,companyId)
       if(selectionVersion.current===version){setProduct(result.dados);setSelectedId(id)}
     }
     catch(e){if(selectionVersion.current===version)setError(e instanceof Error?e.message:'Falha ao carregar produto.')}
-    finally{if(selectionVersion.current===version)setLoading(false)}
+    finally{if(selectionVersion.current===version)setProductLoading(false)}
   }
   async function saveCompany(){
     if(!canEdit)return
     setSaving(true);setError('');setMessage('')
     if(modoHomologacao){setMessage('Prévia: preenchimento simulado somente nesta tela. Nada foi enviado a um banco.');setSaving(false);return}
-    try{const result=await patchFiscalEmpresa(company,companyId);setCompany(result.dados);setEmitente({razao_social:result.razao_social||'',nome_fantasia:result.nome_fantasia||'',documento:result.documento||''});setMessage('Cadastro fiscal da empresa salvo. Emissão continua desabilitada.')}
+    try{const result=await patchFiscalEmpresa(company,companyId);setCompany(result.dados);setEmitente({razao_social:result.razao_social||'',nome_fantasia:result.nome_fantasia||'',documento:result.documento||''});setMessage('Cadastro fiscal da empresa salvo.')}
     catch(e){setError(e instanceof Error?e.message:'Erro ao salvar.')}
     finally{setSaving(false)}
   }
@@ -152,10 +154,11 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     if(!canEdit||selectedId===null)return
     setSaving(true);setError('');setMessage('')
     if(modoHomologacao){setDemoProductsSaved(v=>({...v,[selectedId]:{...product}}));setMessage('Prévia: produto simulado apenas na memória desta página, sem banco.');setSaving(false);return}
-    try{const result=await patchFiscalProduto(selectedId,product,companyId);setProduct(result.dados);setMessage('Classificação fiscal do produto salva. Emissão continua desabilitada.')}
+    try{const result=await patchFiscalProduto(selectedId,product,companyId);setProduct(result.dados);setMessage('Classificação fiscal do produto salva.')}
     catch(e){setError(e instanceof Error?e.message:'Erro ao salvar.')}
     finally{setSaving(false)}
   }
+  const selectedProduct = selectedId === null ? undefined : catalog.find(p => p.id === selectedId)
   const terms = normalizeProductSearch(query).split(' ').filter(Boolean)
   const matches = query.trim().length >= 2
     ? catalog.map(indexProduct).filter(({ product, text }) =>
@@ -164,15 +167,15 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     : []
 
   const secoes = [
-    ['empresa', 'Dados da empresa'],
+    ['nfe', 'NF-e'],
     ['produto', 'Tributação dos produtos'],
-    ['nfe', 'Emissão de NF-e'],
+    ['empresa', 'Dados da empresa'],
   ] as const
   const secaoAtiva = tab === 'configuracoes' || tab === 'confirmacao' ? 'nfe' : tab
 
   return <main className="fiscal-v1">
     <header className="fiscal-v1-head">
-      <h1>Fiscal</h1>
+      <h1>NF-e e cadastros fiscais</h1>
     </header>
     {modoHomologacao && <p className="fiscal-v1-warning" role="status">Prévia com dados fictícios.</p>}
     <nav className="fiscal-v1-tabs" aria-label="Seções do Fiscal">
@@ -187,9 +190,15 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     {tab==='nfe' ? <>
       <section className="fiscal-v1-panel">
         <h2>Emissão de NF-e</h2>
-        <p>Emissão pelo ERP em preparação.</p>
-        <button className="fiscal-v1-add" type="button"
-          onClick={()=>abrirSecao('configuracoes')}>Configurações de homologação</button>
+        {modoHomologacao ? <p>Prévia de homologação com dados fictícios.</p> : <>
+          <p>Abra a venda e escolha a opção de NF-e para preparar, emitir ou consultar a nota.</p>
+          <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
+        </>}
+        <details className="fiscal-v1-setup fiscal-v1-setup-compact">
+          <summary>Configurações e conferência cadastral</summary>
+          <button className="fiscal-v1-add" type="button" onClick={()=>abrirSecao('configuracoes')}>Configurações de homologação</button>
+          <button className="fiscal-v1-add" type="button" onClick={()=>abrirSecao('confirmacao')}>Conferir dados fiscais</button>
+        </details>
       </section>
       {modoHomologacao && <details className="fiscal-v1-setup">
         <summary>Prévia dos campos da NF-e</summary>
@@ -204,7 +213,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
             type="number" min={1} max={899} disabled={loading||saving||!canEdit}
             value={company.serie_nfe??''} placeholder="1"
             onChange={e=>setCompany(v=>({...v,serie_nfe:e.target.value?Number(e.target.value):null}))}/></label>
-          <label><span>Última NF-e autorizada</span><input readOnly value="" placeholder="Indisponível até integrar a SEFAZ"/></label>
+
         </div>
         <label className="fiscal-v1-multiline"><span>Informações complementares padrão da NF-e</span>
           <textarea rows={4} maxLength={2000} disabled={loading||saving||!canEdit}
@@ -220,7 +229,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
       </section>
       : tab==='confirmacao' ? <section className="fiscal-v1-panel">
         <h2>Confirmação e pendências</h2>
-        <p>Conferência cadastral inicial. A emissão permanece indisponível mesmo quando os campos estão preenchidos.</p>
+        <p>Conferência cadastral inicial. A situação de emissão é verificada no documento da venda.</p>
         <ul className="fiscal-v1-review">
           <li>{emitente.documento?'✓':'○'} CNPJ do emitente</li>
           <li>{emitente.razao_social?'✓':'○'} Razão social</li>
@@ -229,7 +238,7 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
           <li>{company.crt?'✓':'○'} CRT confirmado pela contabilidade</li>
           <li>{company.cep&&company.logradouro&&company.numero&&company.bairro&&company.cidade&&company.uf?'✓':'○'} Endereço completo</li>
           <li>{company.serie_nfe?'✓':'○'} Série de homologação</li>
-          <li>○ XML, regras tributárias e autorização SEFAZ ainda pendentes</li>
+          <li>○ XML, tributação e autorização SEFAZ: conferência por documento</li>
         </ul>
         <button type="button" className="fiscal-v1-add" onClick={()=>abrirSecao('empresa')}>Revisar dados da empresa</button>
       </section>
@@ -250,23 +259,38 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
       <button type="button" className="fiscal-v1-save" disabled={loading||saving||!canEdit} onClick={saveCompany}>{saving?'Salvando...':'Salvar dados fiscais'}</button>
     </section>:<section className="fiscal-v1-panel">
       <h2>Classificação fiscal por produto</h2>
+      {selectedId === null && <>
       {modoHomologacao && <div className="fiscal-v1-sample-products"><strong>Produtos de exemplo — clique para conferir a tributação</strong><div className="fiscal-v1-matches">{catalog.map(p=><button type="button" key={p.id} onClick={()=>{void selectProduct(p.id);setQuery(p.nome)}}>{p.nome} · #{p.id}</button>)}</div></div>}
       <label className="fiscal-v1-product-search"><span>Buscar pelo nome ou código</span>
-        <input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Ex.: Rolô BK Nápoles" />
+        <input value={query} onChange={e=>{selectionVersion.current += 1;setQuery(e.target.value);setProductLoading(false);setError('')}} placeholder="Ex.: Rolô BK Nápoles" />
       </label>
       {catalogLoading && <p role="status">Carregando produtos...</p>}
+      {productLoading && <p role="status">Consultando classificação fiscal…</p>}
       {catalogError && <p role="alert">{catalogError}</p>}
-      {!catalogLoading && !catalogError && query.trim().length>=2 && matches.length===0 &&
+      {!productLoading && !catalogLoading && !catalogError && query.trim().length>=2 && matches.length===0 &&
         <p className="fiscal-v1-muted">Nenhum produto encontrado.</p>}
-      {matches.length>0&&<div className="fiscal-v1-matches">{matches.map(p=><button type="button" key={p.id}
+      {!productLoading && matches.length>0&&<div className="fiscal-v1-matches">{matches.map(p=><button type="button" key={p.id}
         onClick={()=>{void selectProduct(p.id);setQuery(p.nome)}}>{p.nome} · #{p.id}</button>)}</div>}
-      {selectedId!==null&&<><p className="fiscal-v1-muted">Produto selecionado: #{selectedId}</p>
-        <div className="fiscal-v1-grid">{productFields.map(field=><label key={field.id}>
+      </>}
+      {selectedId!==null&&<>
+        <div className="fiscal-v1-selected-product">
+          <div><strong>{selectedProduct?.nome || `Produto #${selectedId}`}</strong><small>Código #{selectedId}</small></div>
+          <button className="fiscal-v1-add" type="button" disabled={saving} onClick={()=>{selectionVersion.current += 1;setSelectedId(null);setProduct(emptyProduct);setQuery('');setMessage('');setError('')}}>Trocar produto</button>
+        </div>
+        <div className="fiscal-v1-grid">{productFields.filter(field => !['cst_ibs_cbs','cclass_trib_ibs_cbs','cest'].includes(field.id)).map(field=><label key={field.id}>
           <span>{field.label}</span><input disabled={loading||saving||!canEdit} value={product[field.id as keyof FiscalProdutoDados]??''}
             onChange={e=>setProduct(v=>({...v,[field.id]:e.target.value||null}))}/>
         </label>)}</div>
+        <details className="fiscal-v1-setup fiscal-v1-setup-compact">
+          <summary>CEST e IBS/CBS (quando aplicável)</summary>
+          <div className="fiscal-v1-grid">{productFields.filter(field => ['cst_ibs_cbs','cclass_trib_ibs_cbs','cest'].includes(field.id)).map(field=><label key={field.id}>
+            <span>{field.label}</span><input disabled={loading||saving||!canEdit} value={product[field.id as keyof FiscalProdutoDados]??''}
+              onChange={e=>setProduct(v=>({...v,[field.id]:e.target.value||null}))}/>
+          </label>)}</div>
+        </details>
         <button type="button" className="fiscal-v1-save" disabled={loading||saving||!canEdit} onClick={saveProduct}>{saving?'Salvando...':'Salvar classificação fiscal'}</button>
       </>}
     </section>}
   </main>
 }
+

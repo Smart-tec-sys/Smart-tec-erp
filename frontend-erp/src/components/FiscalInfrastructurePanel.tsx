@@ -1,6 +1,8 @@
 import { prepareCentralFiscalEstablishment, type FiscalCentralEstablishment } from '../services/fiscalInfrastructure'
 import { useEffect, useRef, useState } from 'react'
 import { FiscalGuidedReview } from './FiscalGuidedReview'
+import { formatCurrency } from '../types/budget'
+import { fiscalFlowPresentation } from '../services/fiscalFlowPresentation'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
@@ -24,6 +26,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [establishments, setEstablishments] = useState<FiscalEstablishment[]>([])
   const [central, setCentral] = useState<FiscalCentralEstablishment | null>(null)
   const [selected, setSelected] = useState('')
+  const [loadingEstablishments, setLoadingEstablishments] = useState(type === 'NFE')
+  const [showPreparation, setShowPreparation] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -59,7 +63,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     setServiceReviews([])
     setFiscalComposition(null)
     const requestId = ++selectionRequest.current
-    if (!value) return
+    if (!value) { setPreparingSale(false); return }
     setPreparingSale(true)
     setError('')
     try {
@@ -80,20 +84,74 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       setEstablishments(list)
       if (list.length === 1 && !selectedRef.current) void selectEstablishment(String(list[0].id))
     }).catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)) })
+      .finally(() => { if (active) setLoadingEstablishments(false) })
     return () => { active = false }
   }, [saleId, type, preparation.empresa_id])
-  return <details open>
-    <summary>Preparação e emissão fiscal</summary>
-    <button type="button" disabled={busy} onClick={() => void run(async () => {
-      setEstablishments(await listFiscalEstablishments()); return 'Estabelecimentos consultados.'
-    })}>Consultar estabelecimentos</button>
-    <label>Estabelecimento<select value={selected} disabled={busy || preparingSale} onChange={e => void selectEstablishment(e.target.value)}>
-      <option value="">Selecione</option>
-      {establishments.map(est => <option key={est.id} value={est.id}>{est.nome} · {est.cnpj}</option>)}
-    </select></label>
-    <details>
-      <summary>Configurações fiscais, certificado e classificação NCM</summary>
+  const activePreparation = scopedPreparation ?? preparation
+  const pending = document?.pendencias ?? activePreparation.pendencias
+  const presentation = fiscalFlowPresentation(document, emission, !!xmlDraft, showPreparation)
+  const { authorized, stage, canEditPreparation } = presentation
+  const documentLabel = type === 'NFE' ? 'NF-e' : type === 'NFCE' ? 'NFC-e' : 'NFS-e'
+  const stageRef = useRef<HTMLDivElement>(null)
+  const lastStage = useRef(stage)
+  const hasDraft = !!xmlDraft
+  const lastDraft = useRef(hasDraft)
+  useEffect(() => {
+    if (lastStage.current !== stage || lastDraft.current !== hasDraft) {
+      lastStage.current = stage
+      lastDraft.current = hasDraft
+      stageRef.current?.scrollIntoView({ block: 'nearest' })
+      stageRef.current?.focus({ preventScroll: true })
+    }
+  }, [stage, hasDraft])
+  useEffect(() => {
+    if (error) stageRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [error])
+  const needsComposition = !!scopedPreparation?.itens_fora_escopo_detalhes.length
+  const fiscalTotal = activePreparation.total_fiscal_nfe
+  return <div className="sale-fiscal-flow" aria-busy={busy || preparingSale || loadingEstablishments}>
+    <ol className="sale-fiscal-steps" aria-label={`Etapas da ${documentLabel}`}>
+      {(['prepare', 'review', 'emit'] as const).map((step, index) =>
+        <li key={step} aria-current={stage === step ? 'step' : undefined}
+          data-completed={stage === 'done' || ['prepare', 'review', 'emit'].indexOf(stage) > index}>
+          <span>{index + 1}</span>{['Preparação', 'Conferência', 'Emissão'][index]}
+        </li>)}
+    </ol>
+    <div className="sale-fiscal-stage" ref={stageRef} tabIndex={-1}>
+      <div className="sale-fiscal-stage-title">
+        <h3>{authorized ? `${documentLabel} autorizada` : stage === 'prepare' ? 'Preparar nota fiscal' : stage === 'review' ? 'Conferir nota fiscal' : 'Emissão e retorno da SEFAZ'}</h3>
+        {document && <span className="sale-fiscal-status" data-authorized={authorized}>{authorized ? 'Autorizada' : emission?.emissao?.status === 'REJEITADA' ? 'Rejeitada' : emission?.emissao?.status === 'INCONCLUSIVA' ? 'Retorno inconclusivo' : document.status === 'PREPARADO' ? 'Rascunho' : document.status === 'VALIDADO' ? 'Validada' : document.status === 'ASSINADO' ? 'Assinada' : document.status}</span>}
+      </div>
+      {fiscalTotal !== null && <div className="sale-fiscal-total"><span>Total fiscal previsto</span><strong>{formatCurrency(Number(fiscalTotal))}</strong></div>}
+      <p className="sale-fiscal-muted">{current ? `${current.nome} · ` : ''}{document?.ambiente === 'PRODUCAO' || (!document && activePreparation.ambiente_configurado === 'PRODUCAO') ? 'Produção — valor fiscal real' : document?.ambiente === 'HOMOLOGACAO' || activePreparation.ambiente_configurado === 'HOMOLOGACAO' ? 'Homologação — sem valor fiscal' : 'Ambiente a confirmar'}</p>
+      {busy && <p className="sale-fiscal-notice" role="status">Processando operação fiscal…</p>}
+      {message && <p className="sale-fiscal-notice" role="status">{message}</p>}
+      {error && <p role="alert" className="api-message error">{error}</p>}
+      {!authorized && pending.length > 0 && <details className="sale-fiscal-disclosure sale-fiscal-pending" key={activePreparation.referencia_preparacao}>
+        <summary>{pending.length} aviso(s) ou pendência(s) fiscal(is)</summary>
+        <ul>{pending.map((item, index) => <li key={`${item.codigo}-${item.campo}-${index}`}>{item.mensagem}</li>)}</ul>
+      </details>}
+    </div>
+    {document?.status === 'PREPARADO' && <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => setShowPreparation(v => !v)}
+      aria-expanded={showPreparation}>{showPreparation ? 'Ocultar preparação anterior' : 'Rever preparação'}</button>}
+    {canEditPreparation && <section className="sale-fiscal-stage">
+    {loadingEstablishments ? <p role="status">Consultando estabelecimentos…</p> : (!current || establishments.length !== 1 || type !== 'NFE') && <>
+      <label>Estabelecimento<select value={selected} disabled={busy || preparingSale} onChange={e => void selectEstablishment(e.target.value)}>
+        <option value="">Selecione</option>
+        {establishments.map(est => <option key={est.id} value={est.id}>{est.nome} · {est.cnpj}</option>)}
+      </select></label>
+      <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => void run(async () => {
+        const list = await listFiscalEstablishments()
+        if (list.some(est => est.empresa_id !== preparation.empresa_id)) throw new Error('Estabelecimento incompatível com a empresa da venda.')
+        setEstablishments(list)
+        if (list.length === 1 && !selectedRef.current) await selectEstablishment(String(list[0].id))
+        return 'Estabelecimentos consultados.'
+      })}>Consultar estabelecimentos</button>
+    </>}
+    <details className="sale-fiscal-disclosure" open={!loadingEstablishments && !establishments.length ? true : undefined}>
+      <summary>Configurações fiscais e certificado</summary>
       <p>Somente OWNER/ADMIN. Use estas configurações quando houver uma pendência. Certificado A3 e emissão NFS-e/NFC-e ainda dependem de adaptadores próprios.</p>
+    <details className="sale-fiscal-disclosure"><summary>Dados do estabelecimento</summary>
     {selected && <button type="button" disabled={busy || preparingSale} onClick={() => void run(async () => {
       const dados = await prepareCentralFiscalEstablishment()
       const atual = establishments.find(est => String(est.id) === selected)
@@ -227,6 +285,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       <label>Configuração fiscal estruturada (JSON, sem senhas)<textarea name="configuracao" defaultValue={JSON.stringify(current?.configuracao ?? {}, null, 2)} required /></label>
       <button disabled={busy} type="submit">Salvar configuração</button>
     </form>
+    </details>
+    <details className="sale-fiscal-disclosure"><summary>Série e numeração</summary>
     <form onSubmit={e => {
       e.preventDefault(); const data = new FormData(e.currentTarget)
       void run(async () => {
@@ -240,6 +300,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       <label>Próximo número conferido<input name="numero" type="number" min={1} max={999999999} required /></label>
       <button type="submit" disabled={busy || !selected}>Configurar nova série</button>
     </form>
+    </details>
+    <details className="sale-fiscal-disclosure"><summary>Certificado A1</summary>
     <form onSubmit={e => {
       e.preventDefault(); const form = e.currentTarget; const data = new FormData(form)
       const file = data.get('arquivo'); const password = String(data.get('senha') ?? '')
@@ -260,7 +322,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         return `Certificado: ${result.situacao}${result.valido_ate ? ` · Validade: ${result.valido_ate}` : ''}`
       })}>Verificar certificado</button>
     </form>
-    <h4>Classificação assistida de mercadorias</h4>
+    </details>
+    <details className="sale-fiscal-disclosure"><summary>Classificação assistida de mercadorias (NCM)</summary>
     <button type="button" disabled={busy} onClick={() => void run(async () => {
       const result = await updateOfficialNcm()
       return `Tabela oficial: ${result.versao} · ${result.codigos} códigos. Nenhum produto alterado.`
@@ -305,12 +368,23 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       </form>}
     </>}
     </details>
+    </details>
     {preparingSale && <p role="status">Conferindo a venda para o estabelecimento selecionado...</p>}
-    {scopedPreparation && <p role="status">
-      Preparação vinculada à venda #{scopedPreparation.pedido_id}, estabelecimento #{scopedPreparation.estabelecimento_id};
-      referência {scopedPreparation.referencia_preparacao.slice(0, 12)}… · {scopedPreparation.pendencias.length} pendência(s).
-      Nenhuma numeração foi reservada.
-    </p>}
+    {selected && (!scopedPreparation || showPreparation) && !preparingSale && <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => void run(async () => {
+      const preparada = await prepareSaleFiscal(saleId, type, Number(selected), fiscalDestination ?? undefined, serviceReviews, fiscalComposition ?? undefined)
+      setScopedPreparation(preparada)
+      if (document && preparada.referencia_preparacao !== document.referencia_preparacao) {
+        setDocument(null); setXmlDraft(null); setEmission(null); setShowPreparation(false)
+      }
+      return 'Dados da venda conferidos novamente.'
+    })}>Atualizar dados da venda</button>}
+    {scopedPreparation && <div className="sale-fiscal-items">
+      <h4>Mercadorias</h4>
+      {scopedPreparation.itens.map(item => <div key={item.item_id} className="sale-fiscal-item">
+        <div><strong>{item.descricao || 'Sem descrição'}</strong><small>{item.quantidade_fiscal ?? item.quantidade ?? '—'} {item.unidade_fiscal ?? item.unidade ?? ''}</small></div>
+        <strong>{item.subtotal_comercial === null ? '—' : formatCurrency(Number(item.subtotal_comercial))}</strong>
+      </div>)}
+    </div>}
     {scopedPreparation?.pendencias.some(item => item.codigo === 'DESTINATARIO_REQUER_ESCOLHA') &&
       scopedPreparation.estabelecimento_id === Number(selected) && <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
@@ -355,7 +429,9 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <button type="submit" disabled={busy || preparingSale}>Revisar destinatário fiscal</button>
       </form>}
     {scopedPreparation && (scopedPreparation.itens_fora_escopo_detalhes.length > 0 || type === 'NFE') &&
-      scopedPreparation.estabelecimento_id === Number(selected) && <form onSubmit={e => {
+      scopedPreparation.estabelecimento_id === Number(selected) && <details className="sale-fiscal-disclosure" open={needsComposition && !fiscalComposition && serviceReviews.length === 0}>
+      <summary>{needsComposition ? 'Revisar instalação e composição fiscal' : 'Composição fiscal (se necessária)'}</summary>
+      <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         void run(async () => {
           const revisao = scopedPreparation.itens_fora_escopo_detalhes.map(item => ({
@@ -397,7 +473,6 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             : 'Revisão das instalações registrada sem presumir sua classificação ou tributação.'
         })
       }}>
-        <h4>Revisão fiscal e composição</h4>
         <p>Selecione o encaminhamento após análise responsável. A composição não define NCM, CFOP, ISS, retenção ou tributação.
           A confirmação de ausência de NFS-e é manual; esta versão não consulta prestadores externos.</p>
         {scopedPreparation.itens_fora_escopo_detalhes.map(item => {
@@ -421,6 +496,8 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         })}
         {type === 'NFE' && <fieldset>
           <legend>Composição fiscal explícita</legend>
+          <details className="sale-fiscal-disclosure" open={fiscalComposition?.incluir_comissao_revenda || fiscalComposition?.ratear_desconto_venda || undefined}>
+            <summary>Comissão da revenda e desconto (se houver)</summary>
           <label><input type="checkbox" name="incluir_comissao_revenda"
             defaultChecked={fiscalComposition?.incluir_comissao_revenda ?? false} />
             Incorporar a comissão de revenda salva na venda ao valor fiscal das mercadorias
@@ -429,6 +506,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             defaultChecked={fiscalComposition?.ratear_desconto_venda ?? false} />
             Ratear explicitamente o desconto geral salvo na venda entre as mercadorias desta NF-e
           </label>
+          </details>
           <label>Fundamento da composição
             <textarea name="fundamento_composicao" minLength={20} maxLength={2000}
               defaultValue={fiscalComposition?.fundamento ?? ''} />
@@ -442,14 +520,12 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             Confirmo que nenhuma instalação selecionada foi documentada separadamente em NFS-e
           </label>
         </fieldset>}
-        <button type="submit" disabled={busy || preparingSale}>Salvar revisão sem alterar valores da venda</button>
-      </form>}
+        <button type="submit" disabled={busy || preparingSale}>Salvar revisão</button>
+      </form></details>}
     {scopedPreparation?.composicao_fiscal && <p role="status">
-      Total fiscal conciliado: R$ {scopedPreparation.composicao_fiscal.total_fiscal_nfe}.
-      Aprovação registrada pelo usuário #{scopedPreparation.composicao_fiscal.aprovacao.usuario_id}
-      ({scopedPreparation.composicao_fiscal.aprovacao.papel}). Valores comerciais não foram alterados.
+      Composição aprovada; valores comerciais preservados.
     </p>}
-    {type !== 'NFSE' ? <button type="button" disabled={busy || preparingSale || !selected || !scopedPreparation ||
+    {!document && (type !== 'NFSE' ? <button className="sale-fiscal-primary" type="button" disabled={busy || preparingSale || !selected || !scopedPreparation ||
       scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
       scopedPreparation.tipo_documento !== type || preparation.pedido_id !== saleId ||
       preparation.tipo_documento !== type}
@@ -461,12 +537,18 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           saleId, Number(selected), type, scopedPreparation.referencia_preparacao,
           fiscalDestination ?? undefined, serviceReviews, undefined, fiscalComposition ?? undefined,
         )
-        setDocument(result)
-        return `Documento fiscal #${result.id} consultado (${result.status}).`
-      })}>{document ? `Documento #${document.id} preparado` : `Salvar preparação ${type === 'NFE' ? 'NF-e' : 'NFC-e'} auditável`}</button>
-      : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>}
-    {document && <p>Documento #{document.id} · {document.status} · {document.numero === null ? 'número não reservado' : `número ${document.numero}`} · {document.ambiente === 'PRODUCAO' ? 'Produção — valor fiscal real' : 'Homologação — sem valor fiscal'}.</p>}
-    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <>
+        setDocument(result); setShowPreparation(false)
+        if (['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(result.status)) {
+          setEmission(await fiscalEmissionState(result.id, String(scopedPreparation.empresa_id)))
+        }
+        return result.status === 'PREPARADO' ? 'Preparação salva. Confira os dados fiscais.' : 'Documento existente recuperado.'
+      })}>Continuar para conferência</button>
+      : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>)}
+    </section>}
+    {document && <div className="sale-fiscal-document"><strong>{document.numero === null ? 'Numeração ainda não reservada' : `${documentLabel} nº ${document.numero} · Série ${document.serie}`}</strong><small>{document.ambiente === 'PRODUCAO' ? 'Produção — valor fiscal real' : 'Homologação — sem valor fiscal'}</small></div>}
+    {document && presentation.showTaxReview && type === 'NFE' && scopedPreparation && document.ambiente !== scopedPreparation.ambiente_configurado &&
+      <p className="api-message error" role="alert">O ambiente do documento diverge da preparação atual. Reveja a preparação antes de continuar.</p>}
+    {document && presentation.showTaxReview && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <>
       {current && <FiscalGuidedReview key={document.id} preparation={scopedPreparation} configuracao={current.configuracao}
         busy={busy} onGenerate={(input, fundamento, itens) => void run(async () => {
           setXmlDraft(null)
@@ -474,7 +556,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           setXmlDraft({ draft, fundamento, itens })
           return 'Rascunho gerado. Confira o XML e os tributos antes de validar.'
         })} />}
-      <details><summary>Revisão fiscal avançada (JSON)</summary>
+      <details className="sale-fiscal-disclosure"><summary>Revisão fiscal avançada (JSON)</summary>
       <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         const doc = document
@@ -506,7 +588,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <label>Revisão fiscal (JSON, sem senhas)<textarea name="revisao" required rows={10} /></label>
         <button type="submit" disabled={busy}>Gerar rascunho {producao ? 'de produção' : 'de homologação'}</button>
       </form></details></>}
-    {document && xmlDraft && document.status === 'PREPARADO' && scopedPreparation &&
+    {document && xmlDraft && presentation.showXmlReview && scopedPreparation &&
       <form onSubmit={e => {
         e.preventDefault(); const doc = document
         void run(async () => {
@@ -521,32 +603,35 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         })
       }}>
         <p>Número sugerido: {xmlDraft.draft.numero_sugerido} · Total fiscal: R$ {scopedPreparation.total_fiscal_nfe ?? scopedPreparation.total_comercial_venda}.</p>
-        <details>
+        <details className="sale-fiscal-disclosure">
           <summary>Conferir XML completo e hash</summary>
           <label>XML não assinado para conferência<textarea readOnly rows={12} value={xmlDraft.draft.xml} /></label>
           <p>SHA-256: <code>{xmlDraft.draft.xml_sha256}</code></p>
         </details>
         <label><input type="checkbox" required />Conferi o XML completo e assumo a revisão tributária da operação.</label>
-        <button type="submit" disabled={busy}>Validar e assinar NF-e</button>
+        <div className="sale-fiscal-actions">
+          <button type="submit" disabled={busy}>Validar e assinar NF-e</button>
+          <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => setXmlDraft(null)}>Rever dados fiscais</button>
+        </div>
       </form>}
-    {document && document.status === 'VALIDADO' && scopedPreparation &&
+    {document && presentation.showSignature && scopedPreparation &&
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const result = await signFiscalXml(document.id, String(scopedPreparation.empresa_id))
         setDocument(result)
         const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
         setEmission(estado)
         return 'XML assinado. A nota ainda não foi transmitida ou autorizada.'
-      })}>Assinar XML {producao ? 'de produção' : 'de homologação'}</button>}
+      })}>Concluir assinatura</button>}
     {document && ['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(document.status) && scopedPreparation && <>
-      <button type="button" disabled={busy} onClick={() => void run(async () => {
+      <button className={emission ? "sale-fiscal-secondary" : "sale-fiscal-primary"} type="button" disabled={busy} onClick={() => void run(async () => {
         const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
         setEmission(estado); return estado.aviso
-      })}>Verificar emissão {producao ? 'em produção' : 'em homologação'}</button>
+      })}>Atualizar situação da NF-e</button>
       {emission && <p role="status">{emission.aviso}
         {emission.emissao && ` Situação: ${emission.emissao.status} · ${emission.emissao.motivo_sefaz || 'sem resposta conclusiva'}.`}
       </p>}
-      {producao && emission?.xml_assinado_sha256 && <p>SHA-256 do XML assinado: <code>{emission.xml_assinado_sha256}</code></p>}
-      {emission?.habilitada && !emission.emissao && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
+      {producao && emission?.xml_assinado_sha256 && <details className="sale-fiscal-disclosure"><summary>Identificação do XML assinado</summary><code>{emission.xml_assinado_sha256}</code></details>}
+      {emission && presentation.showTransmission && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
         e.preventDefault()
         void run(async () => {
           const resultado = producao
@@ -587,8 +672,10 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             `${nome}: HTTP ${info.http ?? '-'}; WSDL ${info.wsdl ? 'sim' : 'nao'}; SOAP12 ${info.soap12_acao ? 'sim' : 'nao'}; erro ${info.erro ?? '-'}; TLS ${info.codigo_tls ?? '-'}`
           ).join(' | ')
         })}>Diagnosticar acesso SEFAZ (sem envio)</button>}
-      {emission?.emissao?.status === 'AUTORIZADA' && <>
-        <button type="button" disabled={busy} onClick={() => void run(async () => {
+      {emission?.emissao && presentation.showDownloads && <div className="sale-fiscal-authorized">
+        <p><strong>NF-e autorizada pela SEFAZ.</strong>{emission.emissao.protocolo && <><br />Protocolo: {emission.emissao.protocolo}</>}</p>
+        <div className="sale-fiscal-actions">
+        <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => void run(async () => {
           await downloadFiscalAuthorizedXml(document.id, String(scopedPreparation.empresa_id))
           return 'XML autorizado baixado.'
         })}>Baixar XML autorizado</button>
@@ -596,8 +683,9 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           await downloadFiscalDanfe(document.id, String(scopedPreparation.empresa_id))
           return 'DANFE baixado.'
         })}>Baixar DANFE</button>
-      </>}
-      {!producao && emission?.emissao?.pode_reemitir && document && scopedPreparation && type !== 'NFSE' && <form onSubmit={e => {
+        </div>
+      </div>}
+      {!authorized && !producao && emission?.emissao?.pode_reemitir && document && scopedPreparation && type !== 'NFSE' && <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         const fundamento = value(data, 'fundamento_reemissao')
         void run(async () => {
@@ -616,8 +704,6 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <button type="submit" disabled={busy}>Preparar reemissão após rejeição corrigível</button>
       </form>}
     </>}
-    {busy && <p role="status">Processando operação fiscal...</p>}
-    {message && <p role="status">{message}</p>}
-    {error && <p role="alert" className="api-message error">{error}</p>}
-  </details>
+  </div>
 }
+

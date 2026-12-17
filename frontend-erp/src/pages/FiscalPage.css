@@ -29,3 +29,13 @@
 .fiscal-v1-multiline textarea{border:1px solid #aeb5c0;border-radius:8px;width:100%;box-sizing:border-box;padding:12px;min-height:90px;font:inherit}
 .fiscal-v1-review{line-height:2;list-style:none;padding:0}
 @media(max-width:650px){.fiscal-v1-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+
+.fiscal-v1-sales-link{display:inline-flex;text-decoration:none;align-items:center;justify-content:center;margin:8px 0}
+.fiscal-v1-setup-compact{padding:0 14px;margin:16px 0}
+.fiscal-v1-setup-compact summary{padding:12px 0;font-weight:600;font-size:13px;cursor:pointer}
+.fiscal-v1-setup-compact[open]{padding-bottom:12px}
+.fiscal-v1-setup-compact .fiscal-v1-add{margin:4px 8px 4px 0}
+.fiscal-v1-selected-product{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px;border:1px solid var(--color-border,#dadada);border-radius:9px;margin:16px 0}
+.fiscal-v1-selected-product strong,.fiscal-v1-selected-product small{display:block}
+.fiscal-v1-selected-product small{margin-top:3px;color:var(--color-muted,#657080)}
