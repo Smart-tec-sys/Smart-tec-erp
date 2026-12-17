@@ -169,7 +169,7 @@ def gerar_xml(db, tenant, documento_id, dados):
         quantidade = fiscal_service._quantidade_fiscal(item)
         unidade_comercial = item.get("unidade_fiscal") or item["unidade"]
         preco = Decimal(item.get("preco_unitario_fiscal") or item["preco_unitario"])
-        desconto = Decimal(item.get("desconto_fiscal", item["desconto"]))
+        desconto = fiscal_documentos._desconto_fiscal_item(item)
         bruto_calculado = (quantidade * preco).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         bruto = Decimal(item.get("valor_bruto_fiscal") or bruto_calculado)
         subtotal_esperado = Decimal(item.get("subtotal_fiscal") or item["subtotal_comercial"])
