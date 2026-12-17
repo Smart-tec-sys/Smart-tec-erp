@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.fiscal import EmissaoFiscalDB, EstabelecimentoFiscalDB
 from app.schemas.fiscal_infra import (
-    AprovarNcmInput, CaracteristicasNcm, EstabelecimentoInput, GerarXmlNfeInput, NumeracaoInput,
+    AprovarNcmInput, CaracteristicasNcm, ConfirmarEmissaoProducaoInput, EstabelecimentoInput, GerarXmlNfeInput, NumeracaoInput,
     PrepararDocumentoInput, ValidarXmlInput,
 )
 from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_geracao
@@ -192,7 +192,8 @@ def validar(documento_id: int, dados: ValidarXmlInput, db: Db, tenant: Tenant):
 
 @router.post("/infra/documentos/{documento_id}/gerar-xml")
 def gerar_xml(documento_id: int, dados: GerarXmlNfeInput, db: Db, tenant: Tenant):
-    return executar(db, tenant, lambda: fiscal_nfe_geracao.gerar_xml(db, tenant, documento_id, dados))
+    return executar(db, tenant, lambda: fiscal_nfe_geracao.gerar_xml(db, tenant, documento_id, dados),
+                    escrita=fiscal_documentos.modo_aprovacao_documento())
 
 
 @router.post("/infra/documentos/{documento_id}/assinar")
@@ -226,8 +227,10 @@ def recuperar_217_homologacao(documento_id: int, db: Db, tenant: Tenant):
 
 
 @router.post("/infra/documentos/{documento_id}/emitir-producao")
-def emitir_producao(documento_id: int, db: Db, tenant: Tenant):
-    return executar(db, tenant, lambda: fiscal_nfe_emissao.transmitir_producao(db, tenant, documento_id))
+def emitir_producao(documento_id: int, db: Db, tenant: Tenant,
+                     dados: ConfirmarEmissaoProducaoInput | None = None):
+    return executar(db, tenant, lambda: fiscal_nfe_emissao.transmitir_producao(
+        db, tenant, documento_id, confirmacao=dados))
 
 
 @router.post("/infra/documentos/{documento_id}/consultar-producao")
