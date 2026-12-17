@@ -557,7 +557,8 @@ def documento_sintetico(infra, a1):
     <tpEmis>1</tpEmis><cDV>{chave[-1]}</cDV><dhEmi>2026-11-13T10:00:00-03:00</dhEmi><tpAmb>2</tpAmb></ide>
     <emit><CNPJ>11222333000181</CNPJ></emit><dest><CNPJ>11222333000181</CNPJ></dest>
     <det nItem="1"><prod><xProd>Descrição congelada da venda</xProd><uCom>UN</uCom>
-    <NCM>01012100</NCM><CFOP>5102</CFOP><qCom>1</qCom><vUnCom>100</vUnCom><vProd>100.00</vProd><vDesc>10</vDesc></prod>
+    <NCM>01012100</NCM><CFOP>5102</CFOP><qCom>1</qCom><vUnCom>100</vUnCom><vProd>100.00</vProd>
+    <uTrib>UN</uTrib><qTrib>1</qTrib><vUnTrib>100</vUnTrib><vDesc>10</vDesc></prod>
     <imposto><ICMS><ICMS00><orig>0</orig><CST>00</CST></ICMS00></ICMS></imposto></det>
     <total><ICMSTot><vNF>90</vNF></ICMSTot></total></infNFe></NFe>"""
     return infra, result["id"], xml
@@ -1336,6 +1337,11 @@ def test_certificado_kms_nao_serve_estabelecimento_de_outro_cnpj(infra, monkeypa
     ("<vNF>90</vNF>", "<vNF>91</vNF>"),
     ("<NCM>01012100</NCM>", "<NCM>99999999</NCM>"),
     ("<qCom>1</qCom>", "<qCom>2</qCom>"),
+    ("<qTrib>1</qTrib>", "<qTrib>2</qTrib>"),
+    ("<vUnTrib>100</vUnTrib>", "<vUnTrib>99</vUnTrib>"),
+    ("<qTrib>1</qTrib>", ""),
+    ("<vUnTrib>100</vUnTrib>", ""),
+    ("<uTrib>UN</uTrib>", ""),
     ("<CFOP>5102</CFOP>", "<CFOP>6102</CFOP>"),
     ("<vDesc>10</vDesc>", "<vDesc>0</vDesc>"),
     ("<vProd>100.00</vProd>", "<vProd>500.00</vProd>"),
