@@ -1669,7 +1669,9 @@ def test_reconciliar_391_sem_retransmitir(documento_sintetico, monkeypatch, caso
             fiscal_documentos.preparar(db, tenant, dados)
 
 
-def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
+@pytest.mark.parametrize("modo_documento", [False, True])
+def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch, modo_documento):
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_APROVACAO_DOCUMENTO", "1" if modo_documento else "0")
     from pathlib import Path
     from lxml import etree
     from app.schemas.fiscal_infra import GerarXmlNfeInput
@@ -1748,9 +1750,23 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
     monkeypatch.setenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID", "1")
     monkeypatch.setattr(fiscal_kms_lambda, "lambda_configurado", lambda empresa_id: empresa_id == 1)
     monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "a" * 64)
-    with pytest.raises(ValueError, match="hash autorizado"):
-        fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
-    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", rascunho["xml_sha256"])
+    if modo_documento:
+        # Hash externo incorreto não é usado no piloto; alterações no XML do
+        # último rascunho, ainda que tenham novo hash conferido, são bloqueadas.
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"].replace("<ide>", "<ide> ", 1)))
+        evento = db.query(EventoFiscalDB).filter_by(documento_id=nova["id"], acao="RASCUNHO_PRODUCAO_GERADO").one()
+        assert evento.detalhes["xml_sha256"] == rascunho["xml_sha256"]
+        assert evento.empresa_id == 1
+        antigo = rascunho
+        rascunho = fiscal_nfe_geracao.gerar_xml(db, tenant, nova["id"], dados)
+        assert antigo["xml_sha256"] != rascunho["xml_sha256"]
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(antigo["xml"]))
+    else:
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", rascunho["xml_sha256"])
     with pytest.raises(ValueError, match="sem cofre legado"):
         fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
     db.delete(db.query(CertificadoFiscalDB).one())
@@ -1789,14 +1805,32 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO", "1")
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", "a" * 64)
         assert client.post(emitir).status_code == 409
-        assert client.get(estado_url).json()["habilitada"] is False
+        digest_assinado = hashlib.sha256(bytes(row.xml_assinado)).hexdigest()
+        confirmacao = {"autorizo_transmissao": True, "xml_assinado_sha256": digest_assinado}
+        if modo_documento:
+            assert client.get(estado_url).json()["habilitada"] is True
+            assert client.post(emitir, json={**confirmacao, "xml_assinado_sha256": "b" * 64}).status_code == 409
+            assert client.post(emitir, json={**confirmacao, "autorizo_transmissao": False}).status_code == 422
+            evento = db.query(EventoFiscalDB).filter_by(documento_id=row.id, acao="XML_ASSINADO").one()
+            assert evento.detalhes["xml_assinado_sha256"] == digest_assinado
+            assert evento.detalhes["modo_aprovacao"] == "DOCUMENTO"
+            detalhes = dict(evento.detalhes)
+            evento.detalhes = {**detalhes, "xml_assinado_sha256": "b" * 64}
+            db.commit()
+            assert client.get(estado_url).json()["habilitada"] is False
+            assert client.post(emitir, json=confirmacao).status_code == 409
+            evento.detalhes = detalhes
+            db.commit()
+        else:
+            assert client.get(estado_url).json()["habilitada"] is False
+            monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", digest_assinado)
         enviar.assert_not_called()
-        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", hashlib.sha256(bytes(row.xml_assinado)).hexdigest())
         assert client.get(estado_url).json()["habilitada"] is True
-        resultado = client.post(emitir)
+        resposta_envio = {"json": confirmacao} if modo_documento else {}
+        resultado = client.post(emitir, **resposta_envio)
         assert resultado.status_code == 200, resultado.text
         assert resultado.json()["status"] == "INCONCLUSIVA"
-        assert client.post(emitir).json()["status"] == "INCONCLUSIVA"
+        assert client.post(emitir, **resposta_envio).json()["status"] == "INCONCLUSIVA"
         enviar.assert_called_once()
         assert enviar.call_args.kwargs == {"tp_amb": "1"}
         assert client.post(consultar).status_code == 503
