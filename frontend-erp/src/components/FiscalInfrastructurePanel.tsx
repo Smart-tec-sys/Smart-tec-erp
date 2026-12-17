@@ -1,5 +1,6 @@
 import { prepareCentralFiscalEstablishment, type FiscalCentralEstablishment } from '../services/fiscalInfrastructure'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { FiscalGuidedReview } from './FiscalGuidedReview'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
@@ -70,10 +71,19 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       if (requestId === selectionRequest.current) setPreparingSale(false)
     }
   }
-  return <details>
-    <summary>Infraestrutura fiscal — configuração autorizada</summary>
-    <p>Somente OWNER/ADMIN. Requer instalação das migrations aprovadas. Envio conforme ambiente do documento e autorização exclusiva do servidor.
-      Certificado A3 e emissão NFS-e/NFC-e ainda dependem de adaptadores próprios.</p>
+  useEffect(() => {
+    let active = true
+    if (type !== 'NFE') return
+    listFiscalEstablishments().then(list => {
+      if (!active) return
+      if (list.some(est => est.empresa_id !== preparation.empresa_id)) throw new Error('Estabelecimento incompatível com a empresa da venda.')
+      setEstablishments(list)
+      if (list.length === 1 && !selectedRef.current) void selectEstablishment(String(list[0].id))
+    }).catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)) })
+    return () => { active = false }
+  }, [saleId, type, preparation.empresa_id])
+  return <details open>
+    <summary>Preparação e emissão fiscal</summary>
     <button type="button" disabled={busy} onClick={() => void run(async () => {
       setEstablishments(await listFiscalEstablishments()); return 'Estabelecimentos consultados.'
     })}>Consultar estabelecimentos</button>
@@ -81,6 +91,9 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       <option value="">Selecione</option>
       {establishments.map(est => <option key={est.id} value={est.id}>{est.nome} · {est.cnpj}</option>)}
     </select></label>
+    <details>
+      <summary>Configurações fiscais, certificado e classificação NCM</summary>
+      <p>Somente OWNER/ADMIN. Use estas configurações quando houver uma pendência. Certificado A3 e emissão NFS-e/NFC-e ainda dependem de adaptadores próprios.</p>
     {selected && <button type="button" disabled={busy || preparingSale} onClick={() => void run(async () => {
       const dados = await prepareCentralFiscalEstablishment()
       const atual = establishments.find(est => String(est.id) === selected)
@@ -291,6 +304,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         <button type="submit" disabled={busy}>Registrar aprovação fiscal</button>
       </form>}
     </>}
+    </details>
     {preparingSale && <p role="status">Conferindo a venda para o estabelecimento selecionado...</p>}
     {scopedPreparation && <p role="status">
       Preparação vinculada à venda #{scopedPreparation.pedido_id}, estabelecimento #{scopedPreparation.estabelecimento_id};
@@ -452,7 +466,15 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       })}>{document ? `Documento #${document.id} preparado` : `Salvar preparação ${type === 'NFE' ? 'NF-e' : 'NFC-e'} auditável`}</button>
       : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>}
     {document && <p>Documento #{document.id} · {document.status} · {document.numero === null ? 'número não reservado' : `número ${document.numero}`} · {document.ambiente === 'PRODUCAO' ? 'Produção — valor fiscal real' : 'Homologação — sem valor fiscal'}.</p>}
-    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado &&
+    {document && document.status === 'PREPARADO' && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <>
+      {current && <FiscalGuidedReview key={document.id} preparation={scopedPreparation} configuracao={current.configuracao}
+        busy={busy} onGenerate={(input, fundamento, itens) => void run(async () => {
+          setXmlDraft(null)
+          const draft = await generateFiscalXml(document.id, input, String(scopedPreparation.empresa_id))
+          setXmlDraft({ draft, fundamento, itens })
+          return 'Rascunho gerado. Confira o XML e os tributos antes de validar.'
+        })} />}
+      <details><summary>Revisão fiscal avançada (JSON)</summary>
       <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)
         const doc = document
@@ -483,25 +505,36 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           A operação com serviços ou destinatário de revenda permanece bloqueada para revisão.</p>
         <label>Revisão fiscal (JSON, sem senhas)<textarea name="revisao" required rows={10} /></label>
         <button type="submit" disabled={busy}>Gerar rascunho {producao ? 'de produção' : 'de homologação'}</button>
-      </form>}
+      </form></details></>}
     {document && xmlDraft && document.status === 'PREPARADO' && scopedPreparation &&
       <form onSubmit={e => {
         e.preventDefault(); const doc = document
         void run(async () => {
           const result = await validateFiscalXml(doc.id, xmlDraft.draft, xmlDraft.fundamento, xmlDraft.itens, String(scopedPreparation.empresa_id))
           setDocument(result); setXmlDraft(null)
-          return 'XML validado e número reservado. Ainda não foi assinado nem transmitido.'
+          // Se a assinatura falhar, o estado VALIDADO preserva a numeração e permite retomar.
+          const assinado = await signFiscalXml(doc.id, String(scopedPreparation.empresa_id))
+          setDocument(assinado)
+          const estado = await fiscalEmissionState(doc.id, String(scopedPreparation.empresa_id))
+          setEmission(estado)
+          return 'XML validado e assinado. Revise o resumo antes de autorizar o envio.'
         })
       }}>
-        <label>XML não assinado para conferência<textarea readOnly rows={12} value={xmlDraft.draft.xml} /></label>
-        <p>SHA-256: <code>{xmlDraft.draft.xml_sha256}</code> · Número sugerido: {xmlDraft.draft.numero_sugerido}</p>
+        <p>Número sugerido: {xmlDraft.draft.numero_sugerido} · Total fiscal: R$ {scopedPreparation.total_fiscal_nfe ?? scopedPreparation.total_comercial_venda}.</p>
+        <details>
+          <summary>Conferir XML completo e hash</summary>
+          <label>XML não assinado para conferência<textarea readOnly rows={12} value={xmlDraft.draft.xml} /></label>
+          <p>SHA-256: <code>{xmlDraft.draft.xml_sha256}</code></p>
+        </details>
         <label><input type="checkbox" required />Conferi o XML completo e assumo a revisão tributária da operação.</label>
-        <button type="submit" disabled={busy}>Validar e reservar número</button>
+        <button type="submit" disabled={busy}>Validar e assinar NF-e</button>
       </form>}
     {document && document.status === 'VALIDADO' && scopedPreparation &&
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const result = await signFiscalXml(document.id, String(scopedPreparation.empresa_id))
         setDocument(result)
+        const estado = await fiscalEmissionState(document.id, String(scopedPreparation.empresa_id))
+        setEmission(estado)
         return 'XML assinado. A nota ainda não foi transmitida ou autorizada.'
       })}>Assinar XML {producao ? 'de produção' : 'de homologação'}</button>}
     {document && ['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(document.status) && scopedPreparation && <>
@@ -516,7 +549,9 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       {emission?.habilitada && !emission.emissao && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
         e.preventDefault()
         void run(async () => {
-          const resultado = await (producao ? emitFiscalProduction : emitFiscalHomologation)(document.id, String(scopedPreparation.empresa_id))
+          const resultado = producao
+            ? await emitFiscalProduction(document.id, String(scopedPreparation.empresa_id), emission.xml_assinado_sha256 ?? '')
+            : await emitFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
           setEmission({ ...emission, emissao: resultado })
           return resultado.aviso || `Retorno SEFAZ: ${resultado.status}.`
         })
