@@ -105,6 +105,11 @@ class ValidarXmlInput(DadosFiscais):
     tributacao_itens: list["TributacaoItemRevisada"] = Field(min_length=1, max_length=990)
 
 
+class ConfirmarEmissaoProducaoInput(DadosFiscais):
+    autorizo_transmissao: Literal[True]
+    xml_assinado_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class TributacaoItemRevisada(DadosFiscais):
     item_id: int = Field(gt=0)
     cfop: str = Field(pattern=r"^[1-7][0-9]{3}$")
