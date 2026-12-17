@@ -15,7 +15,7 @@ concurrency:
 jobs:
   frontend:
     name: Build e testes da interface fiscal
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
