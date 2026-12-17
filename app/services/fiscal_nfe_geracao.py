@@ -47,7 +47,7 @@ def _chave(cnpj, serie, numero, emissao, codigo):
 
 
 def gerar_xml(db, tenant, documento_id, dados):
-    row = fiscal_documentos.documento(db, tenant, documento_id)
+    row = fiscal_documentos.documento(db, tenant, documento_id, bloquear=fiscal_documentos.modo_aprovacao_documento())
     if row.status != "PREPARADO" or row.tipo != "NFE" or row.ambiente not in ("HOMOLOGACAO", "PRODUCAO"):
         raise ValueError("Geração exige NF-e preparada em ambiente reconhecido.")
     producao = row.ambiente == "PRODUCAO"
@@ -219,6 +219,13 @@ def gerar_xml(db, tenant, documento_id, dados):
     info.append(_fragmento(dados.pagamento_xml, "pag"))
     xml = etree.tostring(root, encoding="utf-8", xml_declaration=True)
     validar_xsd(xml)
-    return {"xml": xml.decode("utf-8"), "xml_sha256": hashlib.sha256(xml).hexdigest(),
+    digest = hashlib.sha256(xml).hexdigest()
+    if producao and fiscal_documentos.modo_aprovacao_documento():
+        fiscal_documentos.auditar(db, tenant, "RASCUNHO_PRODUCAO_GERADO", {
+            "modo_aprovacao": "DOCUMENTO", "xml_sha256": digest,
+            "numero_sugerido": contador.proximo_numero,
+        }, row.id)
+        db.flush()
+    return {"xml": xml.decode("utf-8"), "xml_sha256": digest,
             "numero_sugerido": contador.proximo_numero, "chave": chave,
             "aviso": "Rascunho não assinado. Número não reservado; revisão fiscal obrigatória."}

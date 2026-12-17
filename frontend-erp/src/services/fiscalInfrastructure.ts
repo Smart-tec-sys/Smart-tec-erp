@@ -54,6 +54,41 @@ export async function prepareCentralFiscalEstablishment(): Promise<FiscalCentral
   return result
 }
 
+// Reusa o cadastro fiscal existente; nunca usa dados de outra empresa.
+export async function getFiscalProductProfile(productId: number, empresaEsperada: string) {
+  const { id, headers } = await company()
+  if (id !== empresaEsperada || !Number.isSafeInteger(productId) || productId <= 0) {
+    throw new Error('Produto ou empresa ativa incompatíveis com a revisão fiscal.')
+  }
+  const result = await request<{ empresa_id: number; produto_id: number; configurado: boolean; dados: import('./fiscalGuidedReview').FiscalProductProfile }>(
+    `/fiscal/cadastros/produtos/${productId}`, { method: 'GET', headers },
+  )
+  await sameCompany(id)
+  if (String(result.empresa_id) !== id || result.produto_id !== productId || !result.configurado) {
+    throw new Error('Classificação fiscal do produto não configurada.')
+  }
+  return result.dados
+}
+
+export type FiscalConferenceData = {
+  empresa_id: number; pedido_id: number; documento_id: number; referencia_preparacao: string
+  emitente: { nome: string; documento: string; cidade: string | null; uf: string | null }
+  destinatario: { nome: string | null; documento: string | null; logradouro: string | null; numero: string | null;
+    bairro: string | null; cidade: string | null; estado: string | null; cep: string | null } | null
+  municipio: string | null
+  pagamento: { formas: string[]; condicao: '0' | '1' | null; tipo: '01' | '03' | null }
+  produtos: Record<number, { perfil: import('./fiscalGuidedReview').FiscalProductProfile; codigo_barras: string | null }>
+}
+
+export async function getFiscalConferenceData(documentId: number, companyId: string, saleId: number, reference: string) {
+  const data = await call<FiscalConferenceData>(`/documentos/${documentId}/dados-conferencia`, 'GET', undefined, companyId)
+  if (String(data.empresa_id) !== companyId || data.documento_id !== documentId ||
+      data.pedido_id !== saleId || data.referencia_preparacao !== reference) {
+    throw new Error('Dados de conferência incompatíveis com a venda e documento ativos.')
+  }
+  return data
+}
+
 export const listFiscalEstablishments = () => call<FiscalEstablishment[]>('/estabelecimentos')
 export const createFiscalEstablishment = (cnpj: string, nome: string, configuracao: Record<string, unknown>) =>
   call<FiscalEstablishment>('/estabelecimentos', 'POST', { cnpj, nome, configuracao })
@@ -91,6 +126,16 @@ export type FiscalDocumentSummary = {
   reemitido_de_documento_id: number | null
   pendencias: { codigo: string; campo: string; mensagem: string }[]
   pendencias_preparacao: { codigo: string; campo: string; mensagem: string }[]
+}
+
+export async function getExistingSaleNfe(pedidoId: number, establishmentId: number, companyId: string) {
+  const data = await call<{ documento: FiscalDocumentSummary; total_fiscal: string | null } | null>(
+    `/vendas/${pedidoId}/nota-existente?estabelecimento_id=${establishmentId}`, 'GET', undefined, companyId)
+  if (data && (String(data.documento.empresa_id) !== companyId || data.documento.pedido_id !== pedidoId ||
+      data.documento.estabelecimento_id !== establishmentId || data.documento.tipo !== 'NFE' || data.documento.numero === null)) {
+    throw new Error('Nota existente incompatível com a venda selecionada.')
+  }
+  return data
 }
 
 export async function saveFiscalDraft(
@@ -169,8 +214,12 @@ export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
 export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
 
-export const emitFiscalProduction = (id: number, empresaEsperada: string) =>
-  call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', undefined, empresaEsperada)
+export const emitFiscalProduction = (id: number, empresaEsperada: string, xmlAssinadoSha256: string) => {
+  if (!/^[a-f0-9]{64}$/.test(xmlAssinadoSha256)) throw new Error('Confira o XML assinado antes da transmissão.')
+  return call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', {
+    autorizo_transmissao: true, xml_assinado_sha256: xmlAssinadoSha256,
+  }, empresaEsperada)
+}
 export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-producao`, 'POST', undefined, empresaEsperada)
 
@@ -235,3 +284,4 @@ export const searchOfficialNcm = (
   }),
   'GET', undefined, empresaEsperada
 )
+

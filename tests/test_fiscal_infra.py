@@ -557,7 +557,8 @@ def documento_sintetico(infra, a1):
     <tpEmis>1</tpEmis><cDV>{chave[-1]}</cDV><dhEmi>2026-11-13T10:00:00-03:00</dhEmi><tpAmb>2</tpAmb></ide>
     <emit><CNPJ>11222333000181</CNPJ></emit><dest><CNPJ>11222333000181</CNPJ></dest>
     <det nItem="1"><prod><xProd>Descrição congelada da venda</xProd><uCom>UN</uCom>
-    <NCM>01012100</NCM><CFOP>5102</CFOP><qCom>1</qCom><vUnCom>100</vUnCom><vProd>100.00</vProd><vDesc>10</vDesc></prod>
+    <NCM>01012100</NCM><CFOP>5102</CFOP><qCom>1</qCom><vUnCom>100</vUnCom><vProd>100.00</vProd>
+    <uTrib>UN</uTrib><qTrib>1</qTrib><vUnTrib>100</vUnTrib><vDesc>10</vDesc></prod>
     <imposto><ICMS><ICMS00><orig>0</orig><CST>00</CST></ICMS00></ICMS></imposto></det>
     <total><ICMSTot><vNF>90</vNF></ICMSTot></total></infNFe></NFe>"""
     return infra, result["id"], xml
@@ -1336,6 +1337,11 @@ def test_certificado_kms_nao_serve_estabelecimento_de_outro_cnpj(infra, monkeypa
     ("<vNF>90</vNF>", "<vNF>91</vNF>"),
     ("<NCM>01012100</NCM>", "<NCM>99999999</NCM>"),
     ("<qCom>1</qCom>", "<qCom>2</qCom>"),
+    ("<qTrib>1</qTrib>", "<qTrib>2</qTrib>"),
+    ("<vUnTrib>100</vUnTrib>", "<vUnTrib>99</vUnTrib>"),
+    ("<qTrib>1</qTrib>", ""),
+    ("<vUnTrib>100</vUnTrib>", ""),
+    ("<uTrib>UN</uTrib>", ""),
     ("<CFOP>5102</CFOP>", "<CFOP>6102</CFOP>"),
     ("<vDesc>10</vDesc>", "<vDesc>0</vDesc>"),
     ("<vProd>100.00</vProd>", "<vProd>500.00</vProd>"),
@@ -1669,7 +1675,9 @@ def test_reconciliar_391_sem_retransmitir(documento_sintetico, monkeypatch, caso
             fiscal_documentos.preparar(db, tenant, dados)
 
 
-def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
+@pytest.mark.parametrize("modo_documento", [False, True])
+def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch, modo_documento):
+    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_APROVACAO_DOCUMENTO", "1" if modo_documento else "0")
     from pathlib import Path
     from lxml import etree
     from app.schemas.fiscal_infra import GerarXmlNfeInput
@@ -1748,9 +1756,23 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
     monkeypatch.setenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID", "1")
     monkeypatch.setattr(fiscal_kms_lambda, "lambda_configurado", lambda empresa_id: empresa_id == 1)
     monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "a" * 64)
-    with pytest.raises(ValueError, match="hash autorizado"):
-        fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
-    monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", rascunho["xml_sha256"])
+    if modo_documento:
+        # Hash externo incorreto não é usado no piloto; alterações no XML do
+        # último rascunho, ainda que tenham novo hash conferido, são bloqueadas.
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"].replace("<ide>", "<ide> ", 1)))
+        evento = db.query(EventoFiscalDB).filter_by(documento_id=nova["id"], acao="RASCUNHO_PRODUCAO_GERADO").one()
+        assert evento.detalhes["xml_sha256"] == rascunho["xml_sha256"]
+        assert evento.empresa_id == 1
+        antigo = rascunho
+        rascunho = fiscal_nfe_geracao.gerar_xml(db, tenant, nova["id"], dados)
+        assert antigo["xml_sha256"] != rascunho["xml_sha256"]
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(antigo["xml"]))
+    else:
+        with pytest.raises(ValueError, match="hash autorizado"):
+            fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
+        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", rascunho["xml_sha256"])
     with pytest.raises(ValueError, match="sem cofre legado"):
         fiscal_documentos.validar(db, tenant, nova["id"], revisao_xml(rascunho["xml"]))
     db.delete(db.query(CertificadoFiscalDB).one())
@@ -1789,14 +1811,32 @@ def test_rascunho_producao_sem_reservar(documento_sintetico, a1, monkeypatch):
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_ENVIO", "1")
         monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", "a" * 64)
         assert client.post(emitir).status_code == 409
-        assert client.get(estado_url).json()["habilitada"] is False
+        digest_assinado = hashlib.sha256(bytes(row.xml_assinado)).hexdigest()
+        confirmacao = {"autorizo_transmissao": True, "xml_assinado_sha256": digest_assinado}
+        if modo_documento:
+            assert client.get(estado_url).json()["habilitada"] is True
+            assert client.post(emitir, json={**confirmacao, "xml_assinado_sha256": "b" * 64}).status_code == 409
+            assert client.post(emitir, json={**confirmacao, "autorizo_transmissao": False}).status_code == 422
+            evento = db.query(EventoFiscalDB).filter_by(documento_id=row.id, acao="XML_ASSINADO").one()
+            assert evento.detalhes["xml_assinado_sha256"] == digest_assinado
+            assert evento.detalhes["modo_aprovacao"] == "DOCUMENTO"
+            detalhes = dict(evento.detalhes)
+            evento.detalhes = {**detalhes, "xml_assinado_sha256": "b" * 64}
+            db.commit()
+            assert client.get(estado_url).json()["habilitada"] is False
+            assert client.post(emitir, json=confirmacao).status_code == 409
+            evento.detalhes = detalhes
+            db.commit()
+        else:
+            assert client.get(estado_url).json()["habilitada"] is False
+            monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", digest_assinado)
         enviar.assert_not_called()
-        monkeypatch.setenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", hashlib.sha256(bytes(row.xml_assinado)).hexdigest())
         assert client.get(estado_url).json()["habilitada"] is True
-        resultado = client.post(emitir)
+        resposta_envio = {"json": confirmacao} if modo_documento else {}
+        resultado = client.post(emitir, **resposta_envio)
         assert resultado.status_code == 200, resultado.text
         assert resultado.json()["status"] == "INCONCLUSIVA"
-        assert client.post(emitir).json()["status"] == "INCONCLUSIVA"
+        assert client.post(emitir, **resposta_envio).json()["status"] == "INCONCLUSIVA"
         enviar.assert_called_once()
         assert enviar.call_args.kwargs == {"tp_amb": "1"}
         assert client.post(consultar).status_code == 503
@@ -1873,3 +1913,37 @@ def test_danfe_ambientes_conferidos(ambiente, ambiente_emissao, amb_xml, amb_pro
         with pytest.raises(ValueError):
             svc.gerar(db, object(), 1)
         renderer.assert_not_called()
+
+
+
+def test_conferencia_recupera_dados_sem_reservar_e_nota_numerada(documento_sintetico):
+    infra, doc_id, xml = documento_sintetico
+    db, venda, tenant, _, client = infra
+    Base.metadata.create_all(db.bind, tables=[Base.metadata.tables[n] for n in ("formas_pagamento", "pedido_parcelas")])
+    produto = db.get(ProdutoDB, 1)
+    produto.codigo_barras = "SEM GTIN"
+    db.commit()
+    row = db.get(DocumentoFiscalDB, doc_id)
+    url = f"/fiscal/infra/vendas/{venda.id}/nota-existente?estabelecimento_id={row.estabelecimento_id}"
+    assert client.get(url).json() is None
+    resposta = client.get(f"/fiscal/infra/documentos/{doc_id}/dados-conferencia")
+    assert resposta.status_code == 200, resposta.text
+    dados = resposta.json()
+    assert dados["empresa_id"] == tenant.empresa_id and dados["pedido_id"] == venda.id
+    assert dados["municipio"] == "3550308"
+    assert dados["produtos"]["1"]["codigo_barras"] == "SEM GTIN"
+    assert dados["pagamento"]["tipo"] is None
+    assert resposta.headers["cache-control"] == "no-store"
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == 1
+    assert db.query(DocumentoFiscalDB).count() == 1
+    with patch("app.services.fiscal_documentos.validar_xsd", return_value="a" * 64):
+        fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))
+        db.commit()
+    existente = client.get(url)
+    assert existente.status_code == 200
+    assert existente.json()["documento"]["id"] == doc_id
+    assert existente.json()["documento"]["status"] == "VALIDADO"
+    assert db.query(DocumentoFiscalDB).count() == 1
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == 2
+    resposta = client.get(f"/fiscal/infra/documentos/{doc_id}/dados-conferencia")
+    assert resposta.status_code == 409
