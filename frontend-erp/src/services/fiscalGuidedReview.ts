@@ -41,6 +41,17 @@ export type GuidedReview = {
   municipio: string; frete: '3' | '4' | '9'; pagamento: '01' | '03'
   pagamentoPrazo: '0' | '1'; fundamento: string; confirmado: boolean
   tributos: Record<number, string>; semGtin: Record<number, boolean>
+  codigosGtin?: Record<number, string>
+}
+
+// A validação local verifica formato e dígito, não a titularidade no cadastro GS1.
+export function fiscalGtin(value: string | null | undefined): string | null {
+  const code = (value ?? '').trim().toUpperCase()
+  if (code === 'SEM GTIN') return code
+  if (!/^(?:[0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14})$/.test(code) || /^0+$/.test(code)) return null
+  const digits = code.slice(0, -1).split('').reverse()
+  const sum = digits.reduce((n, d, i) => n + Number(d) * (i % 2 === 0 ? 3 : 1), 0)
+  return (10 - sum % 10) % 10 === Number(code.at(-1)) ? code : null
 }
 
 // Escopo deliberadamente estreito: venda interna presencial, consumidor final
@@ -65,7 +76,9 @@ export function buildGuidedNfeReview(
   const itens = preparation.itens.map(item => {
     const profile = profiles[item.cadastro_id ?? 0]
     if (!supportedProfile(item, profile)) throw new Error('Classificação fiscal não coberta ou divergente no produto ' + item.descricao + '.')
-    if (!input.semGtin[item.item_id]) throw new Error('Confirme a ausência de GTIN de cada produto ou use a revisão avançada.')
+    const gtin = fiscalGtin(input.codigosGtin?.[item.item_id] ?? (input.semGtin[item.item_id] ? 'SEM GTIN' : null))
+    if (!gtin) throw new Error('Informe o GTIN válido ou confirme SEM GTIN para ' + item.descricao + '.')
+    if (gtin === 'SEM GTIN' && !input.semGtin[item.item_id]) throw new Error('Confirme a ausência de GTIN para ' + item.descricao + '.')
     const unidade = item.unidade_fiscal ?? item.unidade
     if (!unidade || !/^[A-Z0-9]{1,6}$/.test(unidade)) throw new Error('Unidade fiscal não suportada.')
     const quantidade = decimal(item.quantidade_fiscal ?? item.quantidade, 4, 'Quantidade')
@@ -83,7 +96,7 @@ export function buildGuidedNfeReview(
       '<PIS><PISOutr><CST>99</CST><vBC>0.00</vBC><pPIS>0.00</pPIS><vPIS>0.00</vPIS></PISOutr></PIS>' +
       '<COFINS><COFINSOutr><CST>99</CST><vBC>0.00</vBC><pCOFINS>0.00</pCOFINS><vCOFINS>0.00</vCOFINS></COFINSOutr></COFINS></imposto>'
     return { item_id: item.item_id, cfop: profile.cfop_padrao_saida!, cst_csosn: '102', origem,
-      gtin: 'SEM GTIN', gtin_tributavel: 'SEM GTIN', unidade_tributavel: unidade,
+      gtin, gtin_tributavel: gtin, unidade_tributavel: unidade,
       quantidade_tributavel: quantidade, valor_unitario_tributavel: preco, imposto_xml: imposto }
   })
   const total = cents(preparation.total_fiscal_nfe ?? preparation.total_comercial_venda, 'Total fiscal')
@@ -106,3 +119,4 @@ export function buildGuidedNfeReview(
       (input.pagamento === '03' ? '<card><tpIntegra>2</tpIntegra></card>' : '') + '</detPag></pag>',
   }
 }
+

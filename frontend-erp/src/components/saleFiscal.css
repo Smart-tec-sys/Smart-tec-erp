@@ -136,3 +136,28 @@
   .sale-fiscal-stage, .sale-fiscal-flow > form { padding: 12px; }
   .sale-fiscal-actions > button { flex-basis: 100%; }
 }
+
+
+/* Documento fiscal editável, sem aparência de formulário técnico. */
+.sale-fiscal-note { display: grid; gap: 14px; min-width: 0; color: var(--color-text, #21242a); }
+.sale-fiscal-flow > div > .sale-fiscal-note { border: 1px solid var(--color-border, #e2e4e7); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+.sale-fiscal-note-heading { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid var(--color-border, #e2e4e7); padding-bottom: 12px; }
+.sale-fiscal-note-heading h4 { font-size: 18px; }
+.sale-fiscal-note-heading small, .sale-fiscal-note-heading > span, .sale-fiscal-note small { display: block; font-size: 12px; color: var(--color-muted, #6b7280); }
+.sale-fiscal-note-heading > span { border: 1px solid var(--color-border, #e2e4e7); border-radius: 6px; padding: 4px 8px; }
+.sale-fiscal-party, .sale-fiscal-preview-parties section { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.sale-fiscal-party span, .sale-fiscal-preview-parties span { font-size: 13px; }
+.sale-fiscal-preview-parties { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.sale-fiscal-preview-parties section { padding: 12px; border: 1px solid var(--color-border, #e2e4e7); border-radius: 9px; align-content: start; }
+.sale-fiscal-note-product { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--color-border, #e2e4e7); min-width: 0; }
+.sale-fiscal-note-product-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.sale-fiscal-note-product-head > div { min-width: 0; }
+.sale-fiscal-note-product-head > strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sale-fiscal-note-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.sale-fiscal-note input[readonly] { background: var(--color-background, #f3f4f6); cursor: default; }
+.sale-fiscal-flow > div[hidden] { display: none; }
+@media(max-width:640px) {
+  .sale-fiscal-preview-parties { grid-template-columns: minmax(0,1fr); }
+  .sale-fiscal-note-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sale-fiscal-flow > div > .sale-fiscal-note { padding: 12px; }
+}

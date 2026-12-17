@@ -58,3 +58,17 @@ test('dinheiro à vista e total de vários itens com arredondamento exato', () =
   assert.match(r.pagamento_xml, /<vPag>3376.22<\/vPag>/)
   assert.doesNotMatch(r.pagamento_xml, /<card>/)
 })
+
+
+test('reutiliza GTIN explícito e recusa dígito inválido', () => {
+  const x = make()
+  x.input.semGtin[83] = false
+  x.input.codigosGtin = {83: '7891234567895'}
+  const r = buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL')
+  assert.equal(r.itens[0].gtin, '7891234567895')
+  assert.equal(r.itens[0].gtin_tributavel, '7891234567895')
+  x.input.codigosGtin[83] = '7891234567894'
+  assert.throws(() => buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL'))
+  x.input.codigosGtin[83] = 'SEM GTIN'
+  assert.throws(() => buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL'))
+})

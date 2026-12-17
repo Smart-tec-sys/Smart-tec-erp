@@ -1,11 +1,13 @@
 import { prepareCentralFiscalEstablishment, type FiscalCentralEstablishment } from '../services/fiscalInfrastructure'
 import { useEffect, useRef, useState } from 'react'
 import { FiscalGuidedReview } from './FiscalGuidedReview'
+import { FiscalNfePreview } from './FiscalNfePreview'
+import { emitReviewedNfe } from '../services/fiscalReviewedEmission'
 import { formatCurrency } from '../types/budget'
 import { fiscalFlowPresentation } from '../services/fiscalFlowPresentation'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
-  saveFiscalDraft, updateOfficialNcm, uploadFiscalCertificate,
+  saveFiscalDraft, getExistingSaleNfe, updateOfficialNcm, uploadFiscalCertificate,
   updateFiscalEstablishment, syncFiscalMunicipality, configureFiscalNumbering, generateFiscalXml, validateFiscalXml, signFiscalXml,
   diagnoseFiscalWsdl, fiscalEmissionState, emitFiscalHomologation, consultFiscalHomologation, emitFiscalProduction, consultFiscalProduction, recoverFiscalHomologation217, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
   type FiscalDocumentSummary, type FiscalEmissionState, type FiscalEstablishment, type FiscalTaxReview, type FiscalXmlDraft, type NcmAnalysis, type NcmCharacteristics,
@@ -37,6 +39,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [scopedPreparation, setScopedPreparation] = useState<FiscalPreparation | null>(null)
   const [preparingSale, setPreparingSale] = useState(false)
   const [document, setDocument] = useState<FiscalDocumentSummary | null>(null)
+  const [recoveredTotal, setRecoveredTotal] = useState<string | null>(null)
   const [xmlDraft, setXmlDraft] = useState<{ draft: FiscalXmlDraft; fundamento: string; itens: FiscalTaxReview[] } | null>(null)
   const [emission, setEmission] = useState<FiscalEmissionState | null>(null)
   const [fiscalDestination, setFiscalDestination] = useState<FiscalDestinationInput | null>(null)
@@ -44,6 +47,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [fiscalComposition, setFiscalComposition] = useState<FiscalCompositionInput | null>(null)
   const selectionRequest = useRef(0)
   const selectedRef = useRef('')
+  const autoPrepared = useRef(new Set<string>())
   const current = establishments.find(est => String(est.id) === selected)
   const producao = document?.ambiente === 'PRODUCAO'
   async function run(action: () => Promise<string>) {
@@ -57,6 +61,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     setSelected(value)
     setScopedPreparation(null)
     setDocument(null)
+    setRecoveredTotal(null)
     setXmlDraft(null)
     setEmission(null)
     setFiscalDestination(null)
@@ -68,7 +73,16 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     setError('')
     try {
       const prepared = await prepareSaleFiscal(saleId, type, Number(value))
-      if (requestId === selectionRequest.current && selectedRef.current === value) setScopedPreparation(prepared)
+      const old = type === 'NFE' ? await getExistingSaleNfe(saleId, Number(value), String(prepared.empresa_id)) : null
+      if (requestId !== selectionRequest.current || selectedRef.current !== value) return
+      setScopedPreparation(prepared)
+      if (old) {
+        setDocument(old.documento); setRecoveredTotal(old.total_fiscal)
+        if (['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(old.documento.status)) {
+          const state = await fiscalEmissionState(old.documento.id, String(prepared.empresa_id))
+          if (requestId === selectionRequest.current && selectedRef.current === value) setEmission(state)
+        }
+      }
     } catch (e) {
       if (requestId === selectionRequest.current) setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -87,8 +101,36 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       .finally(() => { if (active) setLoadingEstablishments(false) })
     return () => { active = false }
   }, [saleId, type, preparation.empresa_id])
+  async function openDraft() {
+    if (type === 'NFSE' || !scopedPreparation || scopedPreparation.estabelecimento_id !== Number(selected)) {
+      throw new Error('Atualize a preparação para o estabelecimento selecionado antes de abrir a nota.')
+    }
+    const result = await saveFiscalDraft(
+      saleId, Number(selected), type, scopedPreparation.referencia_preparacao,
+      fiscalDestination ?? undefined, serviceReviews, undefined, fiscalComposition ?? undefined,
+    )
+    setDocument(result); setShowPreparation(false); setRecoveredTotal(null)
+    if (['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(result.status)) {
+      setEmission(await fiscalEmissionState(result.id, String(scopedPreparation.empresa_id)))
+    }
+    return result.status === 'PREPARADO' ? 'Dados recuperados da venda.' : 'Documento existente recuperado.'
+  }
+  useEffect(() => {
+    if (type !== 'NFE' || !scopedPreparation || !selected || document || busy || preparingSale || loadingEstablishments ||
+        scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
+        scopedPreparation.empresa_id !== preparation.empresa_id || scopedPreparation.tipo_documento !== type ||
+        scopedPreparation.itens_fora_escopo.length || scopedPreparation.pendencias.some(p =>
+          !['TRIBUTACAO_ITEM_PENDENTE', 'REVISAO_FISCAL_COMPLETA', 'INTEGRACAO_INDISPONIVEL', 'CREDENCIAL_NAO_CONFIGURADA', 'PRODUCAO_BLOQUEADA'].includes(p.codigo))) return
+    const key = scopedPreparation.referencia_preparacao
+    if (autoPrepared.current.has(key)) return
+    autoPrepared.current.add(key)
+    // Apenas cria/recupera a preparação idempotente, sem reservar número ou transmitir.
+    void run(openDraft)
+  }, [type, scopedPreparation, selected, document, busy, preparingSale, loadingEstablishments, saleId, preparation.empresa_id])
   const activePreparation = scopedPreparation ?? preparation
   const pending = document?.pendencias ?? activePreparation.pendencias
+  const actionablePending = pending.filter(p => !['TRIBUTACAO_ITEM_PENDENTE', 'REVISAO_FISCAL_COMPLETA',
+    'INTEGRACAO_INDISPONIVEL', 'PRODUCAO_BLOQUEADA'].includes(p.codigo))
   const presentation = fiscalFlowPresentation(document, emission, !!xmlDraft, showPreparation)
   const { authorized, stage, canEditPreparation } = presentation
   const documentLabel = type === 'NFE' ? 'NF-e' : type === 'NFCE' ? 'NFC-e' : 'NFS-e'
@@ -108,18 +150,12 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     if (error) stageRef.current?.scrollIntoView({ block: 'nearest' })
   }, [error])
   const needsComposition = !!scopedPreparation?.itens_fora_escopo_detalhes.length
-  const fiscalTotal = activePreparation.total_fiscal_nfe
+  const snapshotMatches = !document || document.referencia_preparacao === scopedPreparation?.referencia_preparacao
+  const fiscalTotal = recoveredTotal ?? (snapshotMatches ? activePreparation.total_fiscal_nfe : null)
   return <div className="sale-fiscal-flow" aria-busy={busy || preparingSale || loadingEstablishments}>
-    <ol className="sale-fiscal-steps" aria-label={`Etapas da ${documentLabel}`}>
-      {(['prepare', 'review', 'emit'] as const).map((step, index) =>
-        <li key={step} aria-current={stage === step ? 'step' : undefined}
-          data-completed={stage === 'done' || ['prepare', 'review', 'emit'].indexOf(stage) > index}>
-          <span>{index + 1}</span>{['Preparação', 'Conferência', 'Emissão'][index]}
-        </li>)}
-    </ol>
     <div className="sale-fiscal-stage" ref={stageRef} tabIndex={-1}>
       <div className="sale-fiscal-stage-title">
-        <h3>{authorized ? `${documentLabel} autorizada` : stage === 'prepare' ? 'Preparar nota fiscal' : stage === 'review' ? 'Conferir nota fiscal' : 'Emissão e retorno da SEFAZ'}</h3>
+        <h3>{authorized ? `${documentLabel} autorizada` : stage === 'prepare' ? 'Dados da nota fiscal' : stage === 'review' ? 'Conferência da NF-e' : 'Situação da NF-e'}</h3>
         {document && <span className="sale-fiscal-status" data-authorized={authorized}>{authorized ? 'Autorizada' : emission?.emissao?.status === 'REJEITADA' ? 'Rejeitada' : emission?.emissao?.status === 'INCONCLUSIVA' ? 'Retorno inconclusivo' : document.status === 'PREPARADO' ? 'Rascunho' : document.status === 'VALIDADO' ? 'Validada' : document.status === 'ASSINADO' ? 'Assinada' : document.status}</span>}
       </div>
       {fiscalTotal !== null && <div className="sale-fiscal-total"><span>Total fiscal previsto</span><strong>{formatCurrency(Number(fiscalTotal))}</strong></div>}
@@ -128,7 +164,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       {message && <p className="sale-fiscal-notice" role="status">{message}</p>}
       {error && <p role="alert" className="api-message error">{error}</p>}
       {!authorized && pending.length > 0 && <details className="sale-fiscal-disclosure sale-fiscal-pending" key={activePreparation.referencia_preparacao}>
-        <summary>{pending.length} aviso(s) ou pendência(s) fiscal(is)</summary>
+        <summary>{actionablePending.length ? `${actionablePending.length} ponto(s) a revisar` : 'Informações técnicas da preparação'}</summary>
         <ul>{pending.map((item, index) => <li key={`${item.codigo}-${item.campo}-${index}`}>{item.mensagem}</li>)}</ul>
       </details>}
     </div>
@@ -529,32 +565,19 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
       scopedPreparation.tipo_documento !== type || preparation.pedido_id !== saleId ||
       preparation.tipo_documento !== type}
-      onClick={() => void run(async () => {
-        if (!scopedPreparation || scopedPreparation.estabelecimento_id !== Number(selected)) {
-          throw new Error('Atualize a preparação para o estabelecimento selecionado antes de salvar.')
-        }
-        const result = await saveFiscalDraft(
-          saleId, Number(selected), type, scopedPreparation.referencia_preparacao,
-          fiscalDestination ?? undefined, serviceReviews, undefined, fiscalComposition ?? undefined,
-        )
-        setDocument(result); setShowPreparation(false)
-        if (['ASSINADO', 'AUTORIZADO', 'REJEITADO'].includes(result.status)) {
-          setEmission(await fiscalEmissionState(result.id, String(scopedPreparation.empresa_id)))
-        }
-        return result.status === 'PREPARADO' ? 'Preparação salva. Confira os dados fiscais.' : 'Documento existente recuperado.'
-      })}>Continuar para conferência</button>
+      onClick={() => void run(openDraft)}>Abrir conferência da nota</button>
       : <p role="status">Persistência de NFS-e ainda não está disponível nesta infraestrutura.</p>)}
     </section>}
     {document && <div className="sale-fiscal-document"><strong>{document.numero === null ? 'Numeração ainda não reservada' : `${documentLabel} nº ${document.numero} · Série ${document.serie}`}</strong><small>{document.ambiente === 'PRODUCAO' ? 'Produção — valor fiscal real' : 'Homologação — sem valor fiscal'}</small></div>}
     {document && presentation.showTaxReview && type === 'NFE' && scopedPreparation && document.ambiente !== scopedPreparation.ambiente_configurado &&
       <p className="api-message error" role="alert">O ambiente do documento diverge da preparação atual. Reveja a preparação antes de continuar.</p>}
-    {document && presentation.showTaxReview && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <>
-      {current && <FiscalGuidedReview key={document.id} preparation={scopedPreparation} configuracao={current.configuracao}
+    {document && document.status === 'PREPARADO' && !showPreparation && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <div hidden={!presentation.showTaxReview}>
+      {current && <FiscalGuidedReview key={document.id} documentId={document.id} preparation={scopedPreparation} configuracao={current.configuracao} onReviewPreparation={() => setShowPreparation(true)}
         busy={busy} onGenerate={(input, fundamento, itens) => void run(async () => {
           setXmlDraft(null)
           const draft = await generateFiscalXml(document.id, input, String(scopedPreparation.empresa_id))
           setXmlDraft({ draft, fundamento, itens })
-          return 'Rascunho gerado. Confira o XML e os tributos antes de validar.'
+          return 'Nota pronta para conferência final. Nenhuma nota transmitida.'
         })} />}
       <details className="sale-fiscal-disclosure"><summary>Revisão fiscal avançada (JSON)</summary>
       <form onSubmit={e => {
@@ -587,34 +610,35 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
           A operação com serviços ou destinatário de revenda permanece bloqueada para revisão.</p>
         <label>Revisão fiscal (JSON, sem senhas)<textarea name="revisao" required rows={10} /></label>
         <button type="submit" disabled={busy}>Gerar rascunho {producao ? 'de produção' : 'de homologação'}</button>
-      </form></details></>}
+      </form></details></div>}
     {document && xmlDraft && presentation.showXmlReview && scopedPreparation &&
       <form onSubmit={e => {
-        e.preventDefault(); const doc = document
-        void run(async () => {
-          const result = await validateFiscalXml(doc.id, xmlDraft.draft, xmlDraft.fundamento, xmlDraft.itens, String(scopedPreparation.empresa_id))
-          setDocument(result); setXmlDraft(null)
-          // Se a assinatura falhar, o estado VALIDADO preserva a numeração e permite retomar.
-          const assinado = await signFiscalXml(doc.id, String(scopedPreparation.empresa_id))
-          setDocument(assinado)
-          const estado = await fiscalEmissionState(doc.id, String(scopedPreparation.empresa_id))
-          setEmission(estado)
-          return 'XML validado e assinado. Revise o resumo antes de autorizar o envio.'
-        })
+        e.preventDefault()
+        const confirmed = new FormData(e.currentTarget).get('autorizacao_envio') === 'on'
+        const empresaId = String(scopedPreparation.empresa_id)
+        void run(() => emitReviewedNfe(document, xmlDraft.draft, xmlDraft.fundamento, xmlDraft.itens,
+          empresaId, confirmed, {
+            validate: validateFiscalXml, sign: signFiscalXml, state: fiscalEmissionState,
+            sendProduction: emitFiscalProduction, sendHomologation: emitFiscalHomologation,
+          }, {
+            onValidated: result => { setDocument(result); setXmlDraft(null) },
+            onSigned: setDocument, onState: setEmission,
+          }))
       }}>
-        <p>Número sugerido: {xmlDraft.draft.numero_sugerido} · Total fiscal: R$ {scopedPreparation.total_fiscal_nfe ?? scopedPreparation.total_comercial_venda}.</p>
+        <FiscalNfePreview xml={xmlDraft.draft.xml} />
         <details className="sale-fiscal-disclosure">
-          <summary>Conferir XML completo e hash</summary>
+          <summary>XML integral e identificação técnica</summary>
           <label>XML não assinado para conferência<textarea readOnly rows={12} value={xmlDraft.draft.xml} /></label>
           <p>SHA-256: <code>{xmlDraft.draft.xml_sha256}</code></p>
         </details>
-        <label><input type="checkbox" required />Conferi o XML completo e assumo a revisão tributária da operação.</label>
+        <label><input name="autorizacao_envio" type="checkbox" required />Conferi a nota e o XML, assumo a revisão tributária e {producao ? 'autorizo sua transmissão real à SEFAZ-SP, com efeitos fiscais.' : 'autorizo a transmissão exclusivamente em homologação.'}</label>
         <div className="sale-fiscal-actions">
-          <button type="submit" disabled={busy}>Validar e assinar NF-e</button>
-          <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => setXmlDraft(null)}>Rever dados fiscais</button>
+          <button type="submit" disabled={busy}>{producao ? 'Emitir NF-e' : 'Emitir NF-e em homologação'}</button>
+          <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => setXmlDraft(null)}>Editar dados da nota</button>
         </div>
       </form>}
-    {document && presentation.showSignature && scopedPreparation &&
+    {document && !snapshotMatches && !authorized && !emission?.emissao && <p role="alert">Existe documento numerado associado a uma preparação anterior. Consulte a situação antes de qualquer nova emissão.</p>}
+    {document && snapshotMatches && presentation.showSignature && scopedPreparation &&
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const result = await signFiscalXml(document.id, String(scopedPreparation.empresa_id))
         setDocument(result)
@@ -631,9 +655,10 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
         {emission.emissao && ` Situação: ${emission.emissao.status} · ${emission.emissao.motivo_sefaz || 'sem resposta conclusiva'}.`}
       </p>}
       {producao && emission?.xml_assinado_sha256 && <details className="sale-fiscal-disclosure"><summary>Identificação do XML assinado</summary><code>{emission.xml_assinado_sha256}</code></details>}
-      {emission && presentation.showTransmission && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
+      {emission && snapshotMatches && presentation.showTransmission && <form key={`${document.id}-${document.ambiente}`} onSubmit={e => {
         e.preventDefault()
         void run(async () => {
+          setEmission(null)
           const resultado = producao
             ? await emitFiscalProduction(document.id, String(scopedPreparation.empresa_id), emission.xml_assinado_sha256 ?? '')
             : await emitFiscalHomologation(document.id, String(scopedPreparation.empresa_id))
@@ -695,7 +720,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
             fiscalDestination ?? undefined, serviceReviews,
             { documentoId: document.id, fundamento }, fiscalComposition ?? undefined,
           )
-          setDocument(nova); setXmlDraft(null); setEmission(null)
+          setDocument(nova); setRecoveredTotal(null); setXmlDraft(null); setEmission(null)
           return `Nova revisão fiscal preparada como documento #${nova.id}; o documento rejeitado foi preservado.`
         })
       }}>
@@ -706,4 +731,5 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     </>}
   </div>
 }
+
 

@@ -1907,3 +1907,37 @@ def test_danfe_ambientes_conferidos(ambiente, ambiente_emissao, amb_xml, amb_pro
         with pytest.raises(ValueError):
             svc.gerar(db, object(), 1)
         renderer.assert_not_called()
+
+
+
+def test_conferencia_recupera_dados_sem_reservar_e_nota_numerada(documento_sintetico):
+    infra, doc_id, xml = documento_sintetico
+    db, venda, tenant, _, client = infra
+    Base.metadata.create_all(db.bind, tables=[Base.metadata.tables[n] for n in ("formas_pagamento", "pedido_parcelas")])
+    produto = db.get(ProdutoDB, 1)
+    produto.codigo_barras = "SEM GTIN"
+    db.commit()
+    row = db.get(DocumentoFiscalDB, doc_id)
+    url = f"/fiscal/infra/vendas/{venda.id}/nota-existente?estabelecimento_id={row.estabelecimento_id}"
+    assert client.get(url).json() is None
+    resposta = client.get(f"/fiscal/infra/documentos/{doc_id}/dados-conferencia")
+    assert resposta.status_code == 200, resposta.text
+    dados = resposta.json()
+    assert dados["empresa_id"] == tenant.empresa_id and dados["pedido_id"] == venda.id
+    assert dados["municipio"] == "3550308"
+    assert dados["produtos"]["1"]["codigo_barras"] == "SEM GTIN"
+    assert dados["pagamento"]["tipo"] is None
+    assert resposta.headers["cache-control"] == "no-store"
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == 1
+    assert db.query(DocumentoFiscalDB).count() == 1
+    with patch("app.services.fiscal_documentos.validar_xsd", return_value="a" * 64):
+        fiscal_documentos.validar(db, tenant, doc_id, revisao_xml(xml))
+        db.commit()
+    existente = client.get(url)
+    assert existente.status_code == 200
+    assert existente.json()["documento"]["id"] == doc_id
+    assert existente.json()["documento"]["status"] == "VALIDADO"
+    assert db.query(DocumentoFiscalDB).count() == 1
+    assert db.query(NumeracaoFiscalDB).one().proximo_numero == 2
+    resposta = client.get(f"/fiscal/infra/documentos/{doc_id}/dados-conferencia")
+    assert resposta.status_code == 409
