@@ -54,6 +54,22 @@ export async function prepareCentralFiscalEstablishment(): Promise<FiscalCentral
   return result
 }
 
+// Reusa o cadastro fiscal existente; nunca usa dados de outra empresa.
+export async function getFiscalProductProfile(productId: number, empresaEsperada: string) {
+  const { id, headers } = await company()
+  if (id !== empresaEsperada || !Number.isSafeInteger(productId) || productId <= 0) {
+    throw new Error('Produto ou empresa ativa incompatíveis com a revisão fiscal.')
+  }
+  const result = await request<{ empresa_id: number; produto_id: number; configurado: boolean; dados: import('./fiscalGuidedReview').FiscalProductProfile }>(
+    `/fiscal/cadastros/produtos/${productId}`, { method: 'GET', headers },
+  )
+  await sameCompany(id)
+  if (String(result.empresa_id) !== id || result.produto_id !== productId || !result.configurado) {
+    throw new Error('Classificação fiscal do produto não configurada.')
+  }
+  return result.dados
+}
+
 export const listFiscalEstablishments = () => call<FiscalEstablishment[]>('/estabelecimentos')
 export const createFiscalEstablishment = (cnpj: string, nome: string, configuracao: Record<string, unknown>) =>
   call<FiscalEstablishment>('/estabelecimentos', 'POST', { cnpj, nome, configuracao })
@@ -169,8 +185,12 @@ export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
 export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
 
-export const emitFiscalProduction = (id: number, empresaEsperada: string) =>
-  call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', undefined, empresaEsperada)
+export const emitFiscalProduction = (id: number, empresaEsperada: string, xmlAssinadoSha256: string) => {
+  if (!/^[a-f0-9]{64}$/.test(xmlAssinadoSha256)) throw new Error('Confira o XML assinado antes da transmissão.')
+  return call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', {
+    autorizo_transmissao: true, xml_assinado_sha256: xmlAssinadoSha256,
+  }, empresaEsperada)
+}
 export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-producao`, 'POST', undefined, empresaEsperada)
 
