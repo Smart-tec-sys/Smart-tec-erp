@@ -1259,6 +1259,18 @@ def test_rateio_fiscal_exige_aprovacao_e_revisao_da_instalacao(infra):
         )
 
 
+@pytest.mark.parametrize(("item", "esperado"), [
+    ({"desconto": "0.00", "desconto_fiscal": None}, "0.00"),
+    ({"desconto": "10.25", "desconto_fiscal": None}, "10.25"),
+    ({"desconto": "10.25"}, "10.25"),
+    ({"desconto": "10.25", "desconto_fiscal": "0.00"}, "0.00"),
+    ({"desconto": "10.25", "desconto_fiscal": Decimal("12.50")}, "12.50"),
+    ({"desconto": "10.25", "desconto_fiscal": Decimal("0.00")}, "0.00"),
+])
+def test_desconto_fiscal_opcional_na_geracao_e_validacao(item, esperado):
+    assert fiscal_documentos._desconto_fiscal_item(item) == Decimal(esperado)
+
+
 def test_rateio_centavos_tem_desempate_deterministico():
     from app.services import fiscal_service
 
