@@ -32,6 +32,20 @@ jobs:
       - run: npm ci
       - run: node --test tests/fiscalFlowPresentation.test.mjs tests/fiscalGuidedReview.test.mjs tests/fiscalReviewedEmission.test.mjs
       - run: npm run build
+      - name: Instalar navegador de teste isolado
+        run: |
+          npm install --prefix "$RUNNER_TEMP/nfe-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/nfe-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Testar modal em desktop e celular com API simulada
+        run: FISCAL_PLAYWRIGHT_MODULE="$RUNNER_TEMP/nfe-browser/node_modules/playwright" node tests/fiscalBrowserSmoke.test.mjs
+      - name: Guardar capturas do ensaio visual
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfe-ensaio-visual
+          path: frontend-erp/fiscal-smoke-artifacts
+          retention-days: 7
+          if-no-files-found: ignore
 
   backend:
     name: Testes fiscais com dados sinteticos e rede bloqueada
