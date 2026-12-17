@@ -62,6 +62,9 @@ try {
     page.on('pageerror', e => errors.push(e.message))
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url()), method = req.method()
+      // Fontes decorativas remotas também são simuladas; nunca abrem conexão externa.
+      if (url.origin === 'https://fonts.googleapis.com' && url.pathname === '/css2' && req.resourceType() === 'stylesheet')
+        return route.fulfill({contentType:'text/css',body:''})
       if (url.origin !== origin) { unexpected.push(req.url()); return route.abort() }
       if (!url.pathname.startsWith('/__fiscal_mock/')) return route.continue()
       const path = url.pathname.replace('/__fiscal_mock','')
