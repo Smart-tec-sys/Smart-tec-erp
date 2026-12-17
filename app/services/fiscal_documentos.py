@@ -49,6 +49,12 @@ def _valor_xml(texto):
     return valor
 
 
+def _desconto_fiscal_item(item):
+    """Usa o desconto comercial apenas quando o rateado é ausente ou nulo."""
+    desconto_fiscal = item.get("desconto_fiscal")
+    return Decimal(item["desconto"] if desconto_fiscal is None else desconto_fiscal)
+
+
 def configurar_numeracao(db, tenant, est_id, dados):
     est = estabelecimento(db, tenant, est_id, bloquear=True)
     if db.query(NumeracaoFiscalDB.id).filter_by(
@@ -381,7 +387,7 @@ def validar(db, tenant, documento_id, revisao):
         desconto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vDesc")
         # vDesc é opcional no leiaute; ausência representa desconto zero.
         desconto = _valor_xml(desconto_xml) if desconto_xml is not None else Decimal(0)
-        if desconto != Decimal(item.get("desconto_fiscal", item["desconto"])):
+        if desconto != _desconto_fiscal_item(item):
             raise ValueError("Desconto fiscal diverge da venda.")
         bruto_xml = produto_xml.findtext(f"{{{NFE_NS}}}vProd")
         bruto_calculado = (Decimal(quantidade_comercial) * Decimal(preco_esperado)).quantize(
