@@ -31,3 +31,14 @@ def test_parcelas_divergentes_mistas_ou_ausentes_nao_inferem_pagamento():
     assert pagamento_cadastrado("PARCELADO", [{"nome": "Dinheiro", "valor": "5"},
           {"nome": "Cartão de crédito", "valor": "5"}], "10")["tipo"] is None
     assert pagamento_cadastrado("AVISTA", [{"nome": "Dinheiro", "valor": "NaN"}], "10")["tipo"] is None
+
+
+def test_pix_generico_nao_presume_tipo_e_pix_estatico_explicito_conciliado():
+    for nome in ("Pix", "Pix dinâmico", "Pix QR Code dinâmico"):
+        r = pagamento_cadastrado("AVISTA", [{"nome": nome, "valor": "100"}], "100")
+        assert r["tipo"] is None and r["condicao"] == "0" and r["formas"] == [nome]
+    for nome in ("Pix estático", "Pix por chave", "Pix QR Code estático"):
+        r = pagamento_cadastrado("AVISTA", [{"nome": nome, "valor": "100"}], "100")
+        assert r["tipo"] == "20" and r["condicao"] == "0"
+    assert pagamento_cadastrado("AVISTA", [{"nome": "Pix estático", "valor": "99"}], "100")["tipo"] is None
+    assert pagamento_cadastrado("PARCELADO", [{"nome": "Pix estático", "valor": "50"}] * 2, "100")["tipo"] is None

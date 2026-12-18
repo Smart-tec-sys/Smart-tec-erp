@@ -37,11 +37,26 @@ export function supportedProfile(item: Item, profile: FiscalProductProfile | und
     profile.csosn === '102' && profile.cst_pis === '99' && profile.cst_cofins === '99'
 }
 
+export type GuidedPayment = '01' | '03' | '20'
+
+/** Pix genérico sempre requer escolha explícita; dinâmico/integrado,
+ * múltiplas formas ou parcelas sem conciliação ficam na revisão avançada. */
+export function guidedPaymentOptions(payment: { formas: string[]; condicao: '0' | '1' | null; tipo: GuidedPayment | null }): GuidedPayment[] {
+  const forms = [...new Set(payment.formas.map(s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toUpperCase()))]
+  if (!forms.length) return ['01', '03', '20']
+  if (forms.length !== 1 || !payment.condicao) return []
+  const form = forms[0]
+  if (form === 'DINHEIRO' && payment.condicao === '0') return ['01']
+  if (['CARTAO', 'CARTAO DE CREDITO', 'CARTAO CREDITO'].includes(form)) return ['03']
+  if (['PIX', 'PIX ESTATICO', 'PIX CHAVE', 'PIX POR CHAVE', 'PIX QR CODE ESTATICO', 'PIX QRCODE ESTATICO'].includes(form) && payment.condicao === '0') return ['20']
+  return []
+}
 export type GuidedReview = {
-  municipio: string; frete: '3' | '4' | '9'; pagamento: '01' | '03'
+  municipio: string; frete: '3' | '4' | '9'; pagamento: '01' | '03' | '20'
   pagamentoPrazo: '0' | '1'; fundamento: string; confirmado: boolean
   tributos: Record<number, string>; semGtin: Record<number, boolean>
   codigosGtin?: Record<number, string>
+  cfopPorItem?: Record<number, string>
 }
 
 // A validação local verifica formato e dígito, não a titularidade no cadastro GS1.
@@ -67,11 +82,12 @@ export function buildGuidedNfeReview(
     throw new Error('A revisão guiada não cobre esta operação. Use a revisão avançada.')
   }
   if (!input.confirmado || !/^\d{7}$/.test(input.municipio) ||
-      !['3', '4', '9'].includes(input.frete) || !['01', '03'].includes(input.pagamento) ||
+      !['3', '4', '9'].includes(input.frete) || !['01', '03', '20'].includes(input.pagamento) ||
       !['0', '1'].includes(input.pagamentoPrazo) || input.fundamento.trim().length < 20) {
     throw new Error('Confira município, transporte, pagamento e aprovação fiscal.')
   }
   if (input.pagamento === '01' && input.pagamentoPrazo !== '0') throw new Error('Dinheiro nesta operação exige pagamento à vista.')
+  if (input.pagamento === '20' && input.pagamentoPrazo !== '0') throw new Error('Pix por chave ou QR estático nesta revisão exige pagamento à vista.')
   let produtos = 0n, descontos = 0n, estimativa = 0n
   const itens = preparation.itens.map(item => {
     const profile = profiles[item.cadastro_id ?? 0]
@@ -91,11 +107,13 @@ export function buildGuidedNfeReview(
     const tributo = cents(input.tributos[item.item_id], 'Estimativa de tributos')
     produtos += bruto; descontos += desconto; estimativa += tributo
     const origem = profile.origem_mercadoria!
+    const cfop = input.cfopPorItem?.[item.item_id] ?? profile.cfop_padrao_saida!
+    if (!['5101','5102'].includes(cfop)) throw new Error('CFOP fora do escopo guiado para ' + item.descricao + '.')
     const imposto = '<imposto xmlns="' + NS + '"><vTotTrib>' + money(tributo) + '</vTotTrib>' +
       '<ICMS><ICMSSN102><orig>' + origem + '</orig><CSOSN>102</CSOSN></ICMSSN102></ICMS>' +
       '<PIS><PISOutr><CST>99</CST><vBC>0.00</vBC><pPIS>0.00</pPIS><vPIS>0.00</vPIS></PISOutr></PIS>' +
       '<COFINS><COFINSOutr><CST>99</CST><vBC>0.00</vBC><pCOFINS>0.00</pCOFINS><vCOFINS>0.00</vCOFINS></COFINSOutr></COFINS></imposto>'
-    return { item_id: item.item_id, cfop: profile.cfop_padrao_saida!, cst_csosn: '102', origem,
+    return { item_id: item.item_id, cfop, cst_csosn: '102', origem,
       gtin, gtin_tributavel: gtin, unidade_tributavel: unidade,
       quantidade_tributavel: quantidade, valor_unitario_tributavel: preco, imposto_xml: imposto }
   })

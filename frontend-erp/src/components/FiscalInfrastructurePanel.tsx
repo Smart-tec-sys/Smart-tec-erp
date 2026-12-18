@@ -4,7 +4,7 @@ import { FiscalGuidedReview } from './FiscalGuidedReview'
 import { FiscalNfePreview } from './FiscalNfePreview'
 import { emitReviewedNfe } from '../services/fiscalReviewedEmission'
 import { formatCurrency } from '../types/budget'
-import { fiscalFlowPresentation } from '../services/fiscalFlowPresentation'
+import { canAutoOpenNfeReview, fiscalFlowPresentation } from '../services/fiscalFlowPresentation'
 import {
   analyzeNcm, approveNcm, createFiscalEstablishment, getFiscalCertificate, listFiscalEstablishments,
   saveFiscalDraft, getExistingSaleNfe, updateOfficialNcm, uploadFiscalCertificate,
@@ -36,6 +36,14 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const [analysis, setAnalysis] = useState<NcmAnalysis | null>(null)
   const [analyzedProduct, setAnalyzedProduct] = useState<number | null>(null)
   const [characteristics, setCharacteristics] = useState<NcmCharacteristics | null>(null)
+  const [classificationTarget, setClassificationTarget] = useState<{ id: number; description: string } | null>(null)
+  const classificationRef = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (classificationTarget) {
+      classificationRef.current?.scrollIntoView({ block: 'nearest' })
+      classificationRef.current?.querySelector('summary')?.focus()
+    }
+  }, [classificationTarget])
   const [scopedPreparation, setScopedPreparation] = useState<FiscalPreparation | null>(null)
   const [preparingSale, setPreparingSale] = useState(false)
   const [document, setDocument] = useState<FiscalDocumentSummary | null>(null)
@@ -60,6 +68,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     selectedRef.current = value
     setSelected(value)
     setScopedPreparation(null)
+    setClassificationTarget(null); setAnalysis(null); setCharacteristics(null); setAnalyzedProduct(null)
     setDocument(null)
     setRecoveredTotal(null)
     setXmlDraft(null)
@@ -119,8 +128,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     if (type !== 'NFE' || !scopedPreparation || !selected || document || busy || preparingSale || loadingEstablishments ||
         scopedPreparation.estabelecimento_id !== Number(selected) || scopedPreparation.pedido_id !== saleId ||
         scopedPreparation.empresa_id !== preparation.empresa_id || scopedPreparation.tipo_documento !== type ||
-        scopedPreparation.itens_fora_escopo.length || scopedPreparation.pendencias.some(p =>
-          !['TRIBUTACAO_ITEM_PENDENTE', 'REVISAO_FISCAL_COMPLETA', 'INTEGRACAO_INDISPONIVEL', 'CREDENCIAL_NAO_CONFIGURADA', 'PRODUCAO_BLOQUEADA'].includes(p.codigo))) return
+        !canAutoOpenNfeReview(scopedPreparation)) return
     const key = scopedPreparation.referencia_preparacao
     if (autoPrepared.current.has(key)) return
     autoPrepared.current.add(key)
@@ -152,6 +160,67 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
   const needsComposition = !!scopedPreparation?.itens_fora_escopo_detalhes.length
   const snapshotMatches = !document || document.referencia_preparacao === scopedPreparation?.referencia_preparacao
   const fiscalTotal = recoveredTotal ?? (snapshotMatches ? activePreparation.total_fiscal_nfe : null)
+  const classificationPanel = <details ref={classificationRef} className="sale-fiscal-disclosure" open={classificationTarget ? true : undefined}>
+    <summary>Classificação assistida de mercadorias (NCM)</summary>
+    <p>Use os dados técnicos reais do produto. A aprovação atualiza o NCM do produto e seu cadastro fiscal; não altera preços ou quantidades.</p>
+    <button type="button" disabled={busy} onClick={() => void run(async () => {
+      const result = await updateOfficialNcm()
+      return `Tabela oficial: ${result.versao} · ${result.codigos} códigos. Nenhum produto alterado.`
+    })}>Atualizar tabela oficial NCM</button>
+    <form key={classificationTarget?.id ?? "manual"} onSubmit={e => {
+      e.preventDefault(); const data = new FormData(e.currentTarget)
+      setAnalysis(null); setCharacteristics(null); setAnalyzedProduct(null)
+      void run(async () => {
+        const id = Number(value(data, 'produto_id'))
+        const specs: NcmCharacteristics = {
+          descricao: value(data, 'descricao'), composicao: value(data, 'composicao'),
+          finalidade: value(data, 'finalidade'), tipo: value(data, 'tipo'), funcionamento: value(data, 'funcionamento'),
+        }
+        const result = await analyzeNcm(id, specs)
+        setAnalysis(result); setCharacteristics(specs); setAnalyzedProduct(id)
+        return `Classificação: ${result.situacao}${result.codigo ? ` · ${result.codigo}` : ''}. Sugestão não é aprovação fiscal.`
+      })
+    }}>
+      <label>ID do produto (não serviço)<input name="produto_id" type="number" min={1} required defaultValue={classificationTarget?.id} readOnly={!!classificationTarget} /></label>
+      {(['descricao', 'composicao', 'finalidade', 'tipo', 'funcionamento'] as const).map(field =>
+        <label key={field}>{field}<input name={field} required minLength={3} maxLength={1000} defaultValue={field === "descricao" ? classificationTarget?.description : undefined} /></label>)}
+      <button type="submit" disabled={busy}>Analisar sem alterar produto</button>
+    </form>
+    {analysis && <>
+      <p>{analysis.motivo}</p>
+      <ul>{analysis.sugestoes.map((item, index) => <li key={`${item.codigo}-${index}`}>
+        NCM {item.codigo} — exige conferência e aprovação.
+      </li>)}</ul>
+      {analysis.versao_id && characteristics && analyzedProduct && <form onSubmit={e => {
+        e.preventDefault(); const data = new FormData(e.currentTarget)
+        const version = analysis.versao_id
+        void run(async () => {
+          if (!version) throw new Error('Analise o produto novamente.')
+          await approveNcm(analyzedProduct, version, value(data, 'codigo'), characteristics, value(data, 'justificativa'))
+          setAnalysis(null)
+          // Atualize o snapshot da nota somente depois da aprovação explícita.
+          try {
+            if (selected && scopedPreparation) {
+              const refreshed = await prepareSaleFiscal(saleId, type, Number(selected), fiscalDestination ?? undefined, serviceReviews, fiscalComposition ?? undefined)
+              setScopedPreparation(refreshed)
+              if (document && refreshed.referencia_preparacao !== document.referencia_preparacao) {
+                setDocument(null); setXmlDraft(null); setEmission(null); setShowPreparation(false)
+              }
+            }
+          } catch {
+            return 'NCM aprovado e registrado. Atualize os dados da venda antes de continuar a nota.'
+          }
+          setClassificationTarget(null)
+          return 'Aprovação fiscal registrada e dados da venda atualizados. Nenhuma nota transmitida.'
+        })
+      }}>
+        <label>NCM conferido<input name="codigo" pattern="[0-9]{8}" required maxLength={8} /></label>
+        <label>Fundamentação fiscal<textarea name="justificativa" minLength={10} required maxLength={2000} /></label>
+        <label><input type="checkbox" required />Confirmo a revisão técnica e autorizo atualizar o NCM deste produto no cadastro fiscal.</label>
+        <button type="submit" disabled={busy}>Registrar aprovação fiscal</button>
+      </form>}
+    </>}
+    </details>
   return <div className="sale-fiscal-flow" aria-busy={busy || preparingSale || loadingEstablishments}>
     <div className="sale-fiscal-stage" ref={stageRef} tabIndex={-1}>
       <div className="sale-fiscal-stage-title">
@@ -359,51 +428,7 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
       })}>Verificar certificado</button>
     </form>
     </details>
-    <details className="sale-fiscal-disclosure"><summary>Classificação assistida de mercadorias (NCM)</summary>
-    <button type="button" disabled={busy} onClick={() => void run(async () => {
-      const result = await updateOfficialNcm()
-      return `Tabela oficial: ${result.versao} · ${result.codigos} códigos. Nenhum produto alterado.`
-    })}>Atualizar tabela oficial NCM</button>
-    <form onSubmit={e => {
-      e.preventDefault(); const data = new FormData(e.currentTarget)
-      setAnalysis(null); setCharacteristics(null); setAnalyzedProduct(null)
-      void run(async () => {
-        const id = Number(value(data, 'produto_id'))
-        const specs: NcmCharacteristics = {
-          descricao: value(data, 'descricao'), composicao: value(data, 'composicao'),
-          finalidade: value(data, 'finalidade'), tipo: value(data, 'tipo'), funcionamento: value(data, 'funcionamento'),
-        }
-        const result = await analyzeNcm(id, specs)
-        setAnalysis(result); setCharacteristics(specs); setAnalyzedProduct(id)
-        return `Classificação: ${result.situacao}${result.codigo ? ` · ${result.codigo}` : ''}. Sugestão não é aprovação fiscal.`
-      })
-    }}>
-      <label>ID do produto (não serviço)<input name="produto_id" type="number" min={1} required /></label>
-      {(['descricao', 'composicao', 'finalidade', 'tipo', 'funcionamento'] as const).map(field =>
-        <label key={field}>{field}<input name={field} required minLength={3} maxLength={1000} /></label>)}
-      <button type="submit" disabled={busy}>Analisar sem alterar produto</button>
-    </form>
-    {analysis && <>
-      <p>{analysis.motivo}</p>
-      <ul>{analysis.sugestoes.map((item, index) => <li key={`${item.codigo}-${index}`}>
-        NCM {item.codigo} — exige conferência e aprovação.
-      </li>)}</ul>
-      {analysis.versao_id && characteristics && analyzedProduct && <form onSubmit={e => {
-        e.preventDefault(); const data = new FormData(e.currentTarget)
-        const version = analysis.versao_id
-        void run(async () => {
-          if (!version) throw new Error('Analise o produto novamente.')
-          await approveNcm(analyzedProduct, version, value(data, 'codigo'), characteristics, value(data, 'justificativa'))
-          setAnalysis(null); return 'Aprovação registrada com responsável e versão. Cadastro original preservado.'
-        })
-      }}>
-        <label>NCM conferido<input name="codigo" pattern="[0-9]{8}" required maxLength={8} /></label>
-        <label>Fundamentação fiscal<textarea name="justificativa" minLength={10} required maxLength={2000} /></label>
-        <label><input type="checkbox" required />Confirmo revisão técnica e responsabilidade pela classificação.</label>
-        <button type="submit" disabled={busy}>Registrar aprovação fiscal</button>
-      </form>}
-    </>}
-    </details>
+    {classificationPanel}
     </details>
     {preparingSale && <p role="status">Conferindo a venda para o estabelecimento selecionado...</p>}
     {selected && (!scopedPreparation || showPreparation) && !preparingSale && <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={() => void run(async () => {
@@ -572,13 +597,18 @@ export function FiscalInfrastructurePanel({ saleId, type, preparation }: {
     {document && presentation.showTaxReview && type === 'NFE' && scopedPreparation && document.ambiente !== scopedPreparation.ambiente_configurado &&
       <p className="api-message error" role="alert">O ambiente do documento diverge da preparação atual. Reveja a preparação antes de continuar.</p>}
     {document && document.status === 'PREPARADO' && !showPreparation && type === 'NFE' && scopedPreparation && document.ambiente === scopedPreparation.ambiente_configurado && <div hidden={!presentation.showTaxReview}>
-      {current && <FiscalGuidedReview key={document.id} documentId={document.id} preparation={scopedPreparation} configuracao={current.configuracao} onReviewPreparation={() => setShowPreparation(true)}
+      {current && <FiscalGuidedReview key={document.id} documentId={document.id} preparation={scopedPreparation} configuracao={current.configuracao} onReviewPreparation={item => {
+          if (!item?.cadastro_id) { setShowPreparation(true); return }
+          setAnalysis(null); setCharacteristics(null); setAnalyzedProduct(null)
+          setClassificationTarget({ id: item.cadastro_id, description: item.descricao ?? '' })
+        }}
         busy={busy} onGenerate={(input, fundamento, itens) => void run(async () => {
           setXmlDraft(null)
           const draft = await generateFiscalXml(document.id, input, String(scopedPreparation.empresa_id))
           setXmlDraft({ draft, fundamento, itens })
           return 'Nota pronta para conferência final. Nenhuma nota transmitida.'
         })} />}
+      {presentation.showTaxReview && classificationTarget && classificationPanel}
       <details className="sale-fiscal-disclosure"><summary>Revisão fiscal avançada (JSON)</summary>
       <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget)

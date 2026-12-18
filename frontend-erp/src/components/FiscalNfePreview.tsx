@@ -4,7 +4,7 @@ const NS = 'http://www.portalfiscal.inf.br/nfe'
 const text = (node: Element | undefined, name: string) => node?.getElementsByTagNameNS(NS, name)[0]?.textContent?.trim() ?? ''
 const child = (node: Element | undefined, name: string) => node?.getElementsByTagNameNS(NS, name)[0]
 const money = (value: string) => value && Number.isFinite(Number(value)) ? formatCurrency(Number(value)) : '—'
-const formPayment: Record<string, string> = { '01': 'Dinheiro', '03': 'Cartão de crédito', '04': 'Cartão de débito', '17': 'PIX' }
+const formPayment: Record<string, string> = { '01': 'Dinheiro', '03': 'Cartão de crédito', '04': 'Cartão de débito', '17': 'Pix QR dinâmico', '20': 'Pix por chave / QR estático' }
 const freight: Record<string, string> = { '0': 'Emitente', '1': 'Destinatário', '2': 'Terceiros', '3': 'Veículo próprio do emitente', '4': 'Veículo próprio do destinatário', '9': 'Sem ocorrência de transporte' }
 
 /** Exibe os campos do XML exato que será submetido à validação; não é DANFE. */

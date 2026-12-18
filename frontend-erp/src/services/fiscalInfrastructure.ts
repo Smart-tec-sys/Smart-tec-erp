@@ -76,7 +76,7 @@ export type FiscalConferenceData = {
   destinatario: { nome: string | null; documento: string | null; logradouro: string | null; numero: string | null;
     bairro: string | null; cidade: string | null; estado: string | null; cep: string | null } | null
   municipio: string | null
-  pagamento: { formas: string[]; condicao: '0' | '1' | null; tipo: '01' | '03' | null }
+  pagamento: { formas: string[]; condicao: '0' | '1' | null; tipo: '01' | '03' | '20' | null }
   produtos: Record<number, { perfil: import('./fiscalGuidedReview').FiscalProductProfile; codigo_barras: string | null }>
 }
 

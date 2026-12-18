@@ -47,6 +47,8 @@ def pagamento_cadastrado(modalidade, parcelas, total):
         retorno["tipo"] = "01"
     elif len(forma) == 1 and forma <= {"CARTAO DE CREDITO", "CARTAO CREDITO"}:
         retorno["tipo"] = "03"
+    elif len(forma) == 1 and forma <= {"PIX ESTATICO", "PIX CHAVE", "PIX POR CHAVE", "PIX QR CODE ESTATICO", "PIX QRCODE ESTATICO"} and retorno["condicao"] == "0":
+        retorno["tipo"] = "20"
     return retorno
 
 

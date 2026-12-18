@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildGuidedNfeReview, supportedProfile } from '../src/services/fiscalGuidedReview.ts'
+import { buildGuidedNfeReview, guidedPaymentOptions, supportedProfile } from '../src/services/fiscalGuidedReview.ts'
 
 const make = () => ({
   preparation: {
@@ -71,4 +71,35 @@ test('reutiliza GTIN explícito e recusa dígito inválido', () => {
   assert.throws(() => buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL'))
   x.input.codigosGtin[83] = 'SEM GTIN'
   assert.throws(() => buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL'))
+})
+
+test('Pix genérico permite confirmar somente chave/QR estático e nunca presume código', () => {
+  assert.deepEqual(guidedPaymentOptions({formas:['Pix'], condicao:'0', tipo:null}), ['20'])
+  assert.deepEqual(guidedPaymentOptions({formas:['Pix estático'], condicao:'0', tipo:'20'}), ['20'])
+  assert.deepEqual(guidedPaymentOptions({formas:['Pix dinâmico'], condicao:'0', tipo:null}), [])
+  assert.deepEqual(guidedPaymentOptions({formas:['Pix'], condicao:null, tipo:null}), [])
+  assert.deepEqual(guidedPaymentOptions({formas:['Pix','Dinheiro'], condicao:'0', tipo:null}), [])
+  assert.deepEqual(guidedPaymentOptions({formas:['Cartão de crédito'], condicao:'1', tipo:'03'}), ['03'])
+})
+
+test('Pix estático 20 gera pagamento conciliado sem grupo card e bloqueia prazo', () => {
+  const x = make()
+  x.input.pagamento = '20'; x.input.pagamentoPrazo = '0'
+  const xml = buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL').pagamento_xml
+  assert.match(xml, /<tPag>20<\/tPag><vPag>3367.21<\/vPag>/)
+  assert.doesNotMatch(xml, /<card>/)
+  x.input.pagamentoPrazo = '1'
+  assert.throws(() => buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL'), /à vista/)
+  x.input.pagamento = '17'; x.input.pagamentoPrazo = '0'
+  assert.throws(() => buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL'))
+})
+
+test('permite revisar o CFOP da própria nota sem alterar o cadastro e limita o escopo', () => {
+  const x = make()
+  x.input.cfopPorItem = {83: '5102'}
+  const r = buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL')
+  assert.equal(r.itens[0].cfop,'5102')
+  assert.equal(x.profiles[84].cfop_padrao_saida,'5101')
+  x.input.cfopPorItem = {83: '6102'}
+  assert.throws(() => buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL'), /CFOP/)
 })

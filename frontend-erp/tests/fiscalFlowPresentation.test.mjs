@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fiscalFlowPresentation } from '../src/services/fiscalFlowPresentation.ts'
+import { canAutoOpenNfeReview, fiscalFlowPresentation } from '../src/services/fiscalFlowPresentation.ts'
 
 const doc = status => ({ status })
 const emission = (status, habilitada = false) => ({ habilitada, emissao: status ? { status } : null })
@@ -68,4 +68,18 @@ test('documento transmitido, rejeitado ou cancelado não oferece preparar ou tra
     assert.equal(p.showSignature, false)
     assert.equal(p.showXmlReview, false)
   }
+})
+
+test('abre o rascunho sem clique extra para pendências revisáveis; nunca amplia o escopo fiscal', () => {
+  const prep = {tipo_documento:'NFE', itens:[{item_id:1}], itens_fora_escopo:[], pendencias:[]}
+  assert.equal(canAutoOpenNfeReview(prep), true)
+  for (const codigo of ['DESCRICAO_UNIDADE','NCM_AUSENTE_OU_INVALIDO','ORIGEM_MERCADORIA','CEST_FORMATO','CREDENCIAL_NAO_CONFIGURADA']) {
+    assert.equal(canAutoOpenNfeReview({...prep, pendencias:[{codigo}]}), true)
+  }
+  for (const codigo of ['DESTINATARIO_REQUER_ESCOLHA','CADASTRO_FISCAL_ITEM','AREA_COMERCIAL_M2_INVALIDA','TOTAIS_REQUEREM_CONCILIACAO','SITUACAO_VENDA','OPERACAO_NAO_CONFIGURADA','DESCONHECIDO']) {
+    assert.equal(canAutoOpenNfeReview({...prep, pendencias:[{codigo}]}), false)
+  }
+  assert.equal(canAutoOpenNfeReview({...prep, itens_fora_escopo:[2]}), false)
+  assert.equal(canAutoOpenNfeReview({...prep, itens:[]}), false)
+  assert.equal(canAutoOpenNfeReview({...prep, tipo_documento:'NFSE'}), false)
 })

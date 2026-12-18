@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FiscalPreparation } from '../services/fiscal'
 import { getFiscalConferenceData, type FiscalConferenceData, type FiscalTaxReview } from '../services/fiscalInfrastructure'
-import { buildGuidedNfeReview, fiscalGtin, supportedProfile, type GuidedReview } from '../services/fiscalGuidedReview'
+import { buildGuidedNfeReview, fiscalGtin, guidedPaymentOptions, supportedProfile, type GuidedReview } from '../services/fiscalGuidedReview'
 import { formatCurrency } from '../types/budget'
 
 export function FiscalGuidedReview({ documentId, preparation, configuracao, busy, onGenerate, onReviewPreparation }: {
@@ -10,7 +10,7 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
   configuracao: Record<string, unknown>
   busy: boolean
   onGenerate: (input: Record<string, unknown>, fundamento: string, itens: FiscalTaxReview[]) => void
-  onReviewPreparation: () => void
+  onReviewPreparation: (item?: FiscalPreparation['itens'][number]) => void
 }) {
   const [dados, setDados] = useState<FiscalConferenceData | null>(null)
   const [error, setError] = useState('')
@@ -31,10 +31,9 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
   const profiles = Object.fromEntries(Object.entries(dados.produtos).map(([id, p]) => [id, p.perfil]))
   const unsupported = preparation.itens.filter(item => !supportedProfile(item, profiles[item.cadastro_id ?? 0]))
   const local = dados.destinatario?.estado?.trim().toUpperCase() === 'SP' && dados.emitente.uf === 'SP'
-  const normalize = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toUpperCase()
-  const formas = dados.pagamento.formas.map(normalize)
-  const paymentSupported = formas.length === 0 || (new Set(formas).size === 1 &&
-    ['DINHEIRO', 'CARTAO', 'CARTAO DE CREDITO', 'CARTAO CREDITO'].includes(formas[0]))
+  const paymentOptions = guidedPaymentOptions(dados.pagamento)
+  const paymentSupported = paymentOptions.length > 0
+  const pixConfirmation = paymentOptions.length === 1 && paymentOptions[0] === '20' && dados.pagamento.tipo !== '20'
   const money = (value: string | null | undefined) => value == null ? '—' : formatCurrency(Number(value))
   const address = dados.destinatario
   return <form className="sale-fiscal-note" onSubmit={e => {
@@ -43,7 +42,7 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
     const data = new FormData(e.currentTarget)
     const value = (name: string) => String(data.get(name) ?? '').trim()
     try {
-      if (unsupported.length || !local || !address || !paymentSupported) throw new Error('Revise os dados fiscais e o destinatário antes de continuar.')
+      if (unsupported.length || !local || !address || !paymentSupported || !paymentOptions.includes(value('pagamento') as GuidedReview['pagamento'])) throw new Error('Revise os dados fiscais e o destinatário antes de continuar.')
       const codigosGtin = Object.fromEntries(preparation.itens.map(item => [item.item_id, value('gtin_' + item.item_id).toUpperCase()]))
       const input: GuidedReview = {
         municipio: value('municipio'), frete: value('frete') as GuidedReview['frete'],
@@ -53,6 +52,7 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
         tributos: Object.fromEntries(preparation.itens.map(item => [item.item_id, value('tributos_' + item.item_id)])),
         semGtin: Object.fromEntries(preparation.itens.map(item => [item.item_id, codigosGtin[item.item_id] === 'SEM GTIN'])),
         codigosGtin,
+        cfopPorItem: Object.fromEntries(preparation.itens.map(item => [item.item_id, value('cfop_' + item.item_id)])),
       }
       const revisao = buildGuidedNfeReview(preparation, profiles, input, regime)
       const itens = revisao.itens as FiscalTaxReview[]
@@ -89,7 +89,13 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
           </div>
           <div className="sale-fiscal-note-fields">
             <label>NCM<input readOnly value={item.ncm ?? ''} placeholder="A classificar" /></label>
-            <label>CFOP<input readOnly value={perfil?.cfop_padrao_saida ?? ''} placeholder="A configurar" /></label>
+            <label>CFOP desta nota
+              {supportedProfile(item, perfil) ? <select name={'cfop_' + item.item_id} defaultValue={perfil?.cfop_padrao_saida ?? ''} required>
+                <option value="5101">5101 · Produção própria</option>
+                <option value="5102">5102 · Mercadoria de terceiros</option>
+              </select> : <input readOnly value={perfil?.cfop_padrao_saida ?? ''} placeholder="A configurar" />}
+              {supportedProfile(item, perfil) && <small>Confirme conforme a operação real. Não altera o cadastro.</small>}
+            </label>
             <label>GTIN / código de barras
               <input name={'gtin_' + item.item_id} defaultValue={gtin ?? ''} placeholder="GTIN ou SEM GTIN" maxLength={14} required />
               {!gtin && <small>Informe SEM GTIN somente se o produto realmente não possuir GTIN.</small>}
@@ -98,6 +104,9 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
               <input name={'tributos_' + item.item_id} inputMode="decimal" type="number" min="0" step="0.01" placeholder="Valor da fonte conferida" required />
             </label>
           </div>
+          {unsupported.includes(item) && <button type="button" className="sale-fiscal-secondary" onClick={() => onReviewPreparation(item)} disabled={busy}>
+            {item.cadastro_id ? 'Revisar classificação deste produto' : 'Revisar vínculo do produto'}
+          </button>}
           <details className="sale-fiscal-disclosure">
             <summary>Tributação cadastrada</summary>
             <small>Origem {item.origem ?? '—'} · CSOSN {perfil?.csosn ?? '—'} · PIS/COFINS {perfil?.cst_pis ?? '—'}/{perfil?.cst_cofins ?? '—'}</small>
@@ -105,16 +114,18 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
         </div>
       })}
       {unsupported.length > 0 && <p role="alert">Classificação fiscal pendente ou fora do escopo: {unsupported.map(item => item.descricao).join(', ')}.</p>}
-      {unsupported.length > 0 && <button type="button" className="sale-fiscal-secondary" onClick={onReviewPreparation} disabled={busy}>Revisar classificação fiscal</button>}
+      {unsupported.length > 0 && <small>CFOP, CSOSN e demais tributos devem estar conferidos no cadastro fiscal do produto. Não serão presumidos.</small>}
     </fieldset>
     <fieldset>
       <legend>Pagamento e transporte</legend>
       {dados.pagamento.formas.length > 0 && <small>Pagamento na venda: {dados.pagamento.formas.join(' / ')}</small>}
       {!paymentSupported && <p role="alert">Forma de pagamento salva não coberta pelo preenchimento guiado. Use a revisão avançada, sem substituir por outra forma.</p>}
-      <label>Pagamento<select name="pagamento" required defaultValue={dados.pagamento.tipo ?? ''}>
+      {pixConfirmation && <p>Confirme se foi Pix por chave ou QR estático. Para Pix dinâmico/integrado, use a revisão avançada.</p>}
+      <label>Pagamento<select name="pagamento" required defaultValue={dados.pagamento.tipo && paymentOptions.includes(dados.pagamento.tipo) ? dados.pagamento.tipo : ''}>
         <option value="" disabled>Selecione</option>
-        {(formas.length === 0 || formas.some(v => v.startsWith('CARTAO'))) && <option value="03">Cartão de crédito não integrado</option>}
-        {(formas.length === 0 || formas.includes('DINHEIRO')) && <option value="01">Dinheiro</option>}
+        {paymentOptions.includes('03') && <option value="03">Cartão de crédito não integrado</option>}
+        {paymentOptions.includes('01') && <option value="01">Dinheiro</option>}
+        {paymentOptions.includes('20') && <option value="20">Pix por chave / QR estático</option>}
       </select></label>
       <label>Condição<select name="prazo" defaultValue={dados.pagamento.condicao ?? ''} required>
         <option value="" disabled>Selecione</option><option value="0">À vista</option><option value="1">A prazo</option>

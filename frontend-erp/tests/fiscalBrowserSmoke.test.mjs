@@ -54,8 +54,10 @@ try {
   await writeFile(join(fixture,'app.tsx'), "import React, {useState} from 'react'; import {createRoot} from 'react-dom/client'; import {SaleFiscalDialog} from '../src/components/SaleFiscalDialog'; import '../src/theme/tokens.css'; import '../src/styles.css'; function Test(){const [open,setOpen]=useState(true); return open ? <SaleFiscalDialog saleId={1} type='NFE' onClose={()=>setOpen(false)}/> : <button onClick={()=>setOpen(true)}>Abrir venda de ensaio</button>} createRoot(document.getElementById('root')!).render(<Test/>);")
   server = await createServer({server:{host:'127.0.0.1',port:4173,strictPort:true,hmr:false}})
   await server.listen()
-  browser = await chromium.launch({headless:true})
-  for (const [label, width, height] of [['desktop',1280,900],['mobile',390,844]]) {
+  browser = await chromium.launch({headless:true, ...(process.env.FISCAL_CHROMIUM_EXECUTABLE ? {executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE} : {})})
+  for (const [label, width, height, scenario] of [['desktop',1280,900,'card'],['mobile',390,844,'card'],['pix-mobile',390,844,'pix'],['classificacao-desktop',1280,900,'legacy']]) {
+    const scenarioPrep = scenario === 'legacy' ? {...prep, itens:[{...prep.itens[0],ncm:null}], pendencias:[{codigo:'NCM_AUSENTE_OU_INVALIDO',campo:'itens.1.ncm',mensagem:'NCM ausente'}]} : prep
+    const scenarioConference = scenario === 'pix' ? {...conferencia,pagamento:{formas:['Pix'], condicao:'0',tipo:null}} : conferencia
     const page = await browser.newPage({viewport:{width,height}})
     const calls = [], errors = [], unexpected = []
     let status = 'PREPARADO', reserved = false
@@ -71,16 +73,20 @@ try {
       calls.push(method + ' ' + path)
       let body
       if (path === '/fiscal/vendas/1/preparacao' && method === 'GET')
-        body = {...prep, estabelecimento_id: url.searchParams.has('estabelecimento_id') ? 1 : null}
+        body = {...scenarioPrep, estabelecimento_id: url.searchParams.has('estabelecimento_id') ? 1 : null}
       else if (path === '/fiscal/infra/estabelecimentos' && method === 'GET')
         body = [{id:1, empresa_id:1, cnpj:emitente.documento, nome:emitente.nome, configuracao:{regime_tributario:'SIMPLES_NACIONAL'}}]
       else if (path === '/fiscal/infra/vendas/1/nota-existente' && method === 'GET')
         body = reserved ? {documento:summary(status), total_fiscal:'100.00'} : null
       else if (path === '/fiscal/infra/documentos' && method === 'POST') body = summary(status)
-      else if (path === '/fiscal/infra/documentos/1/dados-conferencia' && method === 'GET') body = conferencia
-      else if (path === '/fiscal/infra/documentos/1/gerar-xml' && method === 'POST')
-        body = {xml,xml_sha256:'b'.repeat(64),numero_sugerido:1,chave:'1'.repeat(44),aviso:'Rascunho simulado'}
-      else if (path === '/fiscal/infra/documentos/1/validar' && method === 'POST') { status='VALIDADO'; reserved=true; body=summary(status) }
+      else if (path === '/fiscal/infra/documentos/1/dados-conferencia' && method === 'GET') body = scenarioConference
+      else if (path === '/fiscal/infra/documentos/1/gerar-xml' && method === 'POST') {
+        if (scenario === 'pix') {
+          assert.match(req.postDataJSON().pagamento_xml, /<tPag>20<\/tPag>/)
+          assert.doesNotMatch(req.postDataJSON().pagamento_xml, /<card>/)
+        }
+        body = {xml: scenario === 'pix' ? xml.replace('<tPag>03</tPag><indPag>1</indPag>', '<tPag>20</tPag><indPag>0</indPag>') : xml,xml_sha256:'b'.repeat(64),numero_sugerido:1,chave:'1'.repeat(44),aviso:'Rascunho simulado'}
+      } else if (path === '/fiscal/infra/documentos/1/validar' && method === 'POST') { status='VALIDADO'; reserved=true; body=summary(status) }
       else if (path === '/fiscal/infra/documentos/1/assinar' && method === 'POST') { status='ASSINADO'; body=summary(status) }
       else if (path === '/fiscal/infra/documentos/1/emissao' && method === 'GET')
         body = {habilitada:status==='ASSINADO',consulta_habilitada:true,emissao:status==='AUTORIZADO'?ret:null,aviso:'Situação simulada'}
@@ -94,8 +100,22 @@ try {
       const conference = dialog.getByRole('button',{name:'Conferir NF-e',exact:true})
       await conference.waitFor()
       assert.equal(await dialog.locator('input[name="gtin_1"]').inputValue(),'SEM GTIN')
-      assert.equal(await dialog.locator('select[name="pagamento"]').inputValue(),'03')
-      assert.equal(await dialog.locator('select[name="prazo"]').inputValue(),'1')
+      assert.equal(await dialog.getByRole('button',{name:'Abrir conferência da nota',exact:true}).count(),0)
+      if (scenario === 'legacy') {
+        assert(await conference.isDisabled())
+        await dialog.getByRole('button',{name:'Revisar classificação deste produto'}).click()
+        assert.equal(await dialog.locator('input[name="produto_id"]').inputValue(),'1')
+        assert.equal(await dialog.locator('input[name="descricao"]').inputValue(),'Persiana de ensaio')
+        assert(await conference.isVisible(), 'a conferência deve continuar na mesma tela')
+        assert(!calls.some(c=>c.endsWith('/validar')||c.endsWith('/assinar')||c.includes('/emitir-')))
+        assert.deepEqual(unexpected,[]); assert.deepEqual(errors,[])
+        await page.screenshot({path:join(output,label+'-classificacao.png')})
+        console.log(label+': classificação no mesmo modal e emissão bloqueada OK')
+        continue
+      }
+      assert.equal(await dialog.locator('select[name="pagamento"]').inputValue(),scenario === 'pix' ? '' : '03')
+      assert.equal(await dialog.locator('select[name="prazo"]').inputValue(),scenario === 'pix' ? '0' : '1')
+      if (scenario === 'pix') await dialog.locator('select[name="pagamento"]').selectOption('20')
       const fit = await dialog.evaluate(el => {const b=el.getBoundingClientRect();return b.left>=-1 && b.right<=innerWidth+1 && el.scrollWidth <= el.clientWidth+2})
       assert(fit, label + ': modal possui overflow horizontal')
       assert(!calls.some(c=>c.endsWith('/validar')||c.endsWith('/assinar')||c.includes('/emitir-')))
