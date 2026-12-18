@@ -144,7 +144,7 @@ export function FiscalGuidedReview({ documentId, preparation, configuracao, busy
       <label>Fundamento da revisão<input name="fundamento" required minLength={20} maxLength={2000}
         defaultValue="Revisão fiscal conforme classificação cadastrada e operação conferida." /></label>
     </details>
-    <label><input type="checkbox" name="confirmacao" required />Confirmei os dados, os GTIN comercial e tributável (ou ausência), a origem, a operação, o pagamento, o transporte e a estimativa dos tributos. Revisei ICMS 102 e PIS/COFINS 99 a zero nesta operação e confirmo que não há outros encargos.</label>
+    <label><input type="checkbox" name="confirmacao" required />Confirmei os dados, os GTIN comercial e tributável (ou ausência), a origem, a operação, o pagamento, o transporte e a estimativa dos tributos. Revisei ICMS 102 e PIS/COFINS conforme os CST cadastrados (49/49 ou 99/99), com PIS/COFINS a zero nesta operação e confirmo que não há outros encargos.</label>
     {error && <p role="alert">{error}</p>}
     <button type="submit" disabled={busy || !!unsupported.length || !local || !address || !paymentSupported}>Conferir NF-e</button>
   </form>

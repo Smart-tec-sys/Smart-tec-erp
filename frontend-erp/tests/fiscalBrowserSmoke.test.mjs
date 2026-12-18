@@ -55,9 +55,11 @@ try {
   server = await createServer({server:{host:'127.0.0.1',port:4173,strictPort:true,hmr:false}})
   await server.listen()
   browser = await chromium.launch({headless:true, ...(process.env.FISCAL_CHROMIUM_EXECUTABLE ? {executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE} : {})})
-  for (const [label, width, height, scenario] of [['desktop',1280,900,'card'],['mobile',390,844,'card'],['pix-mobile',390,844,'pix'],['classificacao-desktop',1280,900,'legacy']]) {
+  for (const [label, width, height, scenario] of [['desktop',1280,900,'card'],['mobile',390,844,'card'],['pix-mobile',390,844,'pix'],['pix-cst49-desktop',1280,900,'pix49'],['classificacao-desktop',1280,900,'legacy']]) {
     const scenarioPrep = scenario === 'legacy' ? {...prep, itens:[{...prep.itens[0],ncm:null}], pendencias:[{codigo:'NCM_AUSENTE_OU_INVALIDO',campo:'itens.1.ncm',mensagem:'NCM ausente'}]} : prep
-    const scenarioConference = scenario === 'pix' ? {...conferencia,pagamento:{formas:['Pix'], condicao:'0',tipo:null}} : conferencia
+    const pix = scenario === 'pix' || scenario === 'pix49'
+    const scenarioConference = pix ? {...conferencia,pagamento:{formas:['Pix'], condicao:'0',tipo:null},
+      produtos: scenario === 'pix49' ? {1:{...conferencia.produtos[1],perfil:{...conferencia.produtos[1].perfil,cst_pis:'49',cst_cofins:'49'}}} : conferencia.produtos} : conferencia
     const page = await browser.newPage({viewport:{width,height}})
     const calls = [], errors = [], unexpected = []
     let status = 'PREPARADO', reserved = false
@@ -81,11 +83,13 @@ try {
       else if (path === '/fiscal/infra/documentos' && method === 'POST') body = summary(status)
       else if (path === '/fiscal/infra/documentos/1/dados-conferencia' && method === 'GET') body = scenarioConference
       else if (path === '/fiscal/infra/documentos/1/gerar-xml' && method === 'POST') {
-        if (scenario === 'pix') {
+        if (pix) {
           assert.match(req.postDataJSON().pagamento_xml, /<tPag>20<\/tPag>/)
           assert.doesNotMatch(req.postDataJSON().pagamento_xml, /<card>/)
         }
-        body = {xml: scenario === 'pix' ? xml.replace('<tPag>03</tPag><indPag>1</indPag>', '<tPag>20</tPag><indPag>0</indPag>') : xml,xml_sha256:'b'.repeat(64),numero_sugerido:1,chave:'1'.repeat(44),aviso:'Rascunho simulado'}
+        const expectedCst = scenario === 'pix49' ? '49' : '99'
+        assert.deepEqual([...req.postDataJSON().itens[0].imposto_xml.matchAll(/<CST>([0-9]+)<\/CST>/g)].map(m=>m[1]),[expectedCst,expectedCst])
+        body = {xml: pix ? xml.replace('<tPag>03</tPag><indPag>1</indPag>', '<tPag>20</tPag><indPag>0</indPag>') : xml,xml_sha256:'b'.repeat(64),numero_sugerido:1,chave:'1'.repeat(44),aviso:'Rascunho simulado'}
       } else if (path === '/fiscal/infra/documentos/1/validar' && method === 'POST') { status='VALIDADO'; reserved=true; body=summary(status) }
       else if (path === '/fiscal/infra/documentos/1/assinar' && method === 'POST') { status='ASSINADO'; body=summary(status) }
       else if (path === '/fiscal/infra/documentos/1/emissao' && method === 'GET')
@@ -113,9 +117,9 @@ try {
         console.log(label+': classificação no mesmo modal e emissão bloqueada OK')
         continue
       }
-      assert.equal(await dialog.locator('select[name="pagamento"]').inputValue(),scenario === 'pix' ? '' : '03')
-      assert.equal(await dialog.locator('select[name="prazo"]').inputValue(),scenario === 'pix' ? '0' : '1')
-      if (scenario === 'pix') await dialog.locator('select[name="pagamento"]').selectOption('20')
+      assert.equal(await dialog.locator('select[name="pagamento"]').inputValue(),pix ? '' : '03')
+      assert.equal(await dialog.locator('select[name="prazo"]').inputValue(),pix ? '0' : '1')
+      if (pix) await dialog.locator('select[name="pagamento"]').selectOption('20')
       const fit = await dialog.evaluate(el => {const b=el.getBoundingClientRect();return b.left>=-1 && b.right<=innerWidth+1 && el.scrollWidth <= el.clientWidth+2})
       assert(fit, label + ': modal possui overflow horizontal')
       assert(!calls.some(c=>c.endsWith('/validar')||c.endsWith('/assinar')||c.includes('/emitir-')))

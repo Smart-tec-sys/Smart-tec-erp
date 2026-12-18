@@ -34,7 +34,8 @@ export function supportedProfile(item: Item, profile: FiscalProductProfile | und
   return item.tipo_item === 'PRODUTO' && !!item.ncm && /^\d{8}$/.test(item.ncm) &&
     !!profile && profile.ncm === item.ncm && profile.origem_mercadoria === item.origem &&
     /^[0-8]$/.test(item.origem ?? '') && ['5101', '5102'].includes(profile.cfop_padrao_saida ?? '') &&
-    profile.csosn === '102' && profile.cst_pis === '99' && profile.cst_cofins === '99'
+    profile.csosn === '102' && ['49', '99'].includes(profile.cst_pis ?? '') &&
+    profile.cst_cofins === profile.cst_pis
 }
 
 export type GuidedPayment = '01' | '03' | '20'
@@ -70,7 +71,7 @@ export function fiscalGtin(value: string | null | undefined): string | null {
 }
 
 // Escopo deliberadamente estreito: venda interna presencial, consumidor final
-// não contribuinte, Simples Nacional, CSOSN 102, PIS/COFINS 99 explicitamente
+// não contribuinte, Simples Nacional, CSOSN 102, PIS/COFINS 49/49 ou 99/99 explicitamente
 // revisados a zero, sem cobrança de frete, seguro ou outros encargos.
 // Outros casos continuam disponíveis pela revisão avançada, sem presunção.
 export function buildGuidedNfeReview(
@@ -111,8 +112,8 @@ export function buildGuidedNfeReview(
     if (!['5101','5102'].includes(cfop)) throw new Error('CFOP fora do escopo guiado para ' + item.descricao + '.')
     const imposto = '<imposto xmlns="' + NS + '"><vTotTrib>' + money(tributo) + '</vTotTrib>' +
       '<ICMS><ICMSSN102><orig>' + origem + '</orig><CSOSN>102</CSOSN></ICMSSN102></ICMS>' +
-      '<PIS><PISOutr><CST>99</CST><vBC>0.00</vBC><pPIS>0.00</pPIS><vPIS>0.00</vPIS></PISOutr></PIS>' +
-      '<COFINS><COFINSOutr><CST>99</CST><vBC>0.00</vBC><pCOFINS>0.00</pCOFINS><vCOFINS>0.00</vCOFINS></COFINSOutr></COFINS></imposto>'
+      '<PIS><PISOutr><CST>' + profile.cst_pis + '</CST><vBC>0.00</vBC><pPIS>0.00</pPIS><vPIS>0.00</vPIS></PISOutr></PIS>' +
+      '<COFINS><COFINSOutr><CST>' + profile.cst_cofins + '</CST><vBC>0.00</vBC><pCOFINS>0.00</pCOFINS><vCOFINS>0.00</vCOFINS></COFINSOutr></COFINS></imposto>'
     return { item_id: item.item_id, cfop, cst_csosn: '102', origem,
       gtin, gtin_tributavel: gtin, unidade_tributavel: unidade,
       quantidade_tributavel: quantidade, valor_unitario_tributavel: preco, imposto_xml: imposto }

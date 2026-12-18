@@ -103,3 +103,26 @@ test('permite revisar o CFOP da própria nota sem alterar o cadastro e limita o 
   x.input.cfopPorItem = {83: '6102'}
   assert.throws(() => buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL'), /CFOP/)
 })
+
+
+test('preserva o par CST cadastrado no XML: 49/49 homologado ou 99/99', () => {
+  for (const cst of ['49','99']) {
+    const x = make()
+    x.profiles[84].cst_pis = cst; x.profiles[84].cst_cofins = cst
+    assert(supportedProfile(x.preparation.itens[0], x.profiles[84]))
+    const r = buildGuidedNfeReview(x.preparation, x.profiles, x.input, 'SIMPLES_NACIONAL')
+    assert(r.itens[0].imposto_xml.includes('<PIS><PISOutr><CST>'+cst+'</CST><vBC>0.00</vBC><pPIS>0.00</pPIS><vPIS>0.00</vPIS>'))
+    assert(r.itens[0].imposto_xml.includes('<COFINS><COFINSOutr><CST>'+cst+'</CST><vBC>0.00</vBC><pCOFINS>0.00</pCOFINS><vCOFINS>0.00</vCOFINS>'))
+    assert.equal(x.profiles[84].cst_pis,cst)
+    assert.equal(x.profiles[84].cst_cofins,cst)
+  }
+})
+
+test('não presume CST ausente, diferente ou fora do escopo guiado', () => {
+  for (const [pis,cofins] of [['49','99'],['99','49'],['01','01'],[null,'99'],['49',null]]) {
+    const x = make()
+    x.profiles[84].cst_pis = pis; x.profiles[84].cst_cofins = cofins
+    assert(!supportedProfile(x.preparation.itens[0],x.profiles[84]))
+    assert.throws(() => buildGuidedNfeReview(x.preparation,x.profiles,x.input,'SIMPLES_NACIONAL'), /Classificação fiscal/)
+  }
+})
