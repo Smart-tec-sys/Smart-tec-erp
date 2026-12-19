@@ -7,6 +7,7 @@ import { useAuthSession } from '../components/AuthGate'
 import { getFiscalEmpresa, getFiscalProduto, patchFiscalEmpresa, patchFiscalProduto } from '../services/fiscal'
 import type { FiscalEmpresaDados, FiscalProdutoDados } from '../services/fiscal'
 import './FiscalPage.css'
+import { FiscalNfeCentral } from '../components/FiscalNfeCentral'
 import { NfeGestaoClickPreview } from './NfeGestaoClickPreview'
 
 type Secao = 'empresa' | 'produto' | 'nfe' | 'configuracoes' | 'confirmacao'
@@ -189,11 +190,9 @@ export function FiscalPage({ modoHomologacao = false, secaoInicial = 'empresa' }
     {message&&<p className="fiscal-v1-success" role="status">{message}</p>}
     {tab==='nfe' ? <>
       <section className="fiscal-v1-panel">
-        <h2>Emissão de NF-e</h2>
-        {modoHomologacao ? <p>Prévia de homologação com dados fictícios.</p> : <>
-          <p>Abra a venda e escolha a opção de NF-e para preparar, emitir ou consultar a nota.</p>
-          <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
-        </>}
+        {modoHomologacao ? <><h2>Emissão de NF-e</h2><p>Prévia de homologação com dados fictícios.</p></>
+          : companyId ? <FiscalNfeCentral key={companyId} companyId={String(companyId)} />
+          : <p>Empresa ativa não identificada.</p>}
         <details className="fiscal-v1-setup fiscal-v1-setup-compact">
           <summary>Configurações e conferência cadastral</summary>
           <button className="fiscal-v1-add" type="button" onClick={()=>abrirSecao('configuracoes')}>Configurações de homologação</button>

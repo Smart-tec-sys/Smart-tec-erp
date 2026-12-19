@@ -226,7 +226,8 @@ export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
 export const recoverFiscalHomologation217 = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/recuperar-217-homologacao`, 'POST', undefined, empresaEsperada)
 
-async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe') {
+type FiscalFileIdentification = { numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO' }
+async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe', nota?: FiscalFileIdentification) {
   const { headers, id: empresa } = await company()
   if (empresa !== empresaEsperada) throw new Error('A empresa ativa mudou. Reabra a emissão.')
   const response = await fetch(`${apiConfig.baseUrl}/fiscal/infra/documentos/${id}/${tipo}`, {
@@ -239,15 +240,16 @@ async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xm
   try {
     const link = window.document.createElement('a')
     link.href = url
-    link.download = tipo === 'danfe' ? `danfe-${id}.pdf` : `nfe-${id}-autorizada.xml`
+    const identificacao = nota ? `${nota.numero}-serie-${nota.serie}-${nota.ambiente.toLowerCase()}` : String(id)
+    link.download = tipo === 'danfe' ? `danfe-${identificacao}.pdf` : `nfe-${identificacao}-autorizada.xml`
     link.click()
   } finally { URL.revokeObjectURL(url) }
 }
 
-export const downloadFiscalAuthorizedXml = (id: number, empresaEsperada: string) =>
-  downloadFiscalFile(id, empresaEsperada, 'xml-autorizado')
-export const downloadFiscalDanfe = (id: number, empresaEsperada: string) =>
-  downloadFiscalFile(id, empresaEsperada, 'danfe')
+export const downloadFiscalAuthorizedXml = (id: number, empresaEsperada: string, nota?: FiscalFileIdentification) =>
+  downloadFiscalFile(id, empresaEsperada, 'xml-autorizado', nota)
+export const downloadFiscalDanfe = (id: number, empresaEsperada: string, nota?: FiscalFileIdentification) =>
+  downloadFiscalFile(id, empresaEsperada, 'danfe', nota)
 
 export async function uploadFiscalCertificate(establishmentId: number, file: File, password: string) {
   const { headers, id } = await company()
@@ -285,3 +287,25 @@ export const searchOfficialNcm = (
   'GET', undefined, empresaEsperada
 )
 
+
+export type FiscalCentralFilters = { busca: string; ambiente: '' | 'HOMOLOGACAO' | 'PRODUCAO'; inicio: string; fim: string }
+export type FiscalCentralNote = {
+  id: number; empresa_id: number; numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO';
+  pedido_id: number; numero_venda: string | null; cliente: string | null; total_fiscal: string | null;
+  data_registro: string; situacao: FiscalDocumentSummary['status'] | 'INCONCLUSIVO';
+  chave: string | null; protocolo: string | null; codigo_sefaz: string | null; motivo_sefaz: string | null;
+  arquivos_disponiveis: boolean;
+}
+export type FiscalCentralResult = { empresa_id: number; pagina: number; limite: number; total: number; itens: FiscalCentralNote[] }
+
+export async function listFiscalNotes(filters: FiscalCentralFilters, page: number, companyId: string) {
+  const params = new URLSearchParams({ pagina: String(page), limite: '25' })
+  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim())
+  const result = await call<FiscalCentralResult>(`/documentos?${params}`, 'GET', undefined, companyId)
+  if (String(result.empresa_id) !== companyId || result.pagina !== page || result.itens.some(note =>
+    String(note.empresa_id) !== companyId || !Number.isSafeInteger(note.id) || note.id <= 0 ||
+    !['HOMOLOGACAO', 'PRODUCAO'].includes(note.ambiente) || (filters.ambiente && note.ambiente !== filters.ambiente))) {
+    throw new Error('Lista fiscal incompatível com a empresa ou ambiente selecionado.')
+  }
+  return result
+}

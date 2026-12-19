@@ -39,3 +39,41 @@
 .fiscal-v1-selected-product{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px;border:1px solid var(--color-border,#dadada);border-radius:9px;margin:16px 0}
 .fiscal-v1-selected-product strong,.fiscal-v1-selected-product small{display:block}
 .fiscal-v1-selected-product small{margin-top:3px;color:var(--color-muted,#657080)}
+
+/* Central NF-e: lista legível e ações de consulta, sem duplicar o fluxo de emissão. */
+.fiscal-central-heading{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+.fiscal-central-heading h2,.fiscal-central-heading h3{margin:0;font-size:1.25rem}
+.fiscal-central-heading p{margin:6px 0 0;font-size:14px}
+.fiscal-central-filters{display:grid;grid-template-columns:minmax(210px,2fr) minmax(135px,1fr) minmax(125px,1fr) minmax(125px,1fr);gap:12px;align-items:end;margin:24px 0 18px}
+.fiscal-central-filters select{padding:10px;border:1px solid #bfc4cc;border-radius:7px;min-width:0;width:100%;box-sizing:border-box;background:var(--input-bg,#fff);color:var(--text-primary,#222);font:inherit}
+.fiscal-central-filter-actions{display:flex;gap:8px;grid-column:1/-1}
+.fiscal-central button,.fiscal-central-filter-actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;font-size:13px}
+.fiscal-central button:disabled{opacity:.48;cursor:default}
+.fiscal-central-list-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:12px 0;font-size:14px;color:var(--text-secondary,#657080)}
+.fiscal-central-table-wrap{border:1px solid #d6d6d6;border-radius:8px;overflow:hidden;max-width:100%}
+.fiscal-central-table{border-collapse:collapse;width:100%;font-size:13px;text-align:left;table-layout:auto}
+.fiscal-central-table th{background:var(--card-bg,#f4f5f6);color:inherit;font-size:12px;text-align:left;white-space:nowrap}
+.fiscal-central-table th,.fiscal-central-table td{padding:12px 9px;border-bottom:1px solid #e0e3e6;vertical-align:middle}
+.fiscal-central-table tbody tr:last-child td{border-bottom:0}
+.fiscal-central-table tr.fiscal-central-selected{background:rgba(127,127,127,.08)}
+.fiscal-central-table th.fiscal-central-total,.fiscal-central-table td.fiscal-central-total{text-align:right;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
+.fiscal-central-number{font-weight:700;border:0;padding:0;text-align:left;cursor:pointer;color:inherit;background:none;text-decoration:underline;text-underline-offset:3px}
+.fiscal-central-secondary{display:block;margin-top:4px;font-size:11px;color:var(--text-secondary,#657080);line-height:1.4}
+.fiscal-central-test{color:var(--text-secondary,#657080);font-weight:600}
+.fiscal-central-status{display:inline-block;border-radius:5px;padding:4px 7px;font-size:12px;font-weight:600;background:#e6e8ec;color:#353c48;white-space:nowrap}
+.fiscal-central-status.autorizado{background:#e2f3e7;color:#216e38}
+.fiscal-central-status.rejeitado,.fiscal-central-status.cancelado{background:#fce7e7;color:#9f2626}
+.fiscal-central-status.inconclusivo,.fiscal-central-status.transmitido{background:#fff1d7;color:#865100}
+.fiscal-central-actions{white-space:nowrap;min-width:140px}
+.fiscal-central-actions button{padding:6px 8px;margin:2px;min-height:32px;font-size:12px}
+.fiscal-central-detail{border:1px solid #d5d9df;border-radius:10px;padding:16px;margin-top:14px}
+.fiscal-central-detail dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+.fiscal-central-detail dt{font-size:12px;color:var(--text-secondary,#657080)}
+.fiscal-central-detail dd{margin:4px 0 0;font-weight:600;overflow-wrap:anywhere}
+.fiscal-central-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;font-size:13px}
+.fiscal-central-action-error{color:#b3261e!important;background:#fce7e7;border-radius:7px;padding:10px}
+.fiscal-central-empty{padding:25px 10px;text-align:center;border:1px dashed #d5d9df;border-radius:8px}
+@media(max-width:1050px){.fiscal-central-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.fiscal-central-search{grid-column:1/-1}.fiscal-central-table-wrap{overflow-x:auto}.fiscal-central-table th,.fiscal-central-table td{padding:10px 8px}}
+@media(max-width:680px){.fiscal-central-heading .fiscal-v1-sales-link{width:100%;box-sizing:border-box}.fiscal-central-filters{gap:10px}.fiscal-central-table-wrap{border:none;overflow:visible}.fiscal-central-table,.fiscal-central-table tbody,.fiscal-central-table tr,.fiscal-central-table td{display:block;width:100%;box-sizing:border-box}.fiscal-central-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.fiscal-central-table tbody tr{border:1px solid #d6d6d6;border-radius:8px;margin:0 0 12px;padding:8px 12px}.fiscal-central-table td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:7px;align-items:center;padding:8px 0;white-space:normal;text-align:left!important}.fiscal-central-table td:before{content:attr(data-label);font-size:12px;color:var(--text-secondary,#657080);font-weight:500}.fiscal-central-table td .fiscal-central-secondary{grid-column:2;margin-top:-2px}.fiscal-central-table td.fiscal-central-actions{display:flex;flex-wrap:wrap;min-width:0;gap:4px}.fiscal-central-table td.fiscal-central-actions:before{display:none}.fiscal-central-actions button{margin:0;flex:1;min-height:36px}.fiscal-central-detail dl{grid-template-columns:1fr}.fiscal-central-pagination{gap:6px}.fiscal-central-pagination button{padding:8px}}
+.fiscal-central-detail-row>td{padding:0!important}.fiscal-central-detail-row .fiscal-central-detail{margin:0;border:0;border-radius:0;background:rgba(127,127,127,.045)}
+@media(max-width:680px){.fiscal-central-table tbody tr.fiscal-central-detail-row{margin-top:-12px;border-top:none;border-radius:0 0 8px 8px;padding:0}.fiscal-central-table tbody tr.fiscal-central-detail-row>td{display:block}.fiscal-central-table tbody tr.fiscal-central-detail-row>td:before{display:none}}

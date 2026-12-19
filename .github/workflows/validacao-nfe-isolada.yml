@@ -38,6 +38,8 @@ jobs:
           "$RUNNER_TEMP/nfe-browser/node_modules/.bin/playwright" install --with-deps chromium
       - name: Testar modal em desktop e celular com API simulada
         run: FISCAL_PLAYWRIGHT_MODULE="$RUNNER_TEMP/nfe-browser/node_modules/playwright" node tests/fiscalBrowserSmoke.test.mjs
+      - name: Testar central de NF-e em desktop e celular
+        run: FISCAL_PLAYWRIGHT_MODULE="$RUNNER_TEMP/nfe-browser/node_modules/playwright" node tests/fiscalCentralBrowser.test.mjs
       - name: Guardar capturas do ensaio visual
         if: always()
         uses: actions/upload-artifact@v4
@@ -73,6 +75,7 @@ jobs:
           python -m pytest -q --disable-socket --allow-unix-socket
           tests/test_fiscal_preparacao.py
           tests/test_fiscal_infra.py
+          tests/test_fiscal_nfe_central.py
           tests/test_fiscal_nfe_preenchimento.py
           tests/test_fiscal_nfe_assinatura_laboratorio.py
           tests/test_fiscal_nfe_autorizacao_sp.py

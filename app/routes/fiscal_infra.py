@@ -1,4 +1,5 @@
-from typing import Annotated, Callable, TypeVar
+from datetime import date
+from typing import Annotated, Callable, Literal, TypeVar
 
 from fastapi import APIRouter, Query, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -13,7 +14,7 @@ from app.schemas.fiscal_infra import (
     AprovarNcmInput, CaracteristicasNcm, ConfirmarEmissaoProducaoInput, EstabelecimentoInput, GerarXmlNfeInput, NumeracaoInput,
     PrepararDocumentoInput, ValidarXmlInput,
 )
-from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_geracao, fiscal_nfe_preenchimento
+from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_central, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_geracao, fiscal_nfe_preenchimento
 from app.services.fiscal_crypto import InfraFiscalIndisponivel
 from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacaoInconclusivo
 from app.tenant.context import TenantContext
@@ -173,6 +174,17 @@ def aprovar_ncm(produto_id: int, dados: AprovarNcmInput, db: Db, tenant: Tenant)
 @router.post("/infra/documentos", status_code=201)
 def preparar_documento(dados: PrepararDocumentoInput, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.preparar(db, tenant, dados), True)
+
+
+@router.get("/infra/documentos")
+def listar_nfe(db: Db, tenant: Tenant,
+               busca: str | None = Query(default=None, max_length=200),
+               ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] | None = None,
+               inicio: date | None = None, fim: date | None = None,
+               pagina: int = Query(default=1, ge=1, le=100000),
+               limite: int = Query(default=25, ge=1, le=100)):
+    return executar(db, tenant, lambda: fiscal_nfe_central.listar(
+        db, tenant, busca, ambiente, inicio, fim, pagina, limite))
 
 
 @router.get("/infra/documentos/{documento_id}")
