@@ -451,12 +451,112 @@ def _pedido_para_alteracao(db, pedido_id, tenant):
             .with_for_update().first())
 
 
+def _editar_servicos(db, pedido, tenant, edicao):
+    """Altera serviços comuns em venda aberta, preservando itens e vínculos alheios."""
+    from app.services.composicao_comercial import calcular_composicao, _dinheiro
+    from types import SimpleNamespace
+    if str(pedido.status or "").upper() not in {"ABERTO", "EM_ABERTO"}:
+        raise ValueError("Somente vendas em aberto permitem edição dos serviços.")
+    if edicao.atualizado_em != pedido.atualizado_em:
+        raise ValueError("A venda foi alterada. Feche e abra a edição novamente.")
+    if pedido.producao_aprovado_em or pedido.producao_liberado_em:
+        raise ValueError("Venda com produção aprovada/liberada não permite alterar serviços.")
+    try:
+        _verificar_vinculos_exclusao(db, pedido.id)
+    except ValueError as exc:
+        raise ValueError("Não é possível alterar serviços: a venda possui vínculo financeiro, fiscal ou operacional. " + str(exc)) from exc
+
+    existentes = {item.id: item for item in pedido.itens}
+    ids = [item.id for item in edicao.itens if item.id is not None]
+    if len(ids) != len(set(ids)) or not set(ids).issubset(existentes):
+        raise ValueError("Serviço inválido, duplicado ou pertencente a outra venda.")
+    for item_id in ids:
+        atual = existentes[item_id]
+        if (atual.empresa_id != _empresa_id(tenant) or atual.tipo_item != "SERVICO"
+                or atual.produto_id is not None
+                or (atual.dados_tecnicos or {}).get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO"
+                or (atual.dados_tecnicos or {}).get("troca_tecido")):
+            raise ValueError("Este item exige edição técnica específica; os dados foram preservados.")
+
+    # Preparar antes de aplicar: não reprecificar itens históricos não alterados.
+    remocoes = set()
+    alteracoes = {}
+    novos = []
+    for entrada in edicao.itens:
+        if entrada.excluir:
+            remocoes.add(entrada.id)
+            continue
+        atual = existentes.get(entrada.id)
+        unidade = entrada.unidade.strip()
+        if atual is not None and atual.servico_id is not None and unidade != (atual.unidade or ""):
+            raise ValueError("A unidade de um serviço de catálogo não pode ser alterada.")
+        bruto = entrada.quantidade * entrada.preco_unitario
+        if entrada.desconto > _dinheiro(bruto):
+            raise ValueError("O desconto do serviço não pode exceder o valor do item.")
+        subtotal = _dinheiro(max(Decimal("0"), bruto - entrada.desconto))
+        dados = dict((atual.dados_tecnicos if atual is not None else None) or {})
+        comercial = dict(dados.get("comercial") or {})
+        comercial["preco_unitario_manual"] = True
+        dados["comercial"] = comercial
+        valores = dict(descricao=entrada.descricao.strip(),
+                       observacao_item=(entrada.observacao_item or "").strip() or None,
+                       unidade=unidade, quantidade=entrada.quantidade,
+                       preco_unitario=entrada.preco_unitario, desconto=entrada.desconto,
+                       subtotal=subtotal, dados_tecnicos=dados)
+        if atual is not None:
+            alteracoes[entrada.id] = valores
+        else:
+            novos.append(valores)
+
+    if len(existentes) - len(remocoes) + len(novos) < 1:
+        raise ValueError("A venda precisa ter pelo menos um item.")
+    total = _dinheiro(sum(
+        (alteracoes[item.id]["subtotal"] if item.id in alteracoes else _decimal(item.subtotal)
+         for item in pedido.itens if item.id not in remocoes), Decimal("0")
+    ) + sum((item["subtotal"] for item in novos), Decimal("0")))
+    composicao = SimpleNamespace(total=total)
+    calcular_composicao(composicao, pedido)
+    parcelas = pedido.parcelas_pagamento
+    if parcelas or pedido.pagamento_modalidade:
+        total_anterior = _dinheiro(pedido.total_cliente_final if pedido.total_cliente_final is not None else pedido.total_final)
+        if composicao.total_cliente_final != total_anterior:
+            if (pedido.pagamento_modalidade != "AVISTA" or len(parcelas) != 1
+                    or composicao.total_cliente_final <= 0):
+                raise ValueError("Revise as parcelas: alteração do total permitida apenas para venda à vista com uma parcela.")
+            if _dinheiro(parcelas[0].valor) != total_anterior:
+                raise ValueError("Parcela atual não confere com o total da venda. Revise o pagamento.")
+            parcelas[0].valor = composicao.total_cliente_final
+
+    pedido.itens[:] = [item for item in pedido.itens if item.id not in remocoes]
+    for item_id, valores in alteracoes.items():
+        for campo, valor in valores.items():
+            setattr(existentes[item_id], campo, valor)
+    for valores in novos:
+        pedido.itens.append(PedidoItemDB(empresa_id=_empresa_id(tenant),
+                                         tipo_item="SERVICO", largura=0, altura=0, area=0,
+                                         **valores))
+    for campo in ("total", "total_final", "percentual_parceiro", "incluir_rt", "tipo_rt",
+                  "percentual_rt", "valor_rt", "incluir_taxa_bancaria", "taxa_bancaria_percentual",
+                  "valor_parceiro", "valor_taxa_bancaria", "total_cliente_final"):
+        setattr(pedido, campo, getattr(composicao, campo))
+    pedido.atualizado_em = datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def atualizar(db, pedido_id, tenant, data):
     from sqlalchemy import text
     pedido = _pedido_para_alteracao(db, pedido_id, tenant)
     if pedido is None:
         return None
     changes = data.dict(exclude_unset=True)
+    edicao = changes.pop("servicos_edicao", None)
+    if edicao is not None:
+        if changes:
+            raise ValueError("Salve os serviços separadamente das alterações cadastrais.")
+        _editar_servicos(db, pedido, tenant, data.servicos_edicao)
+        db.flush()
+        result = _pedido_dict(pedido)
+        db.commit()
+        return result
     rt_fields = {"representante_id", "incluir_rt", "tipo_rt", "percentual_rt", "valor_rt"}
     if rt_fields.intersection(changes):
         _validar_rt_representante(

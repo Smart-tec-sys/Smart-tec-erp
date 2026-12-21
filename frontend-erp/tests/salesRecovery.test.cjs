@@ -295,6 +295,25 @@ registerHooks({
   assert.match(text(tree), /API 422: alteração recusada/)
   assert.equal(saved.length, 1, 'falha não informa sucesso')
   assert.equal(JSON.stringify(orders), frozen, 'fixtures originais não foram alteradas')
+  // Simula alteração só de serviços, sem alterar os dados cadastrais ou produtos.
+  patchFail = false; clientsFail = false
+  const service = { id: 90, tipo_item: 'SERVICO', descricao: 'Lavagem', unidade: 'UN', quantidade: 1, preco_unitario: 100, desconto: 0, subtotal: 100 }
+  orders[0].itens.push(service)
+  await mount(SaleEditDialog, { order: orders[0], onClose() {}, onSaved: order => saved.push(order) })
+  const button = title => nodes(tree).find(n => n.type === 'button' && text(n) === title)
+  assert.equal(control('Serviço').props.value, 'Lavagem')
+  button('Remover serviço').props.onClick(); render()
+  button('+ Adicionar serviço').props.onClick(); render()
+  for (const [label, value] of [['Serviço', 'Instalação'], ['Quantidade', '2'], ['Valor unitário (R$)', '50,75']]) {
+    control(label).props.onChange({ target: { value } }); render()
+  }
+  nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} }); await settle()
+  assert.deepEqual(patches.at(-1), { id: 1, payload: { servicos_edicao: { atualizado_em: null, itens: [
+    { id: 90, excluir: true }, { id: undefined, descricao: 'Instalação', observacao_item: null, unidade: 'UN', quantidade: 2, preco_unitario: 50.75, desconto: 0 }
+  ] } } })
+  assert.equal(saved.length, 2)
+  orders[0].itens.pop()
+  assert.equal(JSON.stringify(orders), frozen)
   cleanups.splice(0).forEach(fn => fn())
   console.warn = originalConsoleWarn
   delete global.__salesRecoveryHooks; delete global.__salesRecoveryApi

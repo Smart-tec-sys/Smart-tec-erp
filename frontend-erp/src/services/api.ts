@@ -608,7 +608,17 @@ export const getRepresentatives = () =>
     '/representantes/?ativos=true'
   )
 
-export type OrderUpdate = Partial<Pick<ApiOrder, 'cliente_id' | 'vendedor_id' | 'parceiro_id' | 'representante_id' | 'status' | 'perfil_comercial' | 'data_venda' | 'prazo_entrega' | 'canal_venda' | 'observacao' | 'observacao_interna' | 'cliente_final_nome' | 'cliente_final_documento' | 'cliente_final_telefone' | 'cliente_final_email' | 'cliente_final_endereco' | 'percentual_parceiro' | 'incluir_rt' | 'tipo_rt' | 'percentual_rt' | 'valor_rt' | 'incluir_taxa_bancaria' | 'taxa_bancaria_percentual' | 'valor_parceiro' | 'valor_taxa_bancaria' | 'total_cliente_final'>>
+export type OrderServiceEdit = {
+  id?: number
+  excluir?: boolean
+  descricao?: string
+  observacao_item?: string | null
+  unidade?: string
+  quantidade?: number
+  preco_unitario?: number
+  desconto?: number
+}
+export type OrderUpdate = Partial<Pick<ApiOrder, 'cliente_id' | 'vendedor_id' | 'parceiro_id' | 'representante_id' | 'status' | 'perfil_comercial' | 'data_venda' | 'prazo_entrega' | 'canal_venda' | 'observacao' | 'observacao_interna' | 'cliente_final_nome' | 'cliente_final_documento' | 'cliente_final_telefone' | 'cliente_final_email' | 'cliente_final_endereco' | 'percentual_parceiro' | 'incluir_rt' | 'tipo_rt' | 'percentual_rt' | 'valor_rt' | 'incluir_taxa_bancaria' | 'taxa_bancaria_percentual' | 'valor_parceiro' | 'valor_taxa_bancaria' | 'total_cliente_final'>> & { servicos_edicao?: { atualizado_em: string | null; itens: OrderServiceEdit[] } }
 export const updateOrder = (id: number, payload: OrderUpdate) => request<ApiOrder>(`/pedidos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) })
 export const deleteOrder = (id: number) => request<void>(`/pedidos/${id}`, { method: 'DELETE' })
 

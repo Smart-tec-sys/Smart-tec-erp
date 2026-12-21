@@ -128,7 +128,39 @@ class ContaReceberOut(BaseModel):
     categoria: Optional[str] = None
     observacao: Optional[str] = None
 
+class PedidoServicoEdicao(BaseModel):
+    class Config:
+        extra = "forbid"
+    id: Optional[int] = Field(default=None, gt=0)
+    excluir: bool = False
+    descricao: Optional[str] = Field(default=None, max_length=1000)
+    observacao_item: Optional[str] = Field(default=None, max_length=4000)
+    unidade: Optional[str] = Field(default=None, max_length=30)
+    quantidade: Optional[Decimal] = Field(default=None, gt=0, max_digits=14, decimal_places=4)
+    preco_unitario: Optional[Decimal] = Field(default=None, ge=0, max_digits=14, decimal_places=4)
+    desconto: Optional[Decimal] = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+
+    @root_validator(skip_on_failure=True)
+    def validar_edicao(cls, values):
+        if values.get("excluir"):
+            if values.get("id") is None:
+                raise ValueError("Identifique o serviço a excluir.")
+        elif (not str(values.get("descricao") or "").strip()
+              or not str(values.get("unidade") or "").strip()
+              or any(values.get(c) is None for c in ("quantidade", "preco_unitario", "desconto"))):
+            raise ValueError("Preencha descrição, unidade, quantidade, preço e desconto do serviço.")
+        return values
+
+
+class PedidoServicosEdicao(BaseModel):
+    class Config:
+        extra = "forbid"
+    atualizado_em: Optional[datetime] = Field(...)
+    itens: list[PedidoServicoEdicao] = Field(min_length=1, max_length=500)
+
+
 class PedidoUpdate(ClienteFinalRevenda):
+    servicos_edicao: Optional[PedidoServicosEdicao] = None
     percentual_parceiro: Optional[Decimal] = None
     incluir_rt: Optional[bool] = None
     tipo_rt: Optional[str] = None

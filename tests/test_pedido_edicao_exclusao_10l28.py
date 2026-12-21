@@ -90,5 +90,71 @@ class PedidoTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'vinculado'): service.remover(self.db, 2, self.tenant)
             self.db.delete.assert_not_called()
 
+    def _venda_servicos(self):
+        def item(item_id, quantity, price, subtotal):
+            return SimpleNamespace(id=item_id, empresa_id=1, tipo_item="SERVICO", produto_id=None,
+                                   servico_id=None, unidade="UN", quantidade=Decimal(quantity),
+                                   preco_unitario=Decimal(price), desconto=Decimal("0"),
+                                   subtotal=Decimal(subtotal), dados_tecnicos={"comercial": {"origem": "teste"}})
+        return SimpleNamespace(
+            id=33, empresa_id=1, numero="VEN-000033", status="ABERTO", orcamento_id=None,
+            atualizado_em=None, producao_aprovado_em=None, producao_liberado_em=None,
+            itens=[item(1, "2", "60", "120"), item(2, "3", "60", "180")],
+            total=Decimal("300"), desconto=Decimal("0"), total_final=Decimal("300"),
+            parceiro_id=None, percentual_parceiro=0, incluir_rt=False, tipo_rt=None,
+            percentual_rt=0, valor_rt=0, incluir_taxa_bancaria=False, taxa_bancaria_percentual=0,
+            total_cliente_final=Decimal("300"), pagamento_modalidade="AVISTA",
+            parcelas_pagamento=[SimpleNamespace(valor=Decimal("300"), forma_pagamento_id=7,
+                                                vencimento="2026-12-21")],
+        )
+
+    def test_add_remove_change_services_preserves_sale_and_payment(self):
+        venda = self._venda_servicos()
+        first = venda.itens[0]
+        payload = PedidoUpdate(servicos_edicao={"atualizado_em": None, "itens": [
+            {"id": 1, "descricao": "Instalação ajustada", "unidade": "UN", "quantidade": 4,
+             "preco_unitario": 60, "desconto": 10, "observacao_item": "Sala"},
+            {"id": 2, "excluir": True},
+            {"descricao": "Novo serviço", "unidade": "ML", "quantidade": "2.92",
+             "preco_unitario": 50, "desconto": 0},
+        ]})
+        with patch.object(service, "_pedido_para_alteracao", return_value=venda), \
+             patch.object(service, "_verificar_vinculos_exclusao"), \
+             patch.object(service, "_pedido_dict", return_value={"id": 33}):
+            service.atualizar(self.db, 33, self.tenant, payload)
+        self.assertEqual(venda.numero, "VEN-000033")
+        self.assertIs(venda.itens[0], first)
+        self.assertEqual(first.subtotal, Decimal("230.00"))
+        self.assertEqual(first.dados_tecnicos["comercial"]["origem"], "teste")
+        self.assertEqual(venda.itens[1].subtotal, Decimal("146.00"))
+        self.assertEqual(venda.total_cliente_final, Decimal("376.00"))
+        self.assertEqual(venda.parcelas_pagamento[0].valor, Decimal("376.00"))
+        self.assertEqual(venda.parcelas_pagamento[0].forma_pagamento_id, 7)
+        self.assertEqual(venda.parcelas_pagamento[0].vencimento, "2026-12-21")
+        self.db.commit.assert_called_once()
+
+    def test_service_edit_rejects_foreign_item_linked_sale_and_invalid_payment(self):
+        for reason in ("foreign", "linked", "payment", "empty", "stale"):
+            self.db.reset_mock()
+            venda = self._venda_servicos()
+            if reason == "payment":
+                venda.pagamento_modalidade = "PARCELADO"
+            if reason == "stale":
+                from datetime import datetime
+                venda.atualizado_em = datetime(2026, 12, 21, 9)
+            entries = [{"id": 999 if reason == "foreign" else 2, "excluir": True}]
+            if reason == "empty":
+                entries.append({"id": 1, "excluir": True})
+            payload = PedidoUpdate(servicos_edicao={"atualizado_em": None, "itens": entries})
+            with patch.object(service, "_pedido_para_alteracao", return_value=venda), \
+                 patch.object(service, "_verificar_vinculos_exclusao",
+                              side_effect=ValueError("financeiro vinculado") if reason == "linked" else None):
+                with self.assertRaises(ValueError, msg=reason):
+                    service.atualizar(self.db, 33, self.tenant, payload)
+            self.assertEqual(len(venda.itens), 2)
+            self.assertEqual(venda.total_cliente_final, Decimal("300"))
+            self.assertEqual(venda.parcelas_pagamento[0].valor, Decimal("300"))
+            self.db.commit.assert_not_called()
+
 
 if __name__ == '__main__': unittest.main()
