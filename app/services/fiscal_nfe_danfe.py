@@ -10,6 +10,10 @@ from app.services.fiscal_crypto import NFE_NS, ler_xml, validar_xsd
 def gerar(db, tenant, documento_id):
     row = fiscal_documentos.documento(db, tenant, documento_id)
     fiscal_nfe_emissao._exigir_tabela(db)
+    from app.services.fiscal_nfe_eventos import _historico
+    if row.status == "CANCELADO" or any(e["tipo"] == "CANCELAMENTO" and e["status"] == "INCONCLUSIVO"
+                                        for e in _historico(db, row)):
+        raise ValueError("DANFE indisponível: NF-e cancelada ou cancelamento em consulta.")
     emissao = db.query(EmissaoFiscalDB).filter_by(
         empresa_id=row.empresa_id, documento_id=row.id, status="AUTORIZADA",
     ).one_or_none()

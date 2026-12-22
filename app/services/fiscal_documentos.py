@@ -522,4 +522,4 @@ def historico(db, tenant, documento_id):
     documento(db, tenant, documento_id)
     rows = db.query(EventoFiscalDB).filter_by(empresa_id=tenant.empresa_id,
                                             documento_id=documento_id).order_by(EventoFiscalDB.id).all()
-    return [{"acao": r.acao, "usuario_id": r.usuario_id, "criado_em": r.criado_em, "detalhes": r.detalhes} for r in rows]
+    return [{"acao": r.acao, "usuario_id": r.usuario_id, "criado_em": r.criado_em, "detalhes": {k: v for k, v in r.detalhes.items() if not k.endswith("_b64")}} for r in rows]

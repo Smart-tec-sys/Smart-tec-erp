@@ -77,3 +77,14 @@
 @media(max-width:680px){.fiscal-central-heading .fiscal-v1-sales-link{width:100%;box-sizing:border-box}.fiscal-central-filters{gap:10px}.fiscal-central-table-wrap{border:none;overflow:visible}.fiscal-central-table,.fiscal-central-table tbody,.fiscal-central-table tr,.fiscal-central-table td{display:block;width:100%;box-sizing:border-box}.fiscal-central-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.fiscal-central-table tbody tr{border:1px solid #d6d6d6;border-radius:8px;margin:0 0 12px;padding:8px 12px}.fiscal-central-table td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:7px;align-items:center;padding:8px 0;white-space:normal;text-align:left!important}.fiscal-central-table td:before{content:attr(data-label);font-size:12px;color:var(--text-secondary,#657080);font-weight:500}.fiscal-central-table td .fiscal-central-secondary{grid-column:2;margin-top:-2px}.fiscal-central-table td.fiscal-central-actions{display:flex;flex-wrap:wrap;min-width:0;gap:4px}.fiscal-central-table td.fiscal-central-actions:before{display:none}.fiscal-central-actions button{margin:0;flex:1;min-height:36px}.fiscal-central-detail dl{grid-template-columns:1fr}.fiscal-central-pagination{gap:6px}.fiscal-central-pagination button{padding:8px}}
 .fiscal-central-detail-row>td{padding:0!important}.fiscal-central-detail-row .fiscal-central-detail{margin:0;border:0;border-radius:0;background:rgba(127,127,127,.045)}
 @media(max-width:680px){.fiscal-central-table tbody tr.fiscal-central-detail-row{margin-top:-12px;border-top:none;border-radius:0 0 8px 8px;padding:0}.fiscal-central-table tbody tr.fiscal-central-detail-row>td{display:block}.fiscal-central-table tbody tr.fiscal-central-detail-row>td:before{display:none}}
+.fiscal-event-section{border-top:1px solid var(--border-color,#d5d9df);margin-top:14px;padding-top:14px;min-width:0}
+.fiscal-event-section h4{margin:0 0 8px;font-size:14px}
+.fiscal-event-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.fiscal-event-actions .fiscal-event-cancel{color:#b3262c;border-color:#d7a1a4}
+.fiscal-event-form{border:1px solid #d5d9df;border-radius:8px;padding:12px;margin-top:12px}
+.fiscal-event-form label{display:flex;flex-direction:column;gap:6px}
+.fiscal-event-form textarea{border:1px solid #ced2d8;border-radius:6px;padding:10px;width:100%;resize:vertical;box-sizing:border-box;background:var(--surface,#fff);color:var(--text-primary,#1d1d1d);font:inherit}
+.fiscal-event-form label.fiscal-event-confirm{display:flex;flex-direction:row;align-items:flex-start;gap:8px;white-space:normal}
+.fiscal-event-confirm input[type=checkbox]{width:18px;height:18px;flex:none;margin:2px 0 0}
+.fiscal-event-record{border-top:1px solid #d5d9df;padding:12px 0;overflow-wrap:anywhere}
+.fiscal-event-record p{margin:5px 0;font-size:13px;white-space:normal}

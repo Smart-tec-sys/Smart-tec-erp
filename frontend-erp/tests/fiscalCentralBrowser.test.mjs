@@ -25,7 +25,7 @@ try {
   browser = await chromium.launch({ headless: true, ...(process.env.FISCAL_CHROMIUM_EXECUTABLE ? { executablePath: process.env.FISCAL_CHROMIUM_EXECUTABLE } : {}) })
   for (const [width, height] of [[1366, 900], [390, 844]]) {
     const page = await browser.newPage({ viewport: { width, height } })
-    const unexpected = [], errors = [], queries = []
+    const unexpected = [], errors = [], queries = [], events = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url())
@@ -33,13 +33,24 @@ try {
       if (url.origin !== origin) { unexpected.push(req.url()); return route.abort() }
       if (!url.pathname.startsWith('/__fiscal_mock/')) return route.continue()
       const path = url.pathname.replace('/__fiscal_mock', '')
-      if (req.method() !== 'GET' || req.headers()['x-empresa-id'] !== '1') { unexpected.push(req.method() + ' ' + path); return route.abort() }
+      if (req.headers()['x-empresa-id'] !== '1' || (req.method() !== 'GET' && path !== '/fiscal/infra/documentos/7/eventos-nfe')) { unexpected.push(req.method() + ' ' + path); return route.abort() }
       if (path === '/fiscal/infra/documentos') {
         queries.push(Object.fromEntries(url.searchParams))
         if (url.searchParams.get('busca') === 'alheio') return route.fulfill({ json: { empresa_id: 2, total: 1, pagina: 1, limite: 25, itens: [{ ...authorized, empresa_id: 2 }] } })
         const items = [authorized, pending].filter(n => (!url.searchParams.get('ambiente') || n.ambiente === url.searchParams.get('ambiente')) && (!url.searchParams.get('busca') || String(n.numero) === url.searchParams.get('busca')))
         return route.fulfill({ json: { empresa_id: 1, total: items.length, pagina: Number(url.searchParams.get('pagina')), limite: 25, itens: items } })
       }
+      if (path === '/fiscal/infra/documentos/7/eventos-nfe') {
+        if (req.method() === 'POST') {
+          const data = req.postDataJSON()
+          assert.equal(data.tipo, 'CCE'); assert.equal(data.chave, authorized.chave); assert.equal(data.confirmacao, true)
+          events.push({ id: 1, tipo: 'CCE', sequencia: 1, texto: data.texto, status: 'REGISTRADO',
+                        codigo_sefaz: '135', motivo: 'Evento registrado simulado', protocolo: '135260000000001', xml_disponivel: true })
+        }
+        return route.fulfill({ json: { empresa_id: 1, documento_id: 7, ambiente: 'HOMOLOGACAO',
+          cancelamento_habilitado: true, cce_habilitada: true, eventos: events } })
+      }
+      if (path === '/fiscal/infra/documentos/7/eventos-nfe/1/xml') return route.fulfill({ contentType: 'application/xml', body: '<procEventoNFe>simulado</procEventoNFe>' })
       if (path === '/fiscal/infra/documentos/7/xml-autorizado') return route.fulfill({ contentType: 'application/xml', body: '<nfeProc>simulado</nfeProc>' })
       if (path === '/fiscal/infra/documentos/7/danfe') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4 simulado' })
       unexpected.push(path); return route.abort()
@@ -57,6 +68,20 @@ try {
       assert.equal(xml.suggestedFilename(), 'nfe-7-serie-1-homologacao-autorizada.xml')
       const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Baixar DANFE da NF-e 7' }).click()])
       assert.equal(pdf.suggestedFilename(), 'danfe-7-serie-1-homologacao.pdf')
+      await page.getByRole('button', { name: 'Cancelar NF-e', exact: true }).click()
+      assert(await page.getByRole('button', { name: 'Confirmar cancelamento' }).isDisabled())
+      await page.getByLabel('Motivo do cancelamento').fill('Motivo sintético de homologação')
+      assert(await page.getByRole('button', { name: 'Confirmar cancelamento' }).isDisabled())
+      await page.getByRole('button', { name: 'Voltar', exact: true }).click()
+      await page.getByRole('button', { name: 'Carta de correção', exact: true }).click()
+      await page.getByLabel('Texto da correção').fill('Correção sintética para homologação')
+      assert(await page.getByRole('button', { name: 'Transmitir correção' }).isDisabled())
+      await page.getByRole('checkbox').check()
+      await page.getByRole('button', { name: 'Transmitir correção' }).click()
+      await page.getByText('Evento registrado pela SEFAZ.', { exact: true }).waitFor()
+      const [eventXml] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'XML do evento' }).click()])
+      assert.equal(eventXml.suggestedFilename(), 'nfe-7-evento-1-homologacao.xml')
+      assert.equal(events.length, 1)
       await page.getByLabel('Ambiente').selectOption('HOMOLOGACAO')
       await page.getByLabel('Buscar nota ou cliente').fill('7')
       await page.getByLabel('Registro de').fill('2026-12-17')

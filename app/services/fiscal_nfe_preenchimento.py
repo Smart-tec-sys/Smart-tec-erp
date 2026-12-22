@@ -124,7 +124,7 @@ def nota_existente_da_venda(db, tenant, pedido_id, estabelecimento_id):
         DocumentoFiscalDB.empresa_id == tenant.empresa_id,
         DocumentoFiscalDB.pedido_id == pedido_id, DocumentoFiscalDB.tipo == "NFE",
         DocumentoFiscalDB.ambiente == ambiente,
-        DocumentoFiscalDB.status.in_(("VALIDADO", "ASSINADO", "TRANSMITIDO", "AUTORIZADO", "REJEITADO")),
+        DocumentoFiscalDB.status.in_(("VALIDADO", "ASSINADO", "TRANSMITIDO", "AUTORIZADO", "REJEITADO", "CANCELADO")),
     ).order_by(DocumentoFiscalDB.id.desc()).all()
     if not rows:
         return None

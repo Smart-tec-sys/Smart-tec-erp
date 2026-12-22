@@ -146,3 +146,10 @@ class GerarXmlNfeInput(DadosFiscais):
 
 
 ValidarXmlInput.model_rebuild()
+
+
+class RegistrarEventoNfeInput(DadosFiscais):
+    tipo: Literal["CANCELAMENTO", "CCE"]
+    texto: str = Field(min_length=15, max_length=1000)
+    confirmacao: Literal[True]
+    chave: str = Field(pattern=r"^[0-9]{44}$")

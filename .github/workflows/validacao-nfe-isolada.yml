@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - desenvolvimento/fiscal-emissao-guiada-20261217
+      - desenvolvimento/fiscal-eventos-nfe-20261222
 
 permissions:
   contents: read
@@ -76,6 +77,7 @@ jobs:
           tests/test_fiscal_preparacao.py
           tests/test_fiscal_infra.py
           tests/test_fiscal_nfe_central.py
+          tests/test_fiscal_nfe_eventos.py
           tests/test_fiscal_nfe_preenchimento.py
           tests/test_fiscal_nfe_assinatura_laboratorio.py
           tests/test_fiscal_nfe_autorizacao_sp.py

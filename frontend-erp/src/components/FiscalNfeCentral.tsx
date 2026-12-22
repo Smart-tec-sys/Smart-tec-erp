@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
+import { FiscalNfeEvents } from './FiscalNfeEvents'
 import { ChevronLeft, ChevronRight, Download, RefreshCw, Search } from 'lucide-react'
 import {
   consultFiscalHomologation, consultFiscalProduction, downloadFiscalAuthorizedXml, downloadFiscalDanfe,
@@ -107,10 +108,10 @@ export function FiscalNfeCentral({ companyId }: { companyId: string }) {
             <td data-label="NF-e / Série"><button type="button" className="fiscal-central-number" onClick={() => { setSelectedId(selectedId === note.id ? null : note.id); setActionError('') }} aria-expanded={selectedId === note.id} aria-controls={selectedId === note.id ? `detalhe-nfe-${note.id}` : undefined}>{noteNumber(note)}</button><span className="fiscal-central-secondary">{note.numero_venda || `Venda #${note.pedido_id}`}</span></td>
             <td data-label="Cliente / destinatário">{note.cliente || '—'}</td>
             <td data-label="Registro">{dateLabel(note.data_registro)}</td>
-            <td data-label="Situação"><span className={`fiscal-central-status ${note.situacao.toLowerCase()}`}>{labels[note.situacao] || note.situacao}</span><span className={`fiscal-central-secondary ${note.ambiente === 'HOMOLOGACAO' ? 'fiscal-central-test' : ''}`}>{environment(note)}{note.ambiente === 'HOMOLOGACAO' ? ' · sem valor fiscal' : ''}</span></td>
+            <td data-label="Situação"><span className={`fiscal-central-status ${note.situacao.toLowerCase()}`}>{labels[note.situacao] || note.situacao}</span><span className={`fiscal-central-secondary ${note.ambiente === 'HOMOLOGACAO' ? 'fiscal-central-test' : ''}`}>{environment(note)}{note.ambiente === 'HOMOLOGACAO' ? ' · sem valor fiscal' : ''}</span>{note.cancelamento_em_consulta && <span className="fiscal-central-secondary">Cancelamento em consulta</span>}</td>
             <td data-label="Total fiscal" className="fiscal-central-total">{noteTotal(note.total_fiscal)}</td>
             <td className="fiscal-central-actions" data-label="Ações"><button className="fiscal-v1-add" type="button" onClick={() => { setSelectedId(selectedId === note.id ? null : note.id); setActionError('') }} aria-expanded={selectedId === note.id}>Consultar</button>
-              {note.arquivos_disponiveis && <><button type="button" className="fiscal-v1-add" disabled={busy !== null} onClick={() => void handleDownload(note, 'xml')} aria-label={`Baixar XML da NF-e ${note.numero}`}><Download size={14} aria-hidden="true"/> XML</button><button type="button" className="fiscal-v1-add" disabled={busy !== null} onClick={() => void handleDownload(note, 'danfe')} aria-label={`Baixar DANFE da NF-e ${note.numero}`}><Download size={14} aria-hidden="true"/> DANFE</button></>}
+              {(note.arquivos_disponiveis || note.xml_original_disponivel) && <button type="button" className="fiscal-v1-add" disabled={busy !== null} onClick={() => void handleDownload(note, 'xml')} aria-label={`Baixar XML da NF-e ${note.numero}`}><Download size={14} aria-hidden="true"/> {note.arquivos_disponiveis ? 'XML' : 'XML original'}</button>}{note.arquivos_disponiveis && <button type="button" className="fiscal-v1-add" disabled={busy !== null} onClick={() => void handleDownload(note, 'danfe')} aria-label={`Baixar DANFE da NF-e ${note.numero}`}><Download size={14} aria-hidden="true"/> DANFE</button>}
             </td>
           </tr>
             {selectedId === note.id && <tr className="fiscal-central-detail-row"><td colSpan={6}><section className="fiscal-central-detail" id={`detalhe-nfe-${note.id}`} aria-label={`Detalhes da NF-e ${note.numero}`}>
@@ -118,6 +119,7 @@ export function FiscalNfeCentral({ companyId }: { companyId: string }) {
               <p><strong>{environment(note)}{note.ambiente === 'HOMOLOGACAO' ? ' — sem valor fiscal' : ''}</strong> · {labels[note.situacao]}</p>
               <dl><div><dt>Cliente / destinatário</dt><dd>{note.cliente || '—'}</dd></div><div><dt>Total fiscal</dt><dd>{noteTotal(note.total_fiscal)}</dd></div><div><dt>Protocolo</dt><dd>{note.protocolo || '—'}</dd></div><div><dt>Chave de acesso</dt><dd>{note.chave || '—'}</dd></div></dl>
               {note.motivo_sefaz && <p>{note.codigo_sefaz && `${note.codigo_sefaz} · `}{note.motivo_sefaz}</p>}
+              {note.ambiente === 'HOMOLOGACAO' && ['AUTORIZADO', 'CANCELADO'].includes(note.situacao) && <FiscalNfeEvents key={note.id} note={note} companyId={companyId} refresh={() => setVersion(v => v + 1)} />}
               {note.situacao === 'INCONCLUSIVO' && <button className="fiscal-v1-save" type="button" disabled={busy !== null} onClick={() => void consult(note)}>Consultar situação na SEFAZ</button>}
             </section></td></tr>}
           </Fragment>)}</tbody>

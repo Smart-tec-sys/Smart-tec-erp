@@ -12,9 +12,9 @@ from app.database import get_db
 from app.models.fiscal import EmissaoFiscalDB, EstabelecimentoFiscalDB
 from app.schemas.fiscal_infra import (
     AprovarNcmInput, CaracteristicasNcm, ConfirmarEmissaoProducaoInput, EstabelecimentoInput, GerarXmlNfeInput, NumeracaoInput,
-    PrepararDocumentoInput, ValidarXmlInput,
+    PrepararDocumentoInput, RegistrarEventoNfeInput, ValidarXmlInput,
 )
-from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_central, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_geracao, fiscal_nfe_preenchimento
+from app.services import fiscal_documentos, fiscal_infra, fiscal_ncm, fiscal_nfe_central, fiscal_nfe_danfe, fiscal_nfe_emissao, fiscal_nfe_eventos, fiscal_nfe_geracao, fiscal_nfe_preenchimento
 from app.services.fiscal_crypto import InfraFiscalIndisponivel
 from app.services.fiscal_nfe_autorizacao_sp import RetornoAutorizacaoInconclusivo
 from app.tenant.context import TenantContext
@@ -208,6 +208,27 @@ def eventos(documento_id: int, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.historico(db, tenant, documento_id))
 
 
+@router.get("/infra/documentos/{documento_id}/eventos-nfe")
+def consultar_eventos_nfe(documento_id: int, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_eventos.consultar(db, tenant, documento_id))
+
+
+@router.post("/infra/documentos/{documento_id}/eventos-nfe")
+def registrar_evento_nfe(documento_id: int, dados: RegistrarEventoNfeInput, db: Db, tenant: Tenant):
+    return executar(db, tenant, lambda: fiscal_nfe_eventos.registrar(db, tenant, documento_id, dados))
+
+
+@router.get("/infra/documentos/{documento_id}/eventos-nfe/{evento_id}/xml")
+def xml_evento_nfe(documento_id: int, evento_id: int, db: Db, tenant: Tenant):
+    def obter():
+        xml = fiscal_nfe_eventos.xml_evento(db, tenant, documento_id, evento_id)
+        return Response(xml, media_type="application/xml", headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="nfe-{documento_id}-evento-{evento_id}.xml"',
+        })
+    return executar(db, tenant, obter)
+
+
 @router.post("/infra/documentos/{documento_id}/validar")
 def validar(documento_id: int, dados: ValidarXmlInput, db: Db, tenant: Tenant):
     return executar(db, tenant, lambda: fiscal_documentos.validar(db, tenant, documento_id, dados), True)
@@ -273,7 +294,7 @@ def xml_autorizado(documento_id: int, db: Db, tenant: Tenant):
             raise ValueError("Não há XML autorizado para este documento.")
         return Response(emissao.xml_autorizado, media_type="application/xml", headers={
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'attachment; filename="nfe-{row.id}-{row.ambiente.lower()}-autorizada.xml"',
+            "Content-Disposition": f'attachment; filename="nfe-{row.id}-{row.ambiente.lower()}-{"original" if row.status == "CANCELADO" else "autorizada"}.xml"',
         })
     return executar(db, tenant, obter)
 

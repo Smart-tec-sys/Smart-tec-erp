@@ -197,7 +197,7 @@ export const signFiscalXml = (id: number, empresaEsperada: string) =>
   )
 
 export type FiscalEmission = {
-  documento_id: number; status: 'INCONCLUSIVA' | 'REJEITADA' | 'AUTORIZADA'
+  documento_id: number; status: 'INCONCLUSIVA' | 'REJEITADA' | 'AUTORIZADA' | 'CANCELADA'
   codigo_sefaz: string | null; motivo_sefaz: string | null; protocolo: string | null
   autorizado: boolean; pode_reemitir: boolean; aviso?: string
 }
@@ -226,7 +226,7 @@ export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
 export const recoverFiscalHomologation217 = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/recuperar-217-homologacao`, 'POST', undefined, empresaEsperada)
 
-type FiscalFileIdentification = { numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO' }
+type FiscalFileIdentification = { numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO'; situacao?: string; cancelamento_em_consulta?: boolean }
 async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe', nota?: FiscalFileIdentification) {
   const { headers, id: empresa } = await company()
   if (empresa !== empresaEsperada) throw new Error('A empresa ativa mudou. Reabra a emissão.')
@@ -241,7 +241,7 @@ async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xm
     const link = window.document.createElement('a')
     link.href = url
     const identificacao = nota ? `${nota.numero}-serie-${nota.serie}-${nota.ambiente.toLowerCase()}` : String(id)
-    link.download = tipo === 'danfe' ? `danfe-${identificacao}.pdf` : `nfe-${identificacao}-autorizada.xml`
+    link.download = tipo === 'danfe' ? `danfe-${identificacao}.pdf` : `nfe-${identificacao}-${nota?.situacao === 'CANCELADO' || nota?.cancelamento_em_consulta ? 'original' : 'autorizada'}.xml`
     link.click()
   } finally { URL.revokeObjectURL(url) }
 }
@@ -294,7 +294,7 @@ export type FiscalCentralNote = {
   pedido_id: number; numero_venda: string | null; cliente: string | null; total_fiscal: string | null;
   data_registro: string; situacao: FiscalDocumentSummary['status'] | 'INCONCLUSIVO';
   chave: string | null; protocolo: string | null; codigo_sefaz: string | null; motivo_sefaz: string | null;
-  arquivos_disponiveis: boolean;
+  arquivos_disponiveis: boolean; cancelamento_em_consulta?: boolean; xml_original_disponivel?: boolean;
 }
 export type FiscalCentralResult = { empresa_id: number; pagina: number; limite: number; total: number; itens: FiscalCentralNote[] }
 
@@ -308,4 +308,43 @@ export async function listFiscalNotes(filters: FiscalCentralFilters, page: numbe
     throw new Error('Lista fiscal incompatível com a empresa ou ambiente selecionado.')
   }
   return result
+}
+
+export type FiscalEventType = 'CANCELAMENTO' | 'CCE'
+export type FiscalNfeEvent = {
+  id: number; tipo: FiscalEventType; sequencia: number; texto: string;
+  status: 'REGISTRADO' | 'REJEITADO' | 'INCONCLUSIVO';
+  codigo_sefaz: string | null; motivo: string | null; protocolo: string | null; xml_disponivel: boolean
+}
+export type FiscalNfeEvents = {
+  empresa_id: number; documento_id: number; ambiente: FiscalCentralNote['ambiente'];
+  cancelamento_habilitado: boolean; cce_habilitada: boolean; eventos: FiscalNfeEvent[]
+}
+async function fiscalNoteEvents(note: FiscalCentralNote, companyId: string, body?: unknown) {
+  const result = await call<FiscalNfeEvents>(`/documentos/${note.id}/eventos-nfe`, body ? 'POST' : 'GET', body, companyId)
+  if (String(result.empresa_id) !== companyId || result.documento_id !== note.id || result.ambiente !== note.ambiente) {
+    throw new Error('Histórico fiscal incompatível com a nota ou empresa ativa.')
+  }
+  return result
+}
+export const getFiscalNoteEvents = (note: FiscalCentralNote, companyId: string) => fiscalNoteEvents(note, companyId)
+export function registerFiscalNoteEvent(note: FiscalCentralNote, companyId: string, tipo: FiscalEventType, texto: string) {
+  if (note.ambiente !== 'HOMOLOGACAO' || note.situacao !== 'AUTORIZADO' || !note.chave) {
+    throw new Error('Evento disponível somente para NF-e autorizada em homologação.')
+  }
+  return fiscalNoteEvents(note, companyId, { tipo, texto, chave: note.chave, confirmacao: true })
+}
+export async function downloadFiscalNoteEvent(note: FiscalCentralNote, eventId: number, companyId: string) {
+  const { headers, id } = await company()
+  if (id !== companyId) throw new Error('A empresa ativa mudou.')
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/infra/documentos/${note.id}/eventos-nfe/${eventId}/xml`, {
+    headers, cache: 'no-store', redirect: 'error',
+  })
+  await sameCompany(id)
+  if (!response.ok) throw new Error('XML do evento indisponível.')
+  const url = URL.createObjectURL(await response.blob())
+  try {
+    const link = document.createElement('a')
+    link.href = url; link.download = `nfe-${note.numero}-evento-${eventId}-homologacao.xml`; link.click()
+  } finally { URL.revokeObjectURL(url) }
 }

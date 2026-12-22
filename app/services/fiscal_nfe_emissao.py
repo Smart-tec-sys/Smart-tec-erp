@@ -210,6 +210,11 @@ def consultar_estado(db, tenant, documento_id):
         return {"habilitada": False, "consulta_habilitada": False, "emissao": None,
                 "aviso": "Migration de emissão não instalada."}
     emissao = db.query(EmissaoFiscalDB).filter_by(empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
+    if row.status == "CANCELADO":
+        return {"habilitada": False, "consulta_habilitada": False, "recuperacao_habilitada": False,
+                "emissao": {**_resumo(emissao), "status": "CANCELADA", "autorizado": False,
+                            "aviso": "NF-e cancelada."} if emissao else None,
+                "aviso": "NF-e cancelada; consulte o histórico fiscal."}
     if row.ambiente == "PRODUCAO":
         adequado = (row.tipo == "NFE" and row.modelo == "55" and row.status == "ASSINADO"
                     and bool(row.xml_assinado) and bool(row.xml))

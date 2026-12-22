@@ -193,24 +193,28 @@ def _assinatura_estrutural_temporaria(root):
     return root
 
 
-def validar_xsd(xml: bytes, assinado=False, processado=False):
+def validar_xsd(xml: bytes, assinado=False, processado=False, *, evento=None):
     import logging
 
     etapa = "configuracao"
-    pasta = os.getenv("FISCAL_NFE_SCHEMA_DIR")
+    if evento is not None and evento not in {"CANCELAMENTO", "CCE"}:
+        raise ValueError("Tipo de evento fiscal inválido.")
+    prefixo = "FISCAL_NFE_EVENTOS_SCHEMA" if evento else "FISCAL_NFE_SCHEMA"
+    pasta = os.getenv(prefixo + "_DIR")
     if not pasta:
         raise InfraFiscalIndisponivel("Pacote XSD oficial versionado não configurado.")
     diretorio = Path(pasta).resolve()
     try:
         etapa = "manifesto"
         manifest_bytes = (diretorio / "manifest.json").read_bytes()
-        if hashlib.sha256(manifest_bytes).hexdigest() != os.getenv("FISCAL_NFE_SCHEMA_MANIFEST_SHA256"):
+        if hashlib.sha256(manifest_bytes).hexdigest() != os.getenv(prefixo + "_MANIFEST_SHA256"):
             raise ValueError("Manifesto XSD não confere")
         manifest = json.loads(manifest_bytes)
         if not manifest["origem"].startswith(("https://www.nfe.fazenda.gov.br/", "https://dfe-portal.svrs.rs.gov.br/")):
             raise ValueError("Origem XSD não oficial")
         arquivos = manifest["arquivos"]
-        principal = manifest["principal_processado" if processado else "principal_assinado" if assinado else "principal"]
+        principal = manifest["principal_" + evento.lower() if evento else
+                             "principal_processado" if processado else "principal_assinado" if assinado else "principal"]
         if principal not in arquivos or not manifest["versao"]:
             raise ValueError("Manifesto incompleto")
         etapa = "integridade_arquivos"
@@ -240,7 +244,7 @@ def validar_xsd(xml: bytes, assinado=False, processado=False):
         schema = etree.XMLSchema(etree.parse(str(diretorio / principal), parser))
         etapa = "leitura_xml"
         root = ler_xml(xml)
-        if not assinado and not processado and manifest.get("validacao_pre_assinatura") == "assinatura_estrutural_temporaria":
+        if not evento and not assinado and not processado and manifest.get("validacao_pre_assinatura") == "assinatura_estrutural_temporaria":
             # A assinatura sintética existe somente na cópia em memória para validar o leiaute.
             if principal != manifest["principal_assinado"]:
                 raise ValueError("Schema preliminar incompatível.")
@@ -290,11 +294,17 @@ class AssinadorA1:
         self.chave, self.certificado, _ = validar_a1(conteudo, senha, cnpj)
 
     def assinar(self, xml: bytes, referencia: str) -> bytes:
+        return self._assinar(xml, referencia, "NFe", "infNFe", r"NFe[0-9]{44}")
+
+    def assinar_evento(self, xml: bytes, referencia: str) -> bytes:
+        return self._assinar(xml, referencia, "evento", "infEvento", r"ID11011[01][0-9]{46}")
+
+    def _assinar(self, xml, referencia, tag, tag_info, padrao):
         root = ler_xml(xml)
-        if root.tag != f"{{{NFE_NS}}}NFe" or root.findall(f".//{{{DS_NS}}}Signature"):
-            raise ValueError("Esperado XML NFe sem assinatura anterior.")
-        infos = root.findall(f"{{{NFE_NS}}}infNFe")
-        if len(infos) != 1 or infos[0].get("Id") != referencia or not re.fullmatch(r"NFe[0-9]{44}", referencia):
+        if root.tag != f"{{{NFE_NS}}}{tag}" or root.findall(f".//{{{DS_NS}}}Signature"):
+            raise ValueError("Esperado XML fiscal sem assinatura anterior.")
+        infos = root.findall(f"{{{NFE_NS}}}{tag_info}")
+        if len(infos) != 1 or infos[0].get("Id") != referencia or not re.fullmatch(padrao, referencia):
             raise ValueError("Referência de assinatura inválida.")
         if len(root.xpath("//*[@Id or @ID or @id]")) != 1:
             raise ValueError("Identificadores XML ambíguos.")
@@ -338,7 +348,7 @@ class AssinadorA1:
             isolado = ler_xml(etree.tostring(no, encoding="utf-8", with_tail=False))
             return etree.tostring(isolado, method="c14n", exclusive=False, with_comments=False)
 
-        inf = signed.find(f"{{{NFE_NS}}}infNFe")
+        inf = signed.find(f"{{{NFE_NS}}}{tag_info}")
         si = sig.find(f"{{{DS_NS}}}SignedInfo")
         ref = si.find(f"{{{DS_NS}}}Reference")
         if ref.get("URI") != "#" + referencia or len(si.findall(f"{{{DS_NS}}}Reference")) != 1:
@@ -355,7 +365,7 @@ class AssinadorA1:
         sig_final = final.find(f"{{{DS_NS}}}Signature")
         si_final = sig_final.find(f"{{{DS_NS}}}SignedInfo")
         digest_final = si_final.find(f"{{{DS_NS}}}Reference/{{{DS_NS}}}DigestValue").text
-        inf_final = final.find(f"{{{NFE_NS}}}infNFe")
+        inf_final = final.find(f"{{{NFE_NS}}}{tag_info}")
         if digest_final != base64.b64encode(hashlib.sha1(canonicalizar(inf_final)).digest()).decode("ascii"):
             raise ValueError("Digest da NF-e diverge apos serializacao.")
         self.certificado.public_key().verify(

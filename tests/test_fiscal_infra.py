@@ -1895,11 +1895,12 @@ def test_danfe_ambientes_conferidos(ambiente, ambiente_emissao, amb_xml, amb_pro
             f'<tpAmb>{amb_prot}</tpAmb><chNFe>{chave}</chNFe><nProt>{protocolo}</nProt>'
             '<cStat>100</cStat></infProt></protNFe></nfeProc>')
     row = SimpleNamespace(id=1, empresa_id=1, ambiente=ambiente, chave=chave,
-                          schema_hash="teste", xml_assinado=nota.encode())
+                          schema_hash="teste", status="ASSINADO", xml_assinado=nota.encode())
     emissao = SimpleNamespace(ambiente=ambiente_emissao, protocolo=protocolo,
                               xml_autorizado=proc.encode())
     db = Mock()
     db.query.return_value.filter_by.return_value.one_or_none.return_value = emissao
+    db.query.return_value.filter_by.return_value.filter.return_value.order_by.return_value.all.return_value = []
     monkeypatch.setattr(svc.fiscal_documentos, "documento", lambda *a: row)
     monkeypatch.setattr(svc.fiscal_nfe_emissao, "_exigir_tabela", lambda *a: None)
     monkeypatch.setattr(svc, "validar_xsd", lambda *a, **kw: "teste")

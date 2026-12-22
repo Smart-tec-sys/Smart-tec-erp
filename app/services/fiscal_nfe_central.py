@@ -5,9 +5,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, or_
 
 from app.models.cliente import ClienteDB
-from app.models.fiscal import DocumentoFiscalDB, EmissaoFiscalDB
+from app.models.fiscal import DocumentoFiscalDB, EmissaoFiscalDB, EventoFiscalDB
 from app.models.pedido import PedidoDB
-from app.services import fiscal_nfe_emissao
+from app.services import fiscal_nfe_emissao, fiscal_nfe_eventos
 
 
 FUSO_FISCAL = ZoneInfo("America/Sao_Paulo")
@@ -37,14 +37,16 @@ def listar(db, tenant, busca, ambiente, inicio, fim, pagina, limite):
         (emissao.status == "INCONCLUSIVA", "INCONCLUSIVO"),
         else_=doc.status,
     )
-    arquivos = and_(situacao == "AUTORIZADO", emissao.status == "AUTORIZADA",
+    original = and_(emissao.status == "AUTORIZADA",
                     emissao.xml_autorizado.is_not(None), emissao.protocolo.is_not(None))
+    arquivos = and_(situacao == "AUTORIZADO", original)
     # Projetar apenas metadados: nunca transferir snapshots, XMLs ou certificados na lista.
     query = db.query(doc.id, doc.empresa_id, doc.numero, doc.serie, doc.ambiente,
                      doc.pedido_id, numero_venda.label("numero_venda"), nome.label("cliente"),
                      total.label("total_fiscal"), data.label("data_registro"),
                      situacao.label("situacao"), doc.chave, emissao.protocolo,
-                     emissao.codigo_sefaz, emissao.motivo_sefaz, arquivos.label("arquivos_disponiveis"))
+                     emissao.codigo_sefaz, emissao.motivo_sefaz, arquivos.label("arquivos_disponiveis"),
+                     original.label("xml_original_disponivel"))
     query = query.outerjoin(emissao, and_(emissao.documento_id == doc.id,
                                          emissao.empresa_id == doc.empresa_id,
                                          emissao.ambiente == doc.ambiente))
@@ -70,6 +72,25 @@ def listar(db, tenant, busca, ambiente, inicio, fim, pagina, limite):
         query = query.filter(or_(*criterios))
     quantidade = query.count()
     resultados = query.order_by(data.desc(), doc.id.desc()).offset((pagina - 1) * limite).limit(limite).all()
+    # Agrupa somente eventos das notas da página, preservando uma consulta
+    # paginada. Não expõe XML nem texto fiscal do motivo na listagem.
+    ids = [r.id for r in resultados]
+    pendentes = {}
+    if ids:
+        historico = db.query(EventoFiscalDB.id, EventoFiscalDB.documento_id,
+                             EventoFiscalDB.acao, EventoFiscalDB.detalhes["tipo"].as_string(),
+                             EventoFiscalDB.detalhes["status"].as_string(),
+                             EventoFiscalDB.detalhes["inicio_id"].as_integer()).filter(
+            EventoFiscalDB.empresa_id == tenant.empresa_id,
+            EventoFiscalDB.documento_id.in_(ids),
+            EventoFiscalDB.acao.in_((fiscal_nfe_eventos._INICIO, fiscal_nfe_eventos._RETORNO)),
+        ).order_by(EventoFiscalDB.id).all()
+        for evento_id, doc_id, acao, tipo, status, inicio_id in historico:
+            if acao == fiscal_nfe_eventos._INICIO and tipo == "CANCELAMENTO":
+                pendentes[evento_id] = doc_id
+            elif acao == fiscal_nfe_eventos._RETORNO and status in ("REGISTRADO", "REJEITADO"):
+                pendentes.pop(inicio_id, None)
+    docs_pendentes = set(pendentes.values())
     itens = []
     for row in resultados:
         item = dict(row._mapping)
@@ -77,7 +98,9 @@ def listar(db, tenant, busca, ambiente, inicio, fim, pagina, limite):
         if instante.tzinfo is None:  # SQLite armazena datas UTC sem offset.
             instante = instante.replace(tzinfo=timezone.utc)
         item["data_registro"] = instante.astimezone(FUSO_FISCAL).date().isoformat()
-        item["arquivos_disponiveis"] = bool(item["arquivos_disponiveis"])
+        item["cancelamento_em_consulta"] = item["id"] in docs_pendentes
+        item["xml_original_disponivel"] = bool(item["xml_original_disponivel"])
+        item["arquivos_disponiveis"] = bool(item["arquivos_disponiveis"] and not item["cancelamento_em_consulta"])
         itens.append(item)
     return {"empresa_id": tenant.empresa_id, "pagina": pagina, "limite": limite,
             "total": quantidade, "itens": itens}
