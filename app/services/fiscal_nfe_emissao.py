@@ -217,8 +217,9 @@ def consultar_estado(db, tenant, documento_id):
         autorizado = False
         if adequado and emissao is None and _producao_disponivel(tenant):
             try:
-                fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml))
-                autorizado = digest == os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256")
+                fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml), db=db)
+                fiscal_documentos.exigir_xml_assinado_producao(db, row)
+                autorizado = True
             except ValueError:
                 pass
         return {"habilitada": autorizado,
@@ -372,9 +373,8 @@ def _preparar_producao(db, tenant, documento_id, *, consulta=False):
     # A consulta nao requer nova aprovacao nem venda inalterada: deve permitir
     # reconciliar o resultado de uma tentativa ja registrada.
     if not consulta:
-        fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml))
-        if sha256(bytes(row.xml_assinado)).hexdigest() != os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256"):
-            raise ValueError("XML assinado de produção não autorizado para envio.")
+        fiscal_documentos._exigir_validacao_producao(tenant, row, bytes(row.xml), db=db)
+        fiscal_documentos.exigir_xml_assinado_producao(db, row)
         original = ler_xml(bytes(row.xml))[0]
         assinado = ler_xml(bytes(row.xml_assinado))[0]
         if etree.tostring(original, method="c14n", exclusive=True) != etree.tostring(assinado, method="c14n", exclusive=True):
@@ -387,8 +387,12 @@ def _preparar_producao(db, tenant, documento_id, *, consulta=False):
     return row, est
 
 
-def transmitir_producao(db, tenant, documento_id):
+def transmitir_producao(db, tenant, documento_id, *, confirmacao=None):
     row, est = _preparar_producao(db, tenant, documento_id)
+    if fiscal_documentos.modo_aprovacao_documento():
+        if (confirmacao is None or confirmacao.autorizo_transmissao is not True
+                or confirmacao.xml_assinado_sha256 != sha256(bytes(row.xml_assinado)).hexdigest()):
+            raise ValueError("Confirme expressamente a transmissão do XML assinado deste documento.")
     anterior = db.query(EmissaoFiscalDB).filter_by(
         empresa_id=row.empresa_id, documento_id=row.id).one_or_none()
     if anterior:
@@ -403,6 +407,7 @@ def transmitir_producao(db, tenant, documento_id):
     db.flush()
     auditar(db, tenant, "EMISSAO_PRODUCAO_INICIADA", {
         "chave": row.chave, "xml_sha256": sha256(bytes(row.xml_assinado)).hexdigest(),
+        "confirmacao_explicita": fiscal_documentos.modo_aprovacao_documento(),
     }, row.id)
     xml_assinado, lote, emissao_id = bytes(row.xml_assinado), str(row.id), emissao.id
     db.commit()  # tentativa imutavel persistida antes da rede

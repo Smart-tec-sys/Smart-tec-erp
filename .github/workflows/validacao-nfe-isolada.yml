@@ -1,0 +1,80 @@
+name: Validacao NF-e (isolada)
+
+on:
+  push:
+    branches:
+      - desenvolvimento/fiscal-emissao-guiada-20261217
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fiscal-nfe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Build e testes da interface fiscal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend-erp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend-erp/package-lock.json
+      - run: npm ci
+      - run: node --test tests/fiscalFlowPresentation.test.mjs tests/fiscalGuidedReview.test.mjs tests/fiscalReviewedEmission.test.mjs
+      - run: npm run build
+      - name: Instalar navegador de teste isolado
+        run: |
+          npm install --prefix "$RUNNER_TEMP/nfe-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/nfe-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Testar modal em desktop e celular com API simulada
+        run: FISCAL_PLAYWRIGHT_MODULE="$RUNNER_TEMP/nfe-browser/node_modules/playwright" node tests/fiscalBrowserSmoke.test.mjs
+      - name: Guardar capturas do ensaio visual
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfe-ensaio-visual
+          path: frontend-erp/fiscal-smoke-artifacts
+          retention-days: 7
+          if-no-files-found: ignore
+
+  backend:
+    name: Testes fiscais com dados sinteticos e rede bloqueada
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: sqlite:///./fiscal-ci-descartavel.sqlite3
+      SMARTTEC_ENV: dev
+      SMARTTEC_AUTH_MODE: dev
+      SMARTTEC_FISCAL_PG_ENSAIO: '0'
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements.txt pytest httpx pytest-socket
+      - name: Testes fiscais sem conexao externa
+        run: >-
+          python -m pytest -q --disable-socket --allow-unix-socket
+          tests/test_fiscal_preparacao.py
+          tests/test_fiscal_infra.py
+          tests/test_fiscal_nfe_preenchimento.py
+          tests/test_fiscal_nfe_assinatura_laboratorio.py
+          tests/test_fiscal_nfe_autorizacao_sp.py
+          tests/test_fiscal_importacao_a1_empresa.py
+          tests/test_fiscal_kms_lambda.py

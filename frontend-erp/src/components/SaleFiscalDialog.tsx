@@ -4,6 +4,7 @@ import { fiscalDocumentLabels, prepareSaleFiscal, type FiscalDocumentType, type 
 import { formatCurrency } from '../types/budget'
 import { FiscalInfrastructurePanel } from './FiscalInfrastructurePanel'
 import './rowActionsMenu.css'
+import './saleFiscal.css'
 
 export function SaleFiscalDialog({ saleId, type, onClose }: {
   saleId: number; type: FiscalDocumentType; onClose: () => void
@@ -32,35 +33,32 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
   }, [saleId, type, onClose])
   const money = (value: string | null) => value === null ? 'Não informado' : formatCurrency(Number(value))
   return createPortal(<div className="modal-overlay"><section ref={dialog} tabIndex={-1}
-    className="budget-preview" role="dialog" aria-modal="true" aria-labelledby="sale-fiscal-title">
-    <header><h2 id="sale-fiscal-title">Preparar {fiscalDocumentLabels[type]}</h2>
-      <button type="button" className="secondary-button" onClick={onClose}>Fechar</button></header>
-    <p role="status">A análise inicial é consultiva. A infraestrutura fiscal abaixo permite operações adicionais após revisão.</p>
+    className="budget-preview sale-fiscal-dialog" role="dialog" aria-modal="true" aria-labelledby="sale-fiscal-title">
+    <header className="sale-fiscal-header">
+      <div><h2 id="sale-fiscal-title">{type === 'NFE' ? 'Emitir NF-e' : fiscalDocumentLabels[type]}</h2>
+        <p>{preparation ? `Venda ${preparation.numero_venda || `#${saleId}`}` : `Venda #${saleId}`}</p></div>
+      <button type="button" className="secondary-button" onClick={onClose}>Fechar</button>
+    </header>
     {error ? <p className="api-message error" role="alert">{error}</p> : preparation ? <>
-      <h3>Venda {preparation.numero_venda || `#${saleId}`} · Empresa #{preparation.empresa_id}</h3>
-      <p>Ambiente configurado: {preparation.ambiente_configurado || 'Não configurado'}.
-        Envio depende do ambiente do documento, da revisão fiscal e da autorização explícita do servidor.</p>
-      <p>Valor comercial da venda: {money(preparation.total_comercial_venda)}.
-        Itens selecionados: {money(preparation.total_comercial_itens_selecionados)}.
-        Estes valores não são totais de uma nota fiscal.</p>
-      <h3>Itens para análise ({preparation.itens.length})</h3>
-      <ul>{preparation.itens.map(item => <li key={item.item_id}>
-        #{item.item_id} · {item.descricao || 'Sem descrição'} · {item.quantidade ?? '—'} {item.unidade || '—'}
-        {' · '}{money(item.subtotal_comercial)}
-        {item.tipo_item === 'PRODUTO' && <> · NCM {item.ncm || 'não informado'} · CEST {item.cest || 'não informado'} · Origem {item.origem || 'não informada'}</>}
-      </li>)}</ul>
-      {preparation.itens_fora_escopo.length > 0 && <p role="alert">
-        Itens fora do escopo desta modalidade: {preparation.itens_fora_escopo.map(id => `#${id}`).join(', ')}.
-        A separação da operação exige revisão fiscal; nenhum item foi removido da venda.
-      </p>}
-      <h3>Pendências para revisão ({preparation.pendencias.length})</h3>
-      <ul>{preparation.pendencias.map((item, index) => <li key={`${item.codigo}-${item.campo}-${index}`}>
-        <strong>{item.campo}</strong>: {item.mensagem}
-      </li>)}</ul>
-      <h3>Limites desta preparação</h3>
-      <ul>{preparation.limites.map(limite => <li key={limite}>{limite}</li>)}</ul>
-      <p>Referência de análise: <code>{preparation.referencia_preparacao}</code>. Não é chave de acesso fiscal nem protocolo.</p>
-      <FiscalInfrastructurePanel saleId={saleId} type={type} preparation={preparation} />
+      <div className="sale-fiscal-overview">
+        <div><span>Valor comercial</span><strong>{money(preparation.total_comercial_venda)}</strong></div>
+      </div>
+      <FiscalInfrastructurePanel key={`${saleId}-${type}-${preparation.empresa_id}`} saleId={saleId} type={type} preparation={preparation} />
+      <details className="sale-fiscal-disclosure">
+        <summary>Análise inicial da venda</summary>
+        <p>Itens selecionados: {money(preparation.total_comercial_itens_selecionados)}. A análise inicial não representa uma NF-e emitida.</p>
+        <ul>{preparation.itens.map(item => <li key={item.item_id}>
+          {item.descricao || 'Sem descrição'} · {item.quantidade ?? '—'} {item.unidade || '—'} · {money(item.subtotal_comercial)}
+          {item.tipo_item === 'PRODUTO' && <> · NCM {item.ncm || 'não informado'} · CEST {item.cest || 'não informado'} · Origem {item.origem || 'não informada'}</>}
+        </li>)}</ul>
+        {preparation.itens_fora_escopo.length > 0 && <p>Itens fora do escopo inicial: {preparation.itens_fora_escopo.map(id => `#${id}`).join(', ')}.</p>}
+        <h4>Pendências da análise inicial</h4>
+        <ul>{preparation.pendencias.map((item, index) => <li key={`${item.codigo}-${item.campo}-${index}`}>{item.mensagem}</li>)}</ul>
+        <h4>Limites da análise inicial</h4>
+        <ul>{preparation.limites.map(limite => <li key={limite}>{limite}</li>)}</ul>
+        <p>Referência de análise: <code>{preparation.referencia_preparacao}</code>. Não é chave de acesso fiscal nem protocolo.</p>
+      </details>
     </> : <p role="status">Consultando venda e cadastros da empresa...</p>}
   </section></div>, document.body)
 }
+
