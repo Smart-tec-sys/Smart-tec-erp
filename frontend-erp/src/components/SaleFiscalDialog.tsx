@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { fiscalDocumentLabels, prepareSaleFiscal, type FiscalDocumentType, type FiscalPreparation } from '../services/fiscal'
 import { formatCurrency } from '../types/budget'
 import { FiscalInfrastructurePanel } from './FiscalInfrastructurePanel'
+import { FiscalNfseReview } from './FiscalNfseReview'
+import { prepareNfse, type NfsePreparation } from '../services/fiscalNfse'
 import './rowActionsMenu.css'
 import './saleFiscal.css'
 
@@ -10,14 +12,17 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
   saleId: number; type: FiscalDocumentType; onClose: () => void
 }) {
   const [preparation, setPreparation] = useState<FiscalPreparation | null>(null)
+  const [nfse, setNfse] = useState<NfsePreparation | null>(null)
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
   useEffect(() => {
     let cancelled = false
     const previous = document.activeElement as HTMLElement | null
     dialog.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    prepareSaleFiscal(saleId, type).then(data => { if (!cancelled) setPreparation(data) })
-      .catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
+    const loading = type === 'NFSE'
+      ? prepareNfse(saleId).then(data => { if (!cancelled) setNfse(data) })
+      : prepareSaleFiscal(saleId, type).then(data => { if (!cancelled) setPreparation(data) })
+    loading.catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
     function keys(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
       if (event.key === 'Tab') {
@@ -32,14 +37,15 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
     return () => { cancelled = true; document.removeEventListener('keydown', keys); previous?.focus() }
   }, [saleId, type, onClose])
   const money = (value: string | null) => value === null ? 'Não informado' : formatCurrency(Number(value))
+  const saleNumber = (nfse?.preparacao ?? preparation)?.numero_venda
   return createPortal(<div className="modal-overlay"><section ref={dialog} tabIndex={-1}
     className="budget-preview sale-fiscal-dialog" role="dialog" aria-modal="true" aria-labelledby="sale-fiscal-title">
     <header className="sale-fiscal-header">
-      <div><h2 id="sale-fiscal-title">{type === 'NFE' ? 'Emitir NF-e' : fiscalDocumentLabels[type]}</h2>
-        <p>{preparation ? `Venda ${preparation.numero_venda || `#${saleId}`}` : `Venda #${saleId}`}</p></div>
+      <div><h2 id="sale-fiscal-title">{type === 'NFE' ? 'Emitir NF-e' : type === 'NFSE' ? 'Preparar NFS-e' : fiscalDocumentLabels[type]}</h2>
+        <p>{saleNumber ? `Venda ${saleNumber}` : `Venda #${saleId}`}</p></div>
       <button type="button" className="secondary-button" onClick={onClose}>Fechar</button>
     </header>
-    {error ? <p className="api-message error" role="alert">{error}</p> : preparation ? <>
+    {error ? <p className="api-message error" role="alert">{error}</p> : nfse ? <FiscalNfseReview key={nfse.preparacao.referencia_preparacao} initial={nfse} /> : preparation ? <>
       <div className="sale-fiscal-overview">
         <div><span>Valor comercial</span><strong>{money(preparation.total_comercial_venda)}</strong></div>
       </div>

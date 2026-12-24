@@ -1,0 +1,55 @@
+"""Conferência consultiva de NFS-e a partir da venda. Sem DPS/XML ou emissão."""
+from datetime import date
+from typing import Literal
+
+from pydantic import Field
+
+from app.schemas.fiscal import DadosFiscais, PendenciaFiscal, PreparacaoFiscal
+
+
+class ParteNfse(DadosFiscais):
+    nome: str | None = None
+    documento: str | None = None
+    inscricao_municipal: str | None = None
+    logradouro: str | None = None
+    numero: str | None = None
+    complemento: str | None = None
+    bairro: str | None = None
+    cidade: str | None = None
+    uf: str | None = None
+    cep: str | None = None
+    municipio_codigo_ibge: str | None = None
+
+
+class RevisaoNfseInput(DadosFiscais):
+    referencia_preparacao: str = Field(pattern=r"^[a-f0-9]{64}$")
+    competencia: date
+    municipio_prestacao: str = Field(pattern=r"^[0-9]{7}$")
+    codigo_tributacao_nacional: str = Field(pattern=r"^[0-9]{6}$")
+    codigo_tributacao_municipal: str | None = Field(default=None, pattern=r"^[0-9]{3}$")
+    codigo_nbs: str | None = Field(default=None, pattern=r"^[0-9]{9}$")
+    discriminacao: str = Field(min_length=1, max_length=2000)
+    retencao_iss: Literal["RETIDO", "NAO_RETIDO"]
+    confirmacao_mesma_classificacao: Literal[True]
+
+
+class PreparacaoNfse(DadosFiscais):
+    tipo_documento: Literal["NFSE"] = "NFSE"
+    preparacao: PreparacaoFiscal
+    prestador: ParteNfse
+    tomador: ParteNfse | None = None
+    regime_tributario: str | None = None
+    provedor_alvo: Literal["EMISSOR_NACIONAL"] | None = None
+    leiaute_alvo: Literal["1.02"] | None = None
+    pendencias_cadastrais: list[PendenciaFiscal]
+    revisao: RevisaoNfseInput | None = None
+    pode_revisar: bool
+    ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
+    emissao_habilitada: Literal[False] = False
+    persistido: Literal[False] = False
+    transmitido: Literal[False] = False
+    aviso: str = (
+        "Prévia sem valor fiscal. A revisão verifica apenas dados locais e formatos; "
+        "não valida códigos, incidência, retenções, alíquotas ou IBS/CBS nas tabelas oficiais. "
+        "Não gera DPS, número, XML ou NFS-e."
+    )

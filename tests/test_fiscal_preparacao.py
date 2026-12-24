@@ -403,3 +403,170 @@ def test_segunda_empresa_de_servicos_usa_mesmo_nucleo(fiscal):
     assert "NCM_AUSENTE_OU_INVALIDO" not in codigos(data)
     assert not data["autorizado"]
     assert client.get("/fiscal/vendas/1/preparacao").status_code == 404
+
+
+# NFS-e V1: conferência consultiva de uma venda direta, sem transações fiscais.
+def configurar_nfse_teste(fiscal):
+    db, _, _, _, _ = fiscal
+    db.get(EmpresaDB, 1).configuracoes = {
+        "segredo_interno": "NAO_EXIBIR",
+        "fiscal_nfe": {
+            "crt": "1", "inscricao_municipal": "12345678", "cnae_principal": "9529199",
+            "municipio_codigo_ibge": "3550308", "logradouro": "Rua de Ensaio",
+            "numero": "1", "bairro": "Centro", "cidade": "São Paulo",
+            "uf": "SP", "cep": "01001000",
+        },
+    }
+    cliente = db.get(ClienteDB, 1)
+    cliente.logradouro = "Rua Sintética"
+    cliente.numero = "2"
+    cliente.bairro = "Centro"
+    cliente.cep = "01001000"
+    cliente.cidade = "São Paulo"
+    cliente.estado = "SP"
+    db.commit()
+
+
+def dados_revisao_nfse(data):
+    # Códigos exclusivamente sintéticos, não representam enquadramento fiscal.
+    return {
+        "referencia_preparacao": data["preparacao"]["referencia_preparacao"],
+        "competencia": "2026-12-24", "municipio_prestacao": "3550308",
+        "codigo_tributacao_nacional": "999999",
+        "codigo_tributacao_municipal": None, "codigo_nbs": None,
+        "discriminacao": "Serviço de ensaio", "retencao_iss": "NAO_RETIDO",
+        "confirmacao_mesma_classificacao": True,
+    }
+
+
+def test_nfse_conferencia_reutiliza_venda_mista_sem_efeito_fiscal(fiscal):
+    configurar_nfse_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    queries = []
+    def sql(_conn, _cursor, statement, *_):
+        queries.append(statement.lstrip().split()[0].upper())
+    with patch.object(db, "commit", side_effect=AssertionError("commit proibido")), \
+         patch.object(db, "flush", side_effect=AssertionError("flush proibido")), \
+         patch("requests.sessions.Session.request", side_effect=AssertionError("rede proibida")):
+        event.listen(db.bind, "before_cursor_execute", sql)
+        try:
+            response = client.get(path)
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+            data = response.json()
+            assert client.get(path).json() == data
+            assert data["prestador"]["nome"] == "Comércio Teste"
+            assert data["prestador"]["inscricao_municipal"] == "12345678"
+            assert data["tomador"]["nome"] == "Cliente Local"
+            assert data["provedor_alvo"] == "EMISSOR_NACIONAL"
+            assert data["leiaute_alvo"] == "1.02"
+            assert data["pode_revisar"] and data["revisao"] is None
+            assert data["pendencias_cadastrais"] == []
+            prep = data["preparacao"]
+            assert prep["modelo"] is None and prep["numero_reservado"] is None
+            assert prep["itens_fora_escopo"] == [1]
+            assert [item["item_id"] for item in prep["itens"]] == [2]
+            assert Decimal(prep["total_comercial_itens_selecionados"]) == 50
+            assert Decimal(prep["total_comercial_venda"]) == 140
+            assert "NAO_EXIBIR" not in response.text
+            for key in ("emissao_habilitada", "persistido", "transmitido"):
+                assert data[key] is False
+            payload = dados_revisao_nfse(data)
+            response = client.post(path, json=payload)
+            assert response.status_code == 200, response.text
+            reviewed = response.json()
+            assert reviewed["revisao"] == payload
+            assert reviewed["preparacao"] == prep
+            assert reviewed["emissao_habilitada"] is False
+            assert reviewed["persistido"] is False
+            assert reviewed["transmitido"] is False
+            assert client.get(path).json()["revisao"] is None
+        finally:
+            event.remove(db.bind, "before_cursor_execute", sql)
+    assert all(q in {"SELECT", "PRAGMA"} for q in queries), queries
+    assert venda.total_final == 140 and venda.itens[1].subtotal == 50
+
+
+@pytest.mark.parametrize("field,value", [
+    ("codigo_tributacao_nacional", "123"),
+    ("codigo_tributacao_municipal", "12"),
+    ("codigo_nbs", "123"),
+    ("municipio_prestacao", "abc"),
+    ("competencia", "31/12/2026"),
+    ("retencao_iss", "NAO_SEI"),
+    ("confirmacao_mesma_classificacao", False),
+])
+def test_nfse_revisao_rejeita_formato_invalidado(fiscal, field, value):
+    configurar_nfse_teste(fiscal)
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    client = fiscal[-1]
+    payload = dados_revisao_nfse(client.get(path).json())
+    payload[field] = value
+    response = client.post(path, json=payload)
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Dados fiscais inválidos. Revise os campos informados."}
+
+
+def test_nfse_revisao_bloqueia_venda_alterada_e_total_nao_conciliado(fiscal):
+    configurar_nfse_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    payload = dados_revisao_nfse(client.get(path).json())
+    venda.total_final = 135
+    db.commit()
+    assert client.post(path, json=payload).status_code == 409
+    atual = client.get(path).json()
+    assert not atual["pode_revisar"]
+    assert "TOTAIS_REQUEREM_CONCILIACAO" in {p["codigo"] for p in atual["pendencias_cadastrais"]}
+    assert client.post(path, json=dados_revisao_nfse(atual)).status_code == 409
+
+
+def test_nfse_sem_servico_e_cliente_alheio_bloqueados(fiscal):
+    configurar_nfse_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    venda.cliente_id = 2
+    db.delete(venda.itens[1])
+    db.commit()
+    response = client.get(path)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["tomador"] is None and not data["pode_revisar"]
+    assert data["preparacao"]["itens"] == []
+    assert "NAO_EXIBIR_CLIENTE_ALHEIO" not in response.text
+    assert "SEM_ITENS_COMPATIVEIS" in {p["codigo"] for p in data["pendencias_cadastrais"]}
+
+
+def test_nfse_consulta_de_outra_empresa_bloqueada(fiscal):
+    _, _, _, api, client = fiscal
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=2)
+    assert client.get("/fiscal/vendas/1/nfse/preparacao").status_code == 404
+
+
+@pytest.mark.parametrize("tipo,espera_conflito", [("NFE", True), ("NFSE", False)])
+def test_nfse_bloqueia_documentos_locais_existentes(fiscal, tipo, espera_conflito):
+    from app.models.fiscal import DocumentoFiscalDB
+    configurar_nfse_teste(fiscal)
+    db, _, _, _, client = fiscal
+    DocumentoFiscalDB.__table__.create(db.bind)
+    registro = DocumentoFiscalDB(
+        id=10, empresa_id=1, pedido_id=1, estabelecimento_id=1, usuario_id=1,
+        idempotencia="teste-nfse-conflito-local", requisicao_hash="a"*64,
+        snapshot={"venda": {"composicao_fiscal": {"itens_servico_incorporados": [2]}}},
+        tipo=tipo, modelo="55", ambiente="HOMOLOGACAO", serie=1, status="PREPARADO",
+    )
+    db.add(registro)
+    db.commit()
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    response = client.get(path)
+    if espera_conflito:
+        assert response.status_code == 409
+        assert "simultaneamente em NF-e e NFS-e" in response.json()["detail"]
+    else:
+        assert response.status_code == 200
+        assert not response.json()["pode_revisar"]
+        assert "NFSE_LOCAL_EXISTENTE" in {p["codigo"] for p in response.json()["pendencias_cadastrais"]}
+    registro.status = "CANCELADO"
+    db.commit()
+    assert client.get(path).json()["pode_revisar"]

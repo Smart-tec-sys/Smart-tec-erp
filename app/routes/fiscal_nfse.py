@@ -1,0 +1,42 @@
+"""Rotas exclusivamente consultivas de preparação da NFS-e."""
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from sqlalchemy.orm import Session
+from pydantic import ValidationError
+
+from app.database import get_db
+from app.routes.fiscal_infra import RotaFiscalProtegida
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput
+from app.services.fiscal_nfse_preparacao import preparar_nfse
+from app.tenant.context import TenantContext
+from app.tenant.dependencies import get_current_tenant
+from app.tenant.isolation import TenantContextRequiredError
+
+router = APIRouter(route_class=RotaFiscalProtegida)
+Db = Annotated[Session, Depends(get_db)]
+Tenant = Annotated[TenantContext, Depends(get_current_tenant)]
+Venda = Annotated[int, Path(gt=0)]
+
+
+def _consultar(db, pedido_id, tenant, revisao=None):
+    try:
+        return preparar_nfse(db, pedido_id, tenant, revisao)
+    except (PermissionError, TenantContextRequiredError) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(409, "Cadastro fiscal inválido. Confira os dados da empresa.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/vendas/{pedido_id}/nfse/preparacao", response_model=PreparacaoNfse)
+def consultar_nfse(pedido_id: Venda, db: Db, tenant: Tenant):
+    return _consultar(db, pedido_id, tenant)
+
+
+@router.post("/vendas/{pedido_id}/nfse/preparacao", response_model=PreparacaoNfse)
+def revisar_nfse(pedido_id: Venda, dados: RevisaoNfseInput, db: Db, tenant: Tenant):
+    return _consultar(db, pedido_id, tenant, dados)

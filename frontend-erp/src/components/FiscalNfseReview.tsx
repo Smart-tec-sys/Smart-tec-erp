@@ -1,0 +1,107 @@
+import { useState } from 'react'
+import { formatCurrency } from '../types/budget'
+import { prepareNfse, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
+
+const money = (value: string | null | undefined) => value == null ? 'Não informado' : formatCurrency(Number(value))
+function Party({ party, title }: { party: NfseParty | null; title: string }) {
+  return <fieldset><legend>{title}</legend>
+    {party ? <div className="sale-fiscal-party">
+      <strong>{party.nome || 'Nome não informado'}</strong>
+      <span>CPF/CNPJ: {party.documento || 'Não informado'}</span>
+      {title === 'Prestador' && <span>Inscrição municipal: {party.inscricao_municipal || 'Não informada'}</span>}
+      <span>{[party.logradouro, party.numero, party.complemento, party.bairro].filter(Boolean).join(', ') || 'Endereço não informado'}</span>
+      <span>{[party.cidade, party.uf, party.cep].filter(Boolean).join(' · ')}</span>
+    </div> : <p>Tomador não definido. Confira o cadastro ou o vínculo comercial da venda.</p>}
+  </fieldset>
+}
+
+export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
+  const [data, setData] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [changed, setChanged] = useState(false)
+  const [municipality, setMunicipality] = useState('')
+  const prep = data.preparacao
+  const description = prep.itens.map(item => item.descricao || '').filter(Boolean).join('\n')
+  const reviewed = !!data.revisao && !changed
+  return <div className="sale-fiscal-flow">
+    <div className="sale-fiscal-note-heading">
+      <div><h4>Nota fiscal de serviços</h4><small>{data.provedor_alvo ? 'Emissor Nacional · leiaute alvo ' + data.leiaute_alvo : 'Integração a definir'}</small></div>
+      <span>Prévia sem valor fiscal</span>
+    </div>
+    <div className="sale-fiscal-preview-parties">
+      <Party title="Prestador" party={data.prestador} />
+      <Party title="Tomador" party={data.tomador} />
+    </div>
+    <section className="sale-fiscal-stage">
+      <h4>Serviços da venda</h4>
+      {prep.itens.length ? <div className="sale-fiscal-items">
+        {prep.itens.map(item => <div className="sale-fiscal-item" key={item.item_id}>
+          <div><strong>{item.descricao || 'Serviço sem descrição'}</strong>
+            <small>{item.quantidade ?? '—'} {item.unidade || ''} · {money(item.preco_unitario)}/unidade
+              {Number(item.desconto) > 0 && ' · Desconto ' + money(item.desconto)}</small></div>
+          <strong>{money(item.subtotal_comercial)}</strong>
+        </div>)}
+      </div> : <p>Nenhum serviço encontrado nesta venda.</p>}
+      <div className="sale-fiscal-total"><span>Total comercial dos serviços</span><strong>{money(prep.total_comercial_itens_selecionados)}</strong></div>
+      {!!prep.itens_fora_escopo.length && <small>{prep.itens_fora_escopo.length} item(ns) fora da NFS-e. Produtos permanecem no fluxo da NF-e.</small>}
+    </section>
+    {!!data.pendencias_cadastrais.length && <section className="sale-fiscal-stage sale-fiscal-pending" role="alert">
+      <h4>Pendências para a revisão</h4>
+      <ul>{data.pendencias_cadastrais.map((p, i) => <li key={p.codigo + p.campo + i}>{p.mensagem}</li>)}</ul>
+    </section>}
+    {data.pode_revisar && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError('') }} onSubmit={async e => {
+      e.preventDefault()
+      const form = new FormData(e.currentTarget)
+      const value = (name: string) => String(form.get(name) ?? '').trim()
+      const retention = value('retencao_iss')
+      if ((retention !== 'RETIDO' && retention !== 'NAO_RETIDO') || form.get('confirmacao') !== 'on') {
+        setError('Confirme a retenção de ISS e a classificação dos serviços.'); return
+      }
+      const review: NfseReview = {
+        referencia_preparacao: prep.referencia_preparacao,
+        competencia: value('competencia'), municipio_prestacao: value('municipio_prestacao'),
+        codigo_tributacao_nacional: value('codigo_tributacao_nacional'),
+        codigo_tributacao_municipal: value('codigo_tributacao_municipal') || null,
+        codigo_nbs: value('codigo_nbs') || null,
+        discriminacao: value('discriminacao'), retencao_iss: retention,
+        confirmacao_mesma_classificacao: true,
+      }
+      setBusy(true); setError(''); setChanged(true)
+      try {
+        setData(await prepareNfse(prep.pedido_id, review, prep.empresa_id))
+        setChanged(false)
+      } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível conferir a revisão.') }
+      finally { setBusy(false) }
+    }}>
+      <fieldset disabled={busy}>
+        <legend>Dados do serviço</legend>
+        <label>Competência<input name="competencia" type="date" required /></label>
+        <div className="sale-fiscal-note-fields" style={{ gridColumn: 'auto', gridTemplateColumns: 'minmax(0, 1fr)' }}>
+          <label>Município da prestação (IBGE)
+            <input name="municipio_prestacao" value={municipality} onChange={e => setMunicipality(e.target.value)} inputMode="numeric" pattern="[0-9]{7}" maxLength={7} required />
+          </label>
+          {data.prestador.municipio_codigo_ibge && <button className="sale-fiscal-secondary" type="button" onClick={() => {
+            setMunicipality(data.prestador.municipio_codigo_ibge!); setChanged(true); setError('')
+          }}>Usar {data.prestador.cidade || 'município do prestador'}{data.prestador.uf ? '/' + data.prestador.uf : ''}</button>}
+        </div>
+        <label>Código de tributação nacional<input name="codigo_tributacao_nacional" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>
+        <label>Retenção do ISS<select name="retencao_iss" required defaultValue="">
+          <option value="" disabled>Selecione após conferência</option><option value="NAO_RETIDO">Não retido</option><option value="RETIDO">Retido</option>
+        </select></label>
+        <label>Discriminação dos serviços<textarea name="discriminacao" defaultValue={description} required maxLength={2000} /></label>
+        <details className="sale-fiscal-disclosure">
+          <summary>Outros códigos (se aplicáveis)</summary>
+          <label>Código de tributação municipal<input name="codigo_tributacao_municipal" inputMode="numeric" pattern="[0-9]{3}" maxLength={3} /></label>
+          <label>Código NBS<input name="codigo_nbs" inputMode="numeric" pattern="[0-9]{9}" maxLength={9} /></label>
+        </details>
+        <label><input type="checkbox" name="confirmacao" required />Confirmo que os serviços desta prévia pertencem à mesma classificação fiscal e que conferi o código e a retenção.</label>
+        <small>Se houver serviços de classificações diferentes, será necessário separá-los antes da emissão.</small>
+      </fieldset>
+      {error && <p className="api-message error" role="alert">{error}</p>}
+      {reviewed && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
+      <button className="sale-fiscal-primary" type="submit" disabled={busy}>{busy ? 'Conferindo…' : reviewed ? 'Conferir novamente' : 'Conferir revisão'}</button>
+    </form>}
+    <p className="sale-fiscal-notice">{data.aviso} A integração de emissão ainda não está habilitada. Ao fechar, a revisão não será gravada.</p>
+  </div>
+}
