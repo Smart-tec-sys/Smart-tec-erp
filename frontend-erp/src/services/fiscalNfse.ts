@@ -32,6 +32,9 @@ export type NfsePreparation = {
   parametros_nfse?: NfseParameters | null
   revisao: NfseReview | null
   pode_revisar: boolean
+  controle_homologacao?: boolean
+  pode_reservar_dps_local?: boolean
+  dps_local?: NfseLocalDps | null
   ambiente: 'DESENVOLVIMENTO'
   emissao_habilitada: false
   persistido: false
@@ -74,6 +77,7 @@ export async function prepareNfse(saleId: number, review?: NfseReview, expectedC
       prep.numero_reservado !== null || prep.persistido !== false || prep.autorizado !== false ||
       prep.apto_transmissao !== false || data.ambiente !== 'DESENVOLVIMENTO' ||
       data.emissao_habilitada !== false || data.persistido !== false || data.transmitido !== false ||
+      (data.dps_local != null && (!data.controle_homologacao || !validLocalDps(data.dps_local, companyId, saleId))) ||
       !prep.itens.every(item => item.tipo_item === 'SERVICO') ||
       (review ? data.revisao?.referencia_preparacao !== review.referencia_preparacao : data.revisao !== null)) {
     throw new Error('Resposta incompatível com a preparação consultiva da NFS-e.')
@@ -207,6 +211,7 @@ export type NfseParameters = {
   regime_tributario: string | null
   referencia: string
   periodos: NfsePeriod[]
+  controle_homologacao?: NfseLocalControl | null
   emissao_habilitada: false
 }
 type NfseParametersInput = {
@@ -233,8 +238,69 @@ export async function getNfseParameters(companyId: number, payload?: NfseParamet
   }
   const data = await response.json() as NfseParameters
   if (data.empresa_id !== companyId || data.emissao_habilitada !== false ||
-      !/^[a-f0-9]{64}$/.test(data.referencia) || !Array.isArray(data.periodos)) {
+      !/^[a-f0-9]{64}$/.test(data.referencia) || !Array.isArray(data.periodos) ||
+      (data.controle_homologacao != null && !validControl(data.controle_homologacao, companyId))) {
     throw new Error('Parâmetros fiscais incompatíveis com a empresa ativa.')
   }
   return data
+}
+
+export type NfseLocalDps = {
+  empresa_id: number; pedido_id: number; ambiente: 'HOMOLOGACAO'
+  status: 'PREPARADA_LOCAL'; serie: number; numero: string
+  total_servicos: string; criado_em: string; aviso: string
+  assinado: false; transmitido: false; autorizado: false
+}
+export type NfseLocalControl = {
+  empresa_id: number; disponivel: boolean; serie: number | null
+  proximo_numero: string | null; contexto_valido: boolean
+  cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
+  transmissao_habilitada: false; aviso: string
+}
+function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
+  return data?.empresa_id === companyId && (saleId === undefined || data.pedido_id === saleId) &&
+    Number.isSafeInteger(data.pedido_id) && data.pedido_id > 0 &&
+    data.ambiente === 'HOMOLOGACAO' && data.status === 'PREPARADA_LOCAL' &&
+    Number.isInteger(data.serie) && data.serie >= 1 && data.serie <= 49999 &&
+    /^[1-9]\d{0,14}$/.test(data.numero) && Number.isFinite(Number(data.total_servicos)) &&
+    Number(data.total_servicos) > 0 && data.assinado === false && data.transmitido === false && data.autorizado === false
+}
+function validControl(data: NfseLocalControl, companyId: number) {
+  return data?.empresa_id === companyId && data.transmissao_habilitada === false &&
+    typeof data.disponivel === 'boolean' && typeof data.contexto_valido === 'boolean' &&
+    Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId))
+}
+async function localRequest<T>(companyId: number, path: string, method = 'GET', payload?: object): Promise<T> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(companyId) || companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId)
+    throw new Error('Empresa ativa incompatível.')
+  const response = await fetch(apiConfig.baseUrl + '/fiscal/' + path, {
+    method, cache: 'no-store', headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou.')
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string' ? error.detail : 'Controle local indisponível. Consulte novamente.')
+  }
+  return await response.json() as T
+}
+export async function saveNfseSequence(companyId: number, serie: number, numero: number) {
+  const result = await localRequest<NfseLocalControl>(companyId, 'nfse/numeracao-homologacao', 'PUT', {
+    serie, proximo_numero: numero, confirmacao_exclusiva_homologacao: true,
+  })
+  if (!validControl(result, companyId) || !result.disponivel) throw new Error('Resposta de numeração incompatível.')
+  return result
+}
+export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview) {
+  const dps = await localRequest<NfseLocalDps>(companyId, `vendas/${saleId}/nfse/dps-local`, 'POST', {
+    revisao: review, confirmacao_cenario: true, confirmacao_reserva_homologacao: true,
+  })
+  if (!validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de DPS local incompatível.')
+  return dps
+}
+export async function getNfseLocalDps(companyId: number, saleId: number) {
+  const dps = await localRequest<NfseLocalDps | null>(companyId, `vendas/${saleId}/nfse/dps-local`)
+  if (dps !== null && !validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de consulta incompatível.')
+  return dps
 }

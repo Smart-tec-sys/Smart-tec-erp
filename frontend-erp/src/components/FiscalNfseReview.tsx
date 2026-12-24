@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { formatCurrency } from '../types/budget'
-import { prepareNfse, validateNfseDps, type NfseDpsPreview, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
+import { prepareNfse, validateNfseDps, reserveNfseLocalDps, getNfseLocalDps, type NfseLocalDps, type NfseDpsPreview, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
 
 const money = (value: string | null | undefined) => value == null ? 'Não informado' : formatCurrency(Number(value))
 function Party({ party, title }: { party: NfseParty | null; title: string }) {
@@ -24,6 +24,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const [dps, setDps] = useState<NfseDpsPreview | null>(null)
   const [dpsConfirmed, setDpsConfirmed] = useState(false)
   const [dpsError, setDpsError] = useState('')
+  const [local, setLocal] = useState<NfseLocalDps | null>(initial.dps_local || null)
+  const [localError, setLocalError] = useState('')
   const invalidateDps = () => { setDps(null); setDpsConfirmed(false); setDpsError('') }
   const prep = data.preparacao
   const classification = data.classificacao
@@ -66,7 +68,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {!!classification.perfis.some(p => p.estado !== 'CONFIRMADO') &&
         <small>Conferir: {classification.perfis.filter(p => p.estado !== 'CONFIRMADO').map(p => p.descricao_servico).join(', ')}</small>}
     </section>}
-    {data.pode_revisar && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError(''); invalidateDps() }} onSubmit={async e => {
+    {data.pode_revisar && !local && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError(''); invalidateDps() }} onSubmit={async e => {
       e.preventDefault()
       const form = new FormData(e.currentTarget)
       const value = (name: string) => String(form.get(name) ?? '').trim()
@@ -118,7 +120,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {reviewed && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos, catálogo de códigos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
       <button className="sale-fiscal-primary" type="submit" disabled={busy}>{busy ? 'Conferindo…' : reviewed ? 'Conferir novamente' : 'Conferir revisão'}</button>
     </form>}
-    {reviewed && data.revisao && <section className="sale-fiscal-stage">
+    {reviewed && !local && data.revisao && <section className="sale-fiscal-stage">
       <h4>Validação da DPS de teste</h4>
       {!hasProfile ? <p>Confirme a classificação fiscal dos serviços no cadastro para validar a DPS.</p>
         : data.revisao.retencao_iss !== 'NAO_RETIDO' ? <p>ISS retido: a DPS precisa de conferência fiscal específica.</p>
@@ -146,12 +148,33 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
             <p>Total dos serviços: {money(dps.total_servicos)}. Sem emissão ou numeração fiscal.</p>
             {dps.assinatura_laboratorio_verificada && dps.pacote_api_laboratorio_validado &&
               <p>Assinatura fictícia e pacote da API verificados em laboratório. Certificado real não utilizado.</p>}
+            {data.controle_homologacao && !data.pode_reservar_dps_local && <p>Para reservar, confira a numeração e a permissão administrativa. <a href="#/fiscal/nfse">Controle de homologação</a></p>}
+            {data.pode_reservar_dps_local && dps.parametros_recuperados && <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={async () => {
+              if (!data.revisao) return
+              setBusy(true); setLocalError('')
+              try { setLocal(await reserveNfseLocalDps(prep.empresa_id, prep.pedido_id, data.revisao)) }
+              catch (err) { setLocalError(err instanceof Error ? err.message : 'Não foi possível reservar. Consulte antes de repetir.') }
+              finally { setBusy(false) }
+            }}>Reservar DPS local de homologação</button>}
+            {localError && <p role="alert" className="api-message error">{localError} <a href="#/fiscal/nfse">Controle de homologação</a></p>}
             <details className="sale-fiscal-disclosure"><summary>O que falta para emitir</summary>
               <ul>{dps.pendencias_fiscais.map(p => <li key={p}>{p}</li>)}</ul>
             </details>
           </div>}
         </>}
     </section>}
-    <p className="sale-fiscal-notice">{data.aviso} A integração de emissão ainda não está habilitada. Ao fechar, a revisão não será gravada.</p>
+    {local && <section className="sale-fiscal-stage">
+      <h4>DPS local de homologação</h4>
+      <p><strong>Número {local.numero} / Série {local.serie}</strong> · {money(local.total_servicos)}</p>
+      <p role="status">Preparada localmente. Não assinada, não enviada e sem valor fiscal. Não gere outra DPS para esta venda.</p>
+      <button className="sale-fiscal-secondary" type="button" disabled={busy} onClick={async () => {
+        setBusy(true); setLocalError('')
+        try { const record = await getNfseLocalDps(prep.empresa_id, prep.pedido_id); if (!record) throw new Error('Registro não localizado. Consulte o suporte.'); setLocal(record) }
+        catch (err) { setLocalError(err instanceof Error ? err.message : 'Consulta local indisponível.') }
+        finally { setBusy(false) }
+      }}>{busy ? 'Consultando…' : 'Consultar registro local'}</button>
+      {localError && <p role="alert" className="api-message error">{localError}</p>}
+    </section>}
+    <p className="sale-fiscal-notice">{data.aviso} A integração de emissão ainda não está habilitada.{!local && ' Ao fechar, a revisão não será gravada.'}</p>
   </div>
 }

@@ -86,6 +86,7 @@ class ParametrosNfseEmpresa(DadosFiscais):
     regime_tributario: str | None = None
     referencia: str
     periodos: list[ParametrosNfsePeriodo]
+    controle_homologacao: "ControleNfse | None" = None
     emissao_habilitada: Literal[False] = False
 
 
@@ -102,6 +103,9 @@ class PreparacaoNfse(DadosFiscais):
     parametros_nfse: ParametrosNfseEmpresa | None = None
     revisao: RevisaoNfseInput | None = None
     pode_revisar: bool
+    controle_homologacao: bool = False
+    pode_reservar_dps_local: bool = False
+    dps_local: "DpsLocal | None" = None
     ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
     emissao_habilitada: Literal[False] = False
     persistido: Literal[False] = False
@@ -147,3 +151,44 @@ class DpsPrevia(DadosFiscais):
         "Estrutura XML conferida localmente pelo XSD oficial. "
         "Não é validação das regras fiscais nem autorização da NFS-e."
     )
+
+
+class NumeracaoDpsInput(DadosFiscais):
+    serie: int = Field(ge=1, le=49999, strict=True)
+    proximo_numero: int = Field(ge=1, le=999999999999999, strict=True)
+    confirmacao_exclusiva_homologacao: Literal[True]
+
+
+class DpsLocalInput(DpsPreviaInput):
+    confirmacao_reserva_homologacao: Literal[True]
+
+
+class DpsLocal(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    status: Literal["PREPARADA_LOCAL"] = "PREPARADA_LOCAL"
+    serie: int
+    numero: str  # preservar precisão e impedir arredondamento em JS
+    total_servicos: Decimal
+    criado_em: str
+    assinado: Literal[False] = False
+    transmitido: Literal[False] = False
+    autorizado: Literal[False] = False
+    aviso: str = "DPS preparada localmente para homologação. Não é uma NFS-e, não foi assinada nem enviada."
+
+
+class ControleNfse(DadosFiscais):
+    empresa_id: int
+    disponivel: bool
+    serie: int | None = None
+    proximo_numero: str | None = None
+    contexto_valido: bool = False
+    cofre_a1_armazenado: bool | None = None
+    registros: list[DpsLocal] = Field(default_factory=list)
+    transmissao_habilitada: Literal[False] = False
+    aviso: str
+
+
+ParametrosNfseEmpresa.model_rebuild()
+PreparacaoNfse.model_rebuild()

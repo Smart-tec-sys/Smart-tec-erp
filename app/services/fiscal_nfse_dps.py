@@ -1,7 +1,8 @@
-"""DPS nacional 1.02: geração em memória e validação XSD, exclusivamente de teste.
+"""DPS nacional 1.02: validação XSD, exclusivamente de teste.
 
-O XML usa ambiente 2, série/número de ensaio, sem reserva, assinatura, persistência,
-transmissão ou download. Nenhum parâmetro tributário de produção é presumido.
+Prévia descartável e montagem local separadas. A persistência da DPS local
+com numeração de homologação é responsabilidade de fiscal_nfse_controle.
+Nenhum parâmetro tributário de produção é presumido; não há envio.
 """
 from datetime import datetime
 from decimal import Decimal
@@ -99,8 +100,8 @@ def _endereco_tomador(toma, tomador, prestador, pendencias):
     _tag(end, "xBairro", tomador.bairro)
 
 
-def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: datetime):
-    """Converte a revisão validada em XML descartável; sem efeitos externos."""
+def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: datetime, *, serie, numero, aplicativo):
+    """Converte a revisão validada em XML; sem efeitos externos."""
     base = preparacao.preparacao
     rev = preparacao.revisao
     if rev is None or rev != dados.revisao or not preparacao.pode_revisar:
@@ -140,10 +141,10 @@ def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: 
 
     raiz = etree.Element(etree.QName(NS, "DPS"), nsmap={None: NS}, versao="1.02")
     inf = _tag(raiz, "infDPS")
-    inf.set("Id", f"DPS{c_loc}2{cnpj}{SERIE_ENSAIO:0>5}{NUMERO_ENSAIO:0>15}")
+    inf.set("Id", f"DPS{c_loc}2{cnpj}{serie:0>5}{numero:0>15}")
     for campo, value in (
         ("tpAmb", "2"), ("dhEmi", agora.isoformat(timespec="seconds")),
-        ("verAplic", "SmartTec-DEV"), ("serie", SERIE_ENSAIO), ("nDPS", NUMERO_ENSAIO),
+        ("verAplic", aplicativo), ("serie", serie), ("nDPS", numero),
         ("dCompet", rev.competencia.isoformat()), ("tpEmit", "1"),
         ("finNFSe", "0"), ("cLocEmi", c_loc),
     ):
@@ -188,6 +189,7 @@ def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: 
             _tag(tot, "pTotTribSN", format(dados.percentual_total_tributos_sn, ".2f"))
     else:
         pendencias.append("Estimativa de tributos do Simples Nacional não informada; grupo de tributação omitido nesta prévia.")
+    impeditivas = list(pendencias)
     pendencias.extend([
         "Conferência fiscal de incidência, alíquotas, código municipal, retenções e IBS/CBS antes da emissão.",
         "Validar regras de negócio no Emissor Nacional em ambiente de homologação.",
@@ -197,7 +199,27 @@ def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: 
         # Não revelar dados fiscais ou erros contendo trechos do XML.
         raise ValueError("O XML de teste não passou no XSD oficial. Confira os formatos e tamanhos dos dados fiscais.")
     xml = etree.tostring(raiz, encoding="UTF-8", xml_declaration=True)
+    return xml, pendencias, impeditivas
+
+
+def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: datetime):
+    """Prévia descartável; série fictícia nunca utilizável pela API."""
+    xml, pendencias, _ = _montar_dps(
+        preparacao, dados, agora, serie=SERIE_ENSAIO, numero=NUMERO_ENSAIO, aplicativo="SmartTec-DEV",
+    )
     return xml, pendencias
+
+
+def montar_dps_local(preparacao, dados, agora, *, serie: int, numero: int):
+    """DPS local com faixa de aplicativo próprio; ainda sem assinatura ou envio."""
+    if not (1 <= serie <= 49999 and 1 <= numero <= 999999999999999):
+        raise ValueError("Sequência de homologação inválida ou esgotada.")
+    xml, _, impeditivas = _montar_dps(
+        preparacao, dados, agora, serie=str(serie), numero=str(numero), aplicativo="SmartTec-ERP",
+    )
+    if impeditivas:
+        raise ValueError(" ".join(impeditivas))
+    return xml
 
 
 def validar_dps_venda(db, pedido_id, tenant, dados: DpsPreviaInput):

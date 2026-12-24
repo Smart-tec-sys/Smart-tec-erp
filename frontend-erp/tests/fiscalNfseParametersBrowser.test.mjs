@@ -17,10 +17,11 @@ try{
   server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height,allowed] of [[1280,900,true],[390,844,true],[390,844,false]]){
+  for(const [width,height,allowed,controlEnabled] of [[1280,900,true,false],[390,844,true,false],[390,844,false,false],[1280,900,true,true],[390,844,true,true],[390,844,false,true]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     let params={empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
-    let puts=0
+    if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
+    let puts=0,sequencePuts=0
     const unexpected=[],errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -28,6 +29,13 @@ try{
       if(url.origin==='https://fonts.googleapis.com'&&req.resourceType()==='stylesheet')return route.fulfill({contentType:'text/css',body:''})
       if(url.origin!==origin){unexpected.push(url.origin);return route.abort()}
       if(!url.pathname.startsWith('/mock/'))return route.continue()
+      if(url.pathname==='/mock/fiscal/nfse/numeracao-homologacao'){
+        assert.equal(req.method(),'PUT')
+        assert.deepEqual(req.postDataJSON(),{serie:12,proximo_numero:7,confirmacao_exclusiva_homologacao:true})
+        sequencePuts++
+        params.controle_homologacao={...params.controle_homologacao,serie:12,proximo_numero:'7',contexto_valido:true}
+        return route.fulfill({json:params.controle_homologacao})
+      }
       if(url.pathname==='/mock/fiscal/nfse/parametros'){
         if(req.method()==='GET')return route.fulfill({json:params})
         assert.equal(req.method(),'PUT')
@@ -45,7 +53,7 @@ try{
         const save=page.getByRole('button',{name:'Salvar parâmetros'})
         assert(await save.isDisabled())
         await page.getByLabel('Estimativa aproximada dos tributos do Simples (%)').fill('8,50')
-        await page.getByRole('checkbox').check()
+        await page.getByLabel('Confirmo que o responsável fiscal conferiu',{exact:false}).check()
         await save.click()
         await page.getByText('Parâmetros salvos para esta competência.',{exact:false}).waitFor()
         await page.getByText('Parâmetros confirmados nesta competência.').waitFor()
@@ -58,6 +66,24 @@ try{
         assert.equal(await page.getByRole('button',{name:'Salvar parâmetros'}).count(),0)
         assert.equal(puts,0)
       }
+      if(controlEnabled){
+        await page.getByText('Envelope armazenado (não validado)').waitFor()
+        if(allowed){
+          await page.getByLabel('Série da DPS (API)').fill('12')
+          await page.getByLabel('Próximo número de teste').fill('7')
+          assert(await page.getByRole('button',{name:'Configurar numeração de teste'}).isDisabled())
+          await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).check()
+          await page.getByRole('button',{name:'Configurar numeração de teste'}).click()
+          await page.getByText('Próximo número local',{exact:false}).waitFor()
+          assert.equal(await page.getByRole('button',{name:'Configurar numeração de teste'}).count(),0)
+          assert.equal(sequencePuts,1)
+          await page.reload()
+          await page.getByText('Próximo número local',{exact:false}).waitFor()
+        }else{
+          assert.equal(await page.getByRole('button',{name:'Configurar numeração de teste'}).count(),0)
+          assert.equal(sequencePuts,0)
+        }
+      }else assert.equal(await page.getByText('Controle de homologação',{exact:true}).count(),0)
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2))
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[])
       console.log(width+' '+(allowed?'admin':'leitura')+': competência, confirmação e isolamento da gravação verificados')

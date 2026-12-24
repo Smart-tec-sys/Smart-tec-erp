@@ -1,4 +1,4 @@
-"""Rotas exclusivamente consultivas de preparação da NFS-e."""
+"""Rotas de preparação e controle local de homologação NFS-e. Sem transmissão."""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -8,10 +8,10 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_nfse_dps import validar_dps_venda
-from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse
+from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -24,7 +24,15 @@ Venda = Annotated[int, Path(gt=0)]
 
 def _consultar(db, pedido_id, tenant, revisao=None):
     try:
-        return preparar_nfse(db, pedido_id, tenant, revisao)
+        preparacao = preparar_nfse(db, pedido_id, tenant, revisao)
+        if fiscal_nfse_controle.disponivel(db):
+            preparacao.controle_homologacao = True
+            preparacao.dps_local = fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id)
+            preparacao.pode_reservar_dps_local = fiscal_nfse_controle.pode_reservar(db, tenant) and preparacao.dps_local is None
+        return preparacao
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(503, "Consulta fiscal indisponível.") from exc
     except (PermissionError, TenantContextRequiredError) as exc:
         raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
@@ -92,9 +100,58 @@ def previa_dps(pedido_id: Venda, dados: DpsPreviaInput, db: Db, tenant: Tenant):
 
 @router.get("/nfse/parametros", response_model=ParametrosNfseEmpresa)
 def consultar_parametros_nfse(db: Db, tenant: Tenant):
-    return _cadastro(db, lambda: fiscal_parametros_nfse.ler_parametros(db, tenant))
+    def acao():
+        params = fiscal_parametros_nfse.ler_parametros(db, tenant)
+        params.controle_homologacao = fiscal_nfse_controle.controle(db, tenant)
+        return params
+    return _cadastro(db, acao)
 
 
 @router.put("/nfse/parametros", response_model=ParametrosNfseEmpresa)
 def salvar_parametros_nfse(dados: ParametrosNfsePeriodoInput, db: Db, tenant: Tenant):
-    return _cadastro(db, lambda: fiscal_parametros_nfse.salvar_parametros(db, tenant, dados))
+    def acao():
+        params = fiscal_parametros_nfse.salvar_parametros(db, tenant, dados)
+        params.controle_homologacao = fiscal_nfse_controle.controle(db, tenant)
+        return params
+    return _cadastro(db, acao)
+
+
+def _controle_local(db, acao):
+    # Não devolver detalhes do banco, XML, CNPJ, parâmetros ou segredos em erros.
+    try:
+        return acao()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(503, "Controle local indisponível ou sequência em conflito. Consulte o registro novamente.") from exc
+    except (PermissionError, TenantContextRequiredError) as exc:
+        db.rollback()
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(404, str(exc)) from exc
+    except ValidationError as exc:
+        db.rollback()
+        raise HTTPException(409, "Cadastro fiscal inválido.") from exc
+    except (ValueError, RuntimeError) as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/nfse/controle-homologacao", response_model=ControleNfse)
+def consultar_controle_nfse(db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_controle.controle(db, tenant))
+
+
+@router.put("/nfse/numeracao-homologacao", response_model=ControleNfse)
+def configurar_numeracao_nfse(dados: NumeracaoDpsInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_controle.configurar_numeracao(db, tenant, dados))
+
+
+@router.post("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal)
+def reservar_dps_local(pedido_id: Venda, dados: DpsLocalInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_controle.reservar(db, tenant, pedido_id, dados))
+
+
+@router.get("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal | None)
+def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id))

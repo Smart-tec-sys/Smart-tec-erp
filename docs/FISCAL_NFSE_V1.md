@@ -119,3 +119,48 @@ DPS em produção restrita antes de qualquer nota de produção.
   e municipais aplicáveis, validação do certificado A1 e contrato oficial
   vigente, transmissão/consulta exclusivamente em homologação primeiro.
   O fluxo de NF-e e o ambiente de produção permanecem intocados.
+
+## Entrega 5 — controle local da DPS em homologação (24/12/2026)
+
+- Implementação aditiva: `fiscal_nfse_numeracoes` e `fiscal_nfse_dps_locais`;
+  nenhuma alteração nas tabelas, sequências ou envios da NF-e.
+- Aplicar **somente no banco de homologação isolado**, depois de conferir
+  o destino e fazer backup, as migrações `20261224_fiscal_servicos_nfse_up.sql`
+  e `20261224_fiscal_nfse_controle_up.sql`. Não criar tabelas durante startup.
+  O controle exige simultaneamente SMARTTEC_ENV=staging,
+  SMARTTEC_NFSE_HOMOLOGACAO_CONTROLE=1 e as duas tabelas novas existentes.
+  Default desabilitado. Produção não pode reservar DPS.
+- Administração configura uma única série própria de API (1–49999) e o
+  próximo número livre, confirmado explicitamente no ambiente de teste.
+  Não se presume série 1 livre; não há troca/retrocesso pela interface.
+  A numeração da prévia de laboratório (80000) não é reutilizada.
+- Reserva: bloqueio da empresa/venda no PostgreSQL; unicidade por
+  identificador no ambiente e por empresa/venda/ambiente; mesma revisão
+  retorna o registro existente, revisão divergente é bloqueada. XML
+  unsigned e SHA-256, número, usuário, total e status PREPARADA_LOCAL
+  gravados atomicamente; erro na preparação ou commit não consome outro
+  número. Sem exclusão/reset, sem cópia automática de numeração para produção.
+- O XML local é gerado em ambiente 2 e validado estruturalmente. O número
+  reservado é **da DPS, não da NFS-e**, e não confirma disponibilidade
+  externa, assinatura, incidência, IBS/CBS ou autorização. Não transmitir
+  o XML armazenado enquanto a revisão oficial e a assinatura não estiverem
+  implementadas. Consultas e lista das últimas 50 DPS por empresa retornam
+  apenas resumo; sem download do XML ou chave de acesso.
+- A tela Fiscal > NFS-e mostra a série, o próximo número local, a lista
+  recente e a presença de envelope cifrado no cofre A1 existente. Presença
+  não significa certificado validado; não abrir PFX/senha, não chamar KMS.
+  Consultar e reabrir a DPS na venda não realiza novo envio/reserva.
+- Documentação oficial revisada: [FAQ — séries da DPS](https://www.gov.br/nfse/pt-br/perguntas-frequentes);
+  [manual API contribuinte](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual)
+  descreve POST da NFS-e e recuperação por GET da DPS.
+  Ainda não foi possível ler o Swagger oficial de homologação: contrato
+  JSON/respostas, perfil atual de assinatura, validações de parâmetros
+  municipais e IBS/CBS precisam de confirmação antes de habilitar o A1
+  e a autorização/consulta externas. Nenhuma rota de envio implementada.
+- PostgreSQL: teste de migração e restrições opt-in em
+  `tests/test_fiscal_infra_postgres.py` (somente banco local descartável);
+  não executado nesta sessão, que não dispõe de PostgreSQL. Testes do
+  fluxo transacional em SQLite e interface Chromium com API simulada.
+- Render (consulta somente leitura): serviços fiscal homolog web/API
+  na branch `homologacao/fiscal-v1-20261210`, deploy manual. A branch
+  de desenvolvimento NFS-e ainda não foi publicada nesses serviços.

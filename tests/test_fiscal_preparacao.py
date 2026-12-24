@@ -928,3 +928,166 @@ def test_nfse_assinatura_laboratorio_recusa_xml_adulterado(fiscal):
         verificar_xml_laboratorio(etree.tostring(root), cert)
     with pytest.raises(ValueError):
         assinar_xml_laboratorio(xml.replace(b"<tpAmb>2</tpAmb>", b"<tpAmb>1</tpAmb>"))
+
+
+def instalar_controle_nfse(fiscal, monkeypatch):
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    preparar_dps_teste(fiscal)
+    db, _, _, _, client = fiscal
+    Base.metadata.create_all(db.bind, tables=[NumeracaoDpsDB.__table__, DpsLocalDB.__table__])
+    monkeypatch.setenv("SMARTTEC_ENV", "staging")
+    monkeypatch.setenv("SMARTTEC_NFSE_HOMOLOGACAO_CONTROLE", "1")
+    salvar_periodo_nfse_teste(client)
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    return {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True,
+            "confirmacao_reserva_homologacao": True}
+
+
+def numerar_nfse(client, serie=12, proximo=7):
+    return client.put("/fiscal/nfse/numeracao-homologacao", json={
+        "serie": serie, "proximo_numero": proximo, "confirmacao_exclusiva_homologacao": True,
+    })
+
+
+def test_nfse_reserva_idempotente_transacional_sem_nfe_a1_ou_rede(fiscal, monkeypatch):
+    from hashlib import sha256
+    from lxml import etree
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    from app.services.fiscal_nfse_dps import _schema, NS
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, venda, _, _, client = fiscal
+    assert numerar_nfse(client).status_code == 200
+    assert numerar_nfse(client).status_code == 200  # inicialização idempotente
+    assert numerar_nfse(client, proximo=8).status_code == 409
+    path = "/fiscal/vendas/1/nfse/dps-local"
+    with patch("requests.sessions.Session.request", side_effect=AssertionError("rede proibida")), \
+         patch("app.services.fiscal_infra.abrir_certificado_kms_empresa", side_effect=AssertionError("A1 proibido")):
+        response = client.post(path, json=payload)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert client.post(path, json=payload).json() == data
+        assert client.get(path).json() == data
+        assert client.get("/fiscal/vendas/1/nfse/preparacao").json()["dps_local"] == data
+    assert data["numero"] == "7" and data["serie"] == 12 and data["status"] == "PREPARADA_LOCAL"
+    assert not data["autorizado"] and not data["transmitido"] and not data["assinado"]
+    assert "xml" not in data and "identificador" not in data
+    seq = db.query(NumeracaoDpsDB).one()
+    assert seq.proximo_numero == 8
+    row = db.query(DpsLocalDB).one()
+    assert row.xml_sha256 == sha256(row.xml).hexdigest()
+    root = etree.fromstring(row.xml)
+    assert _schema().validate(root)
+    assert root.findtext(f".//{{{NS}}}tpAmb") == "2"
+    assert root.findtext(f".//{{{NS}}}serie") == "12"
+    assert row.identificador == "DPS355030821122233300018100012000000000000007"
+    assert venda.total_final == 140
+    config = client.get("/fiscal/nfse/controle-homologacao").json()
+    assert config["registros"] == [data] and config["proximo_numero"] == "8"
+    assert config["transmissao_habilitada"] is False
+    assert numerar_nfse(client, proximo=7).status_code == 409
+    altered = deepcopy(payload)
+    altered["revisao"]["discriminacao"] = "Outro texto"
+    assert client.post(path, json=altered).status_code == 409
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 8
+    assert db.query(DpsLocalDB).count() == 1
+
+
+def test_nfse_controle_bloqueia_producao_sem_flag_migracao_ou_admin(fiscal, monkeypatch):
+    from app.models.empresa_usuario import EmpresaUsuarioDB
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, _, client = fiscal
+    path = "/fiscal/vendas/1/nfse/dps-local"
+    for ambiente, flag in (("production", "1"), ("staging", "0"), ("", "1")):
+        monkeypatch.setenv("SMARTTEC_ENV", ambiente)
+        monkeypatch.setenv("SMARTTEC_NFSE_HOMOLOGACAO_CONTROLE", flag)
+        assert client.get("/fiscal/nfse/controle-homologacao").json()["disponivel"] is False
+        assert numerar_nfse(client).status_code == 409
+        assert client.post(path, json=payload).status_code == 409
+    monkeypatch.setenv("SMARTTEC_ENV", "staging")
+    assert numerar_nfse(client, serie=80000).status_code == 422
+    assert numerar_nfse(client, proximo=1000000000000000).status_code == 422
+    vinculo = db.query(EmpresaUsuarioDB).one()
+    vinculo.papel = "USUARIO"
+    db.commit()
+    assert numerar_nfse(client).status_code == 403
+    assert client.post(path, json=payload).status_code == 403
+    assert db.query(NumeracaoDpsDB).count() == 0 and db.query(DpsLocalDB).count() == 0
+    DpsLocalDB.__table__.drop(db.bind)
+    NumeracaoDpsDB.__table__.drop(db.bind)
+    assert not client.get("/fiscal/nfse/controle-homologacao").json()["disponivel"]
+
+
+def test_nfse_reserva_falha_sem_consumir_numero_e_isolamento(fiscal, monkeypatch):
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    from app.models.empresa_usuario import EmpresaUsuarioDB
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, api, client = fiscal
+    assert numerar_nfse(client).status_code == 200
+    path = "/fiscal/vendas/1/nfse/dps-local"
+    assert client.post(path, json={**payload, "confirmacao_reserva_homologacao": False}).status_code == 422
+    with patch("app.services.fiscal_nfse_controle.montar_dps_local", side_effect=ValueError("Falha sintética")):
+        assert client.post(path, json=payload).status_code == 409
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 7
+    assert db.query(DpsLocalDB).count() == 0
+    assert client.post(path, json=payload).status_code == 200
+    db.add(EmpresaUsuarioDB(empresa_id=2, usuario_id=1, papel="ADMIN", ativo=True))
+    db.commit()
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=1)
+    assert client.get(path).status_code == 404
+    assert client.post(path, json=payload).status_code == 404
+    other = client.get("/fiscal/nfse/controle-homologacao").json()
+    assert other["empresa_id"] == 2 and other["registros"] == [] and other["serie"] is None
+
+
+def test_nfse_reserva_endereco_incompleto_sem_consumir_numero(fiscal, monkeypatch):
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, _, client = fiscal
+    assert numerar_nfse(client).status_code == 200
+    db.get(ClienteDB, 1).cidade = "Santos"
+    db.commit()
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    payload["revisao"] = dados_revisao_nfse(prep)
+    resp = client.post("/fiscal/vendas/1/nfse/dps-local", json=payload)
+    assert resp.status_code == 409
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 7
+    assert db.query(DpsLocalDB).count() == 0
+
+
+def test_nfse_reserva_perda_de_resposta_retorna_original_e_integridade(fiscal, monkeypatch):
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, _, client = fiscal
+    assert numerar_nfse(client, proximo=999999999999999).status_code == 200
+    path = "/fiscal/vendas/1/nfse/dps-local"
+    first = client.post(path, json=payload)
+    assert first.status_code == 200, first.text
+    assert client.post(path, json=payload).json() == first.json()
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 1000000000000000
+    row = db.query(DpsLocalDB).one()
+    row.xml = b"adulterado"
+    db.commit()
+    assert client.post(path, json=payload).status_code == 409
+    assert db.query(DpsLocalDB).count() == 1
+
+
+def test_nfse_dps_locais_vendas_distintas_numeros_distintos(fiscal, monkeypatch):
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    payload = instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, _, client = fiscal
+    assert numerar_nfse(client, proximo=100).status_code == 200
+    segunda = PedidoDB(id=2, empresa_id=1, numero="TESTE-2", cliente_id=1, status="ABERTO",
+                       total=50, desconto=0, total_final=50, perfil_comercial="VAREJO")
+    segunda.itens = [PedidoItemDB(id=3, empresa_id=1, tipo_item="SERVICO", servico_id=1,
+                                 descricao="Serviço 2", unidade="HORA", quantidade=1,
+                                 preco_unitario=50, desconto=0, subtotal=50)]
+    db.add(segunda)
+    db.commit()
+    assert client.post("/fiscal/vendas/1/nfse/dps-local", json=payload).json()["numero"] == "100"
+    payload["revisao"] = dados_revisao_nfse(client.get("/fiscal/vendas/2/nfse/preparacao").json())
+    resp = client.post("/fiscal/vendas/2/nfse/dps-local", json=payload)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["numero"] == "101"
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 102
+    assert db.query(DpsLocalDB).count() == 2

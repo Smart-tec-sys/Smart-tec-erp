@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getNfseParameters, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -17,6 +17,12 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [serie, setSerie] = useState('')
+  const [sequence, setSequence] = useState('')
+  const [sequenceConfirmed, setSequenceConfirmed] = useState(false)
+  const [sequenceBusy, setSequenceBusy] = useState(false)
+  const [sequenceError, setSequenceError] = useState('')
+  const control = data?.controle_homologacao
   const current = data?.periodos.find(p => p.competencia === month)
   const mei = data?.regime_tributario === 'MEI'
   const supported = mei || data?.regime_tributario === 'SIMPLES_NACIONAL'
@@ -54,6 +60,21 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       setData(result); setMessage('Parâmetros salvos para esta competência. Serão recuperados automaticamente na venda.')
     } catch (e) { setError(e instanceof Error ? e.message : 'Não foi possível salvar.') }
     finally { setBusy(false) }
+  }
+
+  async function saveSequence(event: React.FormEvent) {
+    event.preventDefault()
+    if (!companyId || !data || !canEdit || !sequenceConfirmed || !control?.disponivel) return
+    const s = Number(serie), n = Number(sequence)
+    if (!/^\d{1,5}$/.test(serie) || !/^[1-9]\d{0,14}$/.test(sequence) || s < 1 || s > 49999 || !Number.isSafeInteger(n)) {
+      setSequenceError('Informe uma série de 1 a 49999 e um próximo número válido.'); return
+    }
+    setSequenceBusy(true); setSequenceError('')
+    try {
+      const result = await saveNfseSequence(companyId, s, n)
+      setData(previous => previous ? { ...previous, controle_homologacao: result } : previous)
+    } catch (e) { setSequenceError(e instanceof Error ? e.message : 'Não foi possível configurar a numeração.') }
+    finally { setSequenceBusy(false) }
   }
 
   return <main className="fiscal-v1">
@@ -100,8 +121,33 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       {!data && busy && <p role="status">Carregando configuração…</p>}
       <details className="fiscal-v1-setup fiscal-v1-setup-compact">
         <summary>Limites do desenvolvimento</summary>
-        <p>Validação XSD, assinatura fictícia e pacote de integração local. Numeração definitiva, certificado A1 real, transmissão e documentos autorizados ainda não habilitados.</p>
+        <p>Validação XSD, assinatura fictícia e pacote de integração local. A numeração local é isolada em ambiente de homologação habilitado. Certificado A1 real, transmissão e documentos autorizados ainda não habilitados.</p>
       </details>
     </section>
+    {control?.disponivel && <section className="fiscal-v1-panel">
+      <h2>Controle de homologação</h2>
+      <p>{control.aviso}</p>
+      <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
+      {control.serie != null ? <>
+        <p>Série <strong>{control.serie}</strong> · Próximo número local <strong>{control.proximo_numero}</strong></p>
+        {!control.contexto_valido && <p role="alert" className="fiscal-v1-error">O cadastro do prestador mudou. A sequência está bloqueada para revisão administrativa.</p>}
+      </> : canEdit ? <form onSubmit={saveSequence}>
+        <div className="fiscal-v1-grid">
+          <label>Série da DPS (API)<input value={serie} onChange={e => setSerie(e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy} /></label>
+          <label>Próximo número de teste<input value={sequence} onChange={e => setSequence(e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy} /></label>
+        </div>
+        <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
+          <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy}/>
+          Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.
+        </label>
+        {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
+        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || !serie || !sequence}>{sequenceBusy ? 'Salvando…' : 'Configurar numeração de teste'}</button>
+      </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
+      <h3>DPS locais recentes</h3>
+      {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
+        {control.registros.map(r => <div key={r.pedido_id}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small></div>)}
+      </div> : <p>Nenhuma DPS local registrada.</p>}
+      <a className="fiscal-v1-add" href="#/vendas">Ir para vendas</a>
+    </section>}
   </main>
 }
