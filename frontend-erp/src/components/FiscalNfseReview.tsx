@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { formatCurrency } from '../types/budget'
-import { prepareNfse, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
+import { prepareNfse, validateNfseDps, type NfseDpsPreview, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
 
 const money = (value: string | null | undefined) => value == null ? 'Não informado' : formatCurrency(Number(value))
 function Party({ party, title }: { party: NfseParty | null; title: string }) {
@@ -21,6 +21,10 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
   const [municipality, setMunicipality] = useState('')
+  const [dps, setDps] = useState<NfseDpsPreview | null>(null)
+  const [dpsConfirmed, setDpsConfirmed] = useState(false)
+  const [dpsError, setDpsError] = useState('')
+  const invalidateDps = () => { setDps(null); setDpsConfirmed(false); setDpsError('') }
   const prep = data.preparacao
   const classification = data.classificacao
   const hasProfile = classification?.estado === 'CONFIRMADO' 
@@ -60,7 +64,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {!!classification.perfis.some(p => p.estado !== 'CONFIRMADO') &&
         <small>Conferir: {classification.perfis.filter(p => p.estado !== 'CONFIRMADO').map(p => p.descricao_servico).join(', ')}</small>}
     </section>}
-    {data.pode_revisar && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError('') }} onSubmit={async e => {
+    {data.pode_revisar && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError(''); invalidateDps() }} onSubmit={async e => {
       e.preventDefault()
       const form = new FormData(e.currentTarget)
       const value = (name: string) => String(form.get(name) ?? '').trim()
@@ -77,7 +81,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
         discriminacao: value('discriminacao'), retencao_iss: retention,
         confirmacao_mesma_classificacao: true,
       }
-      setBusy(true); setError(''); setChanged(true)
+      setBusy(true); setError(''); setChanged(true); invalidateDps()
       try {
         setData(await prepareNfse(prep.pedido_id, review, prep.empresa_id))
         setChanged(false)
@@ -92,7 +96,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
             <input name="municipio_prestacao" value={municipality} onChange={e => setMunicipality(e.target.value)} inputMode="numeric" pattern="[0-9]{7}" maxLength={7} required />
           </label>
           {data.prestador.municipio_codigo_ibge && <button className="sale-fiscal-secondary" type="button" onClick={() => {
-            setMunicipality(data.prestador.municipio_codigo_ibge!); setChanged(true); setError('')
+            setMunicipality(data.prestador.municipio_codigo_ibge!); setChanged(true); setError(''); invalidateDps()
           }}>Usar {data.prestador.cidade || 'município do prestador'}{data.prestador.uf ? '/' + data.prestador.uf : ''}</button>}
         </div>
         <label>Código de tributação nacional<input name="codigo_tributacao_nacional" defaultValue={hasProfile ? classification.codigo_tributacao_nacional || "" : ""} readOnly={hasProfile} inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>
@@ -112,6 +116,36 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {reviewed && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos, catálogo de códigos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
       <button className="sale-fiscal-primary" type="submit" disabled={busy}>{busy ? 'Conferindo…' : reviewed ? 'Conferir novamente' : 'Conferir revisão'}</button>
     </form>}
+    {reviewed && data.revisao && <section className="sale-fiscal-stage">
+      <h4>Validação da DPS de teste</h4>
+      {!hasProfile ? <p>Confirme a classificação fiscal dos serviços no cadastro para validar a DPS.</p>
+        : data.revisao.retencao_iss !== 'NAO_RETIDO' ? <p>ISS retido: a DPS precisa de conferência fiscal específica.</p>
+        : <>
+          <label>
+            <input type="checkbox" checked={dpsConfirmed} disabled={busy} onChange={e => {
+              setDpsConfirmed(e.target.checked); setDps(null); setDpsError('')
+            }} />
+            O responsável fiscal confirmou que a operação é nacional, tributável pelo ISS, sem retenções ou regime especial,
+            com destinatário igual ao tomador e apuração pelo Simples Nacional/MEI.
+          </label>
+          <button className="sale-fiscal-primary" type="button" disabled={!dpsConfirmed || busy} onClick={async () => {
+            if (!data.revisao || !prep.total_comercial_itens_selecionados) return
+            setBusy(true); setDps(null); setDpsError('')
+            try {
+              setDps(await validateNfseDps(prep.pedido_id, prep.empresa_id, data.revisao, prep.total_comercial_itens_selecionados))
+            } catch (err) { setDpsError(err instanceof Error ? err.message : 'Não foi possível validar a DPS de teste.') }
+            finally { setBusy(false) }
+          }}>{busy ? 'Validando…' : 'Validar DPS de teste'}</button>
+          {dpsError && <p className="api-message error" role="alert">{dpsError}</p>}
+          {dps && <div className="sale-fiscal-notice" role="status">
+            <strong>Estrutura da DPS validada · leiaute {dps.leiaute}</strong>
+            <p>Total dos serviços: {money(dps.total_servicos)}. Sem emissão, assinatura ou numeração fiscal.</p>
+            <details className="sale-fiscal-disclosure"><summary>O que falta para emitir</summary>
+              <ul>{dps.pendencias_fiscais.map(p => <li key={p}>{p}</li>)}</ul>
+            </details>
+          </div>}
+        </>}
+    </section>}
     <p className="sale-fiscal-notice">{data.aviso} A integração de emissão ainda não está habilitada. Ao fechar, a revisão não será gravada.</p>
   </div>
 }

@@ -8,8 +8,9 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
+from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
@@ -71,3 +72,19 @@ def consultar_perfil_servico(servico_id: Venda, db: Db, tenant: Tenant):
 @router.put("/nfse/servicos/{servico_id}", response_model=PerfilServicoNfse)
 def salvar_perfil_servico(servico_id: Venda, dados: PerfilServicoInput, db: Db, tenant: Tenant):
     return _cadastro(db, lambda: fiscal_servicos_nfse.salvar_perfil(db, tenant, servico_id, dados))
+
+
+@router.post("/vendas/{pedido_id}/nfse/dps-previa", response_model=DpsPrevia)
+def previa_dps(pedido_id: Venda, dados: DpsPreviaInput, db: Db, tenant: Tenant):
+    try:
+        return validar_dps_venda(db, pedido_id, tenant, dados)
+    except (PermissionError, TenantContextRequiredError) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(409, "Cadastro fiscal inválido. Confira os dados da empresa.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, "Validação local da DPS indisponível.") from exc

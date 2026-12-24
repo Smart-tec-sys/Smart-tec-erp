@@ -702,3 +702,132 @@ def test_nfse_sem_migracao_nao_simula_perfil_confirmado(fiscal):
     data = client.get("/fiscal/vendas/1/nfse/preparacao").json()
     assert data["classificacao"]["estado"] == "INDISPONIVEL"
     assert data["classificacao"]["codigo_tributacao_nacional"] is None
+
+
+def preparar_dps_teste(fiscal):
+    configurar_nfse_teste(fiscal)
+    client = instalar_perfis_nfse(fiscal)
+    profile_path = "/fiscal/nfse/servicos/1"
+    perfil = client.get(profile_path).json()
+    assert client.put(profile_path, json=perfil_payload(perfil)).status_code == 200
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    return {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True}
+
+
+def test_dps_previa_valida_xsd_sem_efeitos_fiscais(fiscal):
+    payload = preparar_dps_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    queries = []
+    def sql(_conn, _cursor, statement, *_):
+        queries.append(statement.lstrip().split()[0].upper())
+    with patch.object(db, "commit", side_effect=AssertionError("commit proibido")), \
+         patch.object(db, "flush", side_effect=AssertionError("flush proibido")), \
+         patch("requests.sessions.Session.request", side_effect=AssertionError("rede proibida")):
+        event.listen(db.bind, "before_cursor_execute", sql)
+        try:
+            response = client.post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
+        finally:
+            event.remove(db.bind, "before_cursor_execute", sql)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "ESTRUTURA_VALIDADA"
+    assert data["esquema_validado"] is True
+    assert Decimal(data["total_servicos"]) == 50
+    assert data["ambiente"] == "DESENVOLVIMENTO" and data["leiaute"] == "1.02"
+    assert data["numero_reservado"] is None
+    assert len(data["xml_sha256"]) == 64
+    assert "xml" not in data
+    assert any("grupo de tributação omitido" in p for p in data["pendencias_fiscais"])
+    for key in ("assinado", "persistido", "transmitido", "apto_transmissao"):
+        assert data[key] is False
+    assert all(q in {"SELECT", "PRAGMA"} for q in queries), queries
+    assert venda.total_final == 140
+
+
+@pytest.mark.parametrize("mei,percentual", [(False, None), (False, "8.50"), (True, None)])
+def test_dps_xml_conteudo_e_schema_oficial(fiscal, mei, percentual):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from lxml import etree
+    from app.schemas.fiscal_nfse import DpsPreviaInput
+    from app.services.fiscal_nfse_preparacao import preparar_nfse
+    from app.services.fiscal_nfse_dps import montar_dps_ensaio, _schema, NS
+    payload = preparar_dps_teste(fiscal)
+    db, _, tenant, _, client = fiscal
+    if mei:
+        empresa = db.get(EmpresaDB, 1)
+        cfg = deepcopy(empresa.configuracoes)
+        cfg["fiscal_nfe"]["crt"] = "4"
+        empresa.configuracoes = cfg
+        db.commit()
+        payload["revisao"] = dados_revisao_nfse(client.get("/fiscal/vendas/1/nfse/preparacao").json())
+    payload["percentual_total_tributos_sn"] = percentual
+    dados = DpsPreviaInput.model_validate(payload)
+    prep = preparar_nfse(db, 1, tenant, dados.revisao)
+    xml, pendencias = montar_dps_ensaio(prep, dados, datetime(2026, 12, 24, 12, 0, tzinfo=ZoneInfo("America/Sao_Paulo")))
+    root = etree.fromstring(xml)
+    assert _schema().validate(root)
+    ns = {"n": NS}
+    def field(path):
+        return root.findtext(path, namespaces=ns)
+    assert root.get("versao") == "1.02"
+    assert field("n:infDPS/n:tpAmb") == "2"
+    assert field("n:infDPS/n:finNFSe") == "0"
+    assert field("n:infDPS/n:indDest") == "0"
+    assert field("n:infDPS/n:valores/n:vServPrest/n:vServ") == "50.00"
+    assert field("n:infDPS/n:serv/n:cServ/n:cTribNac") == "010101"
+    assert field("n:infDPS/n:serv/n:cServ/n:xDescServ") == "Serviço de ensaio"
+    assert root.find("n:infDPS", ns).get("Id") == "DPS355030821122233300018180000000000000000001"
+    assert root.find("{http://www.w3.org/2000/09/xmldsig#}Signature") is None
+    assert field("n:infDPS/n:prest/n:regTrib/n:opSimpNac") == ("2" if mei else "3")
+    if mei:
+        assert field("n:infDPS/n:prest/n:regTrib/n:regApTribSN") is None
+        assert field("n:infDPS/n:valores/n:trib/n:totTrib/n:indTotTrib") == "0"
+    elif percentual:
+        assert field("n:infDPS/n:valores/n:trib/n:totTrib/n:pTotTribSN") == percentual
+        assert field("n:infDPS/n:valores/n:trib/n:totTrib/n:indTotTrib") is None
+    else:
+        assert root.find("n:infDPS/n:valores/n:trib", ns) is None
+        assert any("grupo de tributação omitido" in p for p in pendencias)
+    # O XSD oficial rejeita a ausência de campo obrigatório de 1.02.
+    root.find("n:infDPS", ns).remove(root.find("n:infDPS/n:indDest", ns))
+    assert not _schema().validate(root)
+
+
+def test_dps_bloqueia_perfil_pendente_e_confirmacao_incompleta(fiscal):
+    configurar_nfse_teste(fiscal)
+    client = instalar_perfis_nfse(fiscal)
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    payload = {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True}
+    path = "/fiscal/vendas/1/nfse/dps-previa"
+    assert client.post(path, json=payload).status_code == 409
+    assert client.post(path, json={**payload, "confirmacao_cenario": False}).status_code == 422
+    assert client.post(path, json={**payload, "tpAmb": 1}).status_code == 422
+
+
+def test_dps_bloqueia_revisao_alterada_retencao_desconto_e_empresa_alheia(fiscal):
+    payload = preparar_dps_teste(fiscal)
+    db, venda, _, api, client = fiscal
+    path = "/fiscal/vendas/1/nfse/dps-previa"
+    retido = deepcopy(payload)
+    retido["revisao"]["retencao_iss"] = "RETIDO"
+    assert client.post(path, json=retido).status_code == 409
+    venda.itens[1].desconto = 5
+    venda.itens[1].subtotal = 45
+    venda.total_final = 135
+    db.commit()
+    assert client.post(path, json=payload).status_code == 409
+    payload["revisao"] = dados_revisao_nfse(client.get("/fiscal/vendas/1/nfse/preparacao").json())
+    response = client.post(path, json=payload)
+    assert response.status_code == 409 and "Descontos em serviços" in response.json()["detail"]
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=1)
+    assert client.post(path, json=payload).status_code == 404
+
+
+def test_dps_schema_indisponivel_nao_simula_validacao(fiscal):
+    payload = preparar_dps_teste(fiscal)
+    with patch("app.services.fiscal_nfse_dps._schema", side_effect=RuntimeError("schema ausente")):
+        response = fiscal[-1].post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Validação local da DPS indisponível."}

@@ -1,5 +1,6 @@
 """Conferência consultiva de NFS-e a partir da venda. Sem DPS/XML ou emissão."""
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field
@@ -83,5 +84,38 @@ class PreparacaoNfse(DadosFiscais):
     aviso: str = (
         "Prévia sem valor fiscal. A revisão verifica apenas dados locais e formatos; "
         "confere existência dos códigos nacional/NBS no catálogo disponibilizado, mas não valida enquadramento, incidência, código municipal, retenções, alíquotas ou IBS/CBS. "
-        "Não gera DPS, número, XML ou NFS-e."
+        "Esta revisão não emite NFS-e. A validação técnica da DPS é separada."
+    )
+
+
+class DpsPreviaInput(DadosFiscais):
+    """Confirmação explícita do cenário limitado para teste estrutural."""
+    revisao: RevisaoNfseInput
+    confirmacao_cenario: Literal[True]
+    # Opcional: somente quando o responsável fiscal já forneceu a estimativa.
+    # Não calculada com base no preço ou no código de serviço.
+    percentual_total_tributos_sn: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("99.99"), decimal_places=2,
+    )
+
+
+class DpsPrevia(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    referencia_preparacao: str
+    status: Literal["ESTRUTURA_VALIDADA"] = "ESTRUTURA_VALIDADA"
+    leiaute: Literal["1.02"] = "1.02"
+    ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
+    total_servicos: Decimal
+    xml_sha256: str
+    esquema_validado: Literal[True] = True
+    numero_reservado: None = None
+    assinado: Literal[False] = False
+    persistido: Literal[False] = False
+    transmitido: Literal[False] = False
+    apto_transmissao: Literal[False] = False
+    pendencias_fiscais: list[str]
+    aviso: str = (
+        "Estrutura XML conferida localmente pelo XSD oficial. "
+        "Não é validação das regras fiscais nem autorização da NFS-e."
     )

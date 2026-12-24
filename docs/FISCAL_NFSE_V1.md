@@ -53,3 +53,40 @@ Cadastrar/validar classificação fiscal dos serviços (tabelas oficiais e
 aprovação fiscal por empresa), permitir recuperação de revisão persistida,
 tratar a escolha explícita de tomador de revendas e grupos distintos; integrar
 DPS em produção restrita antes de qualquer nota de produção.
+
+
+## Entrega 3 — validação estrutural da DPS 1.02 (24/12/2026)
+
+- A revisão segue consultiva. Após revisão e classificação fiscal confirmada,
+  o botão **Validar DPS de teste** reutiliza os dados da venda.
+- POST /fiscal/vendas/{pedido_id}/nfse/dps-previa recalcula a preparação por
+  empresa e confere sua referência. Não recebe XML, série ou número do cliente.
+- Escopo explícito: CNPJ numérico, Simples Nacional/MEI, operação nacional
+  normal tributável de ISS, sem retenção, regime especial, deduções ou
+  descontos de serviço, destinatário igual ao tomador. O responsável fiscal
+  precisa confirmar esse cenário. Outros cenários ficam bloqueados.
+- Série e número exclusivamente fictícios, tpAmb=2. O XML unsigned é criado
+  e descartado em memória após validar o XSD oficial de produção restrita
+  20261208 (leiaute 1.02); resposta sem XML/Id, apenas SHA-256, total e
+  pendências. XSD não equivale a validação de regras de negócio.
+- Para ME/EPP, sem estimativa percentual confirmada, o grupo tributário é
+  omitido e marcado como pendente. Nenhuma alíquota estimada automaticamente.
+  A API aceita o percentual confirmado apenas para o ensaio, sem persistir.
+  Para MEI, o grupo traz o indicador de não informação de estimativa.
+  IBS/CBS, eventual incidência especial, alíquotas, regras municipais e
+  validações do provedor permanecem pendentes de integração.
+- O município do tomador ainda não está no cadastro de clientes; só se
+  reutiliza o código do prestador quando cidade e UF correspondem, ou se
+  usa o código próprio se estiver disponível. Caso contrário, endereço
+  omitido e pendência explícita. Não se confunde local da prestação com
+  domicílio do cliente.
+- Pacote XSD oficial preservado em `app/services/schemas/nfse-v102-20261208`
+  com manifesto de SHA-256; validação offline e sem modificações dos XSDs.
+  Fonte: [Documentação de produção restrita do Portal NFS-e](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/producao-restrita).
+- Nenhum novo script de migração, gravação de revisão ou documento fiscal.
+  A entrega anterior do cadastro fiscal de serviços requer sua própria
+  migração em ambiente de desenvolvimento antes do uso.
+- Próxima fase: parametrizar tributação, municípios e sequências de DPS,
+  assinatura apenas com certificado autorizado, validação de regras de
+  negócio e integração explícita com o ambiente de homologação. Não enviar
+  a prévia de teste a nenhum provedor.

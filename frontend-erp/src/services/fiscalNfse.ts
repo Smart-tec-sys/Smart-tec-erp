@@ -132,3 +132,59 @@ export async function getFiscalServiceProfile(serviceId: number, companyId: numb
 }
 export const searchNfseCatalog = (search: string, companyId: number) =>
   nfseProfileRequest<NfseCatalog>(`catalogo?busca=${encodeURIComponent(search)}`, companyId)
+
+export type NfseDpsPreview = {
+  empresa_id: number
+  pedido_id: number
+  referencia_preparacao: string
+  status: 'ESTRUTURA_VALIDADA'
+  leiaute: '1.02'
+  ambiente: 'DESENVOLVIMENTO'
+  total_servicos: string
+  xml_sha256: string
+  esquema_validado: true
+  numero_reservado: null
+  assinado: false
+  persistido: false
+  transmitido: false
+  apto_transmissao: false
+  pendencias_fiscais: string[]
+  aviso: string
+}
+
+export async function validateNfseDps(
+  saleId: number, companyId: number, review: NfseReview, expectedTotal: string,
+): Promise<NfseDpsPreview> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(saleId) || saleId <= 0 ||
+      !Number.isSafeInteger(companyId) || companyId <= 0 ||
+      Number(headers['X-Empresa-ID']) !== companyId) {
+    throw new Error('Empresa ou venda incompatível. Reabra a preparação da NFS-e.')
+  }
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/vendas/${saleId}/nfse/dps-previa`, {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ revisao: review, confirmacao_cenario: true }),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) {
+    throw new Error('A empresa ativa mudou. Reabra a preparação da NFS-e.')
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string' ? error.detail : 'Não foi possível validar a DPS de teste.')
+  }
+  const dps = await response.json() as NfseDpsPreview
+  if (dps.empresa_id !== companyId || dps.pedido_id !== saleId ||
+      dps.referencia_preparacao !== review.referencia_preparacao ||
+      dps.status !== 'ESTRUTURA_VALIDADA' || dps.leiaute !== '1.02' ||
+      dps.ambiente !== 'DESENVOLVIMENTO' || dps.esquema_validado !== true ||
+      dps.numero_reservado !== null || dps.assinado !== false || dps.persistido !== false ||
+      dps.transmitido !== false || dps.apto_transmissao !== false ||
+      !/^[a-f0-9]{64}$/.test(dps.xml_sha256) ||
+      !Number.isFinite(Number(dps.total_servicos)) ||
+      Number(dps.total_servicos) !== Number(expectedTotal) ||
+      !Array.isArray(dps.pendencias_fiscais) || !dps.pendencias_fiscais.every(p => typeof p === 'string')) {
+    throw new Error('Resposta incompatível com a validação local da DPS.')
+  }
+  return dps
+}
