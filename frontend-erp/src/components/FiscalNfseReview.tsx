@@ -22,6 +22,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const [changed, setChanged] = useState(false)
   const [municipality, setMunicipality] = useState('')
   const prep = data.preparacao
+  const classification = data.classificacao
+  const hasProfile = classification?.estado === 'CONFIRMADO' 
   const description = prep.itens.map(item => item.descricao || '').filter(Boolean).join('\n')
   const reviewed = !!data.revisao && !changed
   return <div className="sale-fiscal-flow">
@@ -49,6 +51,14 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
     {!!data.pendencias_cadastrais.length && <section className="sale-fiscal-stage sale-fiscal-pending" role="alert">
       <h4>Pendências para a revisão</h4>
       <ul>{data.pendencias_cadastrais.map((p, i) => <li key={p.codigo + p.campo + i}>{p.mensagem}</li>)}</ul>
+    </section>}
+    {classification && <section className="sale-fiscal-stage">
+      <h4>Classificação fiscal</h4>
+      {hasProfile ? <p><strong>{classification.codigo_tributacao_nacional}</strong> · {classification.descricao_tributacao}</p>
+        : classification.estado === 'DIVERGENTE' ? <p>Os serviços precisam ser separados por classificação.</p>
+        : <p>Classificação ainda não confirmada para todos os serviços. Configure em Serviços → NFS-e. A revisão manual é apenas consultiva.</p>}
+      {!!classification.perfis.some(p => p.estado !== 'CONFIRMADO') &&
+        <small>Conferir: {classification.perfis.filter(p => p.estado !== 'CONFIRMADO').map(p => p.descricao_servico).join(', ')}</small>}
     </section>}
     {data.pode_revisar && <form className="sale-fiscal-note" onChange={() => { setChanged(true); setError('') }} onSubmit={async e => {
       e.preventDefault()
@@ -85,7 +95,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
             setMunicipality(data.prestador.municipio_codigo_ibge!); setChanged(true); setError('')
           }}>Usar {data.prestador.cidade || 'município do prestador'}{data.prestador.uf ? '/' + data.prestador.uf : ''}</button>}
         </div>
-        <label>Código de tributação nacional<input name="codigo_tributacao_nacional" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>
+        <label>Código de tributação nacional<input name="codigo_tributacao_nacional" defaultValue={hasProfile ? classification.codigo_tributacao_nacional || "" : ""} readOnly={hasProfile} inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>
         <label>Retenção do ISS<select name="retencao_iss" required defaultValue="">
           <option value="" disabled>Selecione após conferência</option><option value="NAO_RETIDO">Não retido</option><option value="RETIDO">Retido</option>
         </select></label>
@@ -93,13 +103,13 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
         <details className="sale-fiscal-disclosure">
           <summary>Outros códigos (se aplicáveis)</summary>
           <label>Código de tributação municipal<input name="codigo_tributacao_municipal" inputMode="numeric" pattern="[0-9]{3}" maxLength={3} /></label>
-          <label>Código NBS<input name="codigo_nbs" inputMode="numeric" pattern="[0-9]{9}" maxLength={9} /></label>
+          <label>Código NBS<input name="codigo_nbs" defaultValue={hasProfile ? classification.codigo_nbs || "" : ""} readOnly={hasProfile} inputMode="numeric" pattern="[0-9]{9}" maxLength={9} /></label>
         </details>
         <label><input type="checkbox" name="confirmacao" required />Confirmo que os serviços desta prévia pertencem à mesma classificação fiscal e que conferi o código e a retenção.</label>
         <small>Se houver serviços de classificações diferentes, será necessário separá-los antes da emissão.</small>
       </fieldset>
       {error && <p className="api-message error" role="alert">{error}</p>}
-      {reviewed && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
+      {reviewed && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos, catálogo de códigos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
       <button className="sale-fiscal-primary" type="submit" disabled={busy}>{busy ? 'Conferindo…' : reviewed ? 'Conferir novamente' : 'Conferir revisão'}</button>
     </form>}
     <p className="sale-fiscal-notice">{data.aviso} A integração de emissão ainda não está habilitada. Ao fechar, a revisão não será gravada.</p>

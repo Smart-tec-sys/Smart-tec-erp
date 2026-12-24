@@ -428,11 +428,11 @@ def configurar_nfse_teste(fiscal):
 
 
 def dados_revisao_nfse(data):
-    # Códigos exclusivamente sintéticos, não representam enquadramento fiscal.
+    # Código existente no catálogo, escolhido apenas para o ensaio sem enquadramento fiscal.
     return {
         "referencia_preparacao": data["preparacao"]["referencia_preparacao"],
         "competencia": "2026-12-24", "municipio_prestacao": "3550308",
-        "codigo_tributacao_nacional": "999999",
+        "codigo_tributacao_nacional": "010101",
         "codigo_tributacao_municipal": None, "codigo_nbs": None,
         "discriminacao": "Serviço de ensaio", "retencao_iss": "NAO_RETIDO",
         "confirmacao_mesma_classificacao": True,
@@ -570,3 +570,135 @@ def test_nfse_bloqueia_documentos_locais_existentes(fiscal, tipo, espera_conflit
     registro.status = "CANCELADO"
     db.commit()
     assert client.get(path).json()["pode_revisar"]
+
+
+def instalar_perfis_nfse(fiscal, papel="ADMIN"):
+    from app.models.empresa_usuario import EmpresaUsuarioDB
+    from app.models.fiscal_servico import FiscalServicoDB
+    from app.models.usuario import UsuarioDB
+    db, _, _, _, client = fiscal
+    Base.metadata.create_all(db.bind, tables=[UsuarioDB.__table__, EmpresaUsuarioDB.__table__, FiscalServicoDB.__table__])
+    db.add_all([
+        UsuarioDB(id=1, nome="Ensaio", email="ensaio@example.invalid"),
+        EmpresaUsuarioDB(empresa_id=1, usuario_id=1, papel=papel, ativo=True),
+    ])
+    db.commit()
+    return client
+
+
+def perfil_payload(perfil, codigo="010101", nbs=None):
+    return {"referencia": perfil["referencia"], "codigo_tributacao_nacional": codigo,
+            "codigo_nbs": nbs, "confirmacao_responsavel": True}
+
+
+def test_nfse_catalogo_oficial_busca_e_sem_classificacao_automatica(fiscal):
+    from app.services.fiscal_servicos_nfse import NACIONAL, NBS, CATALOGO
+    client = instalar_perfis_nfse(fiscal)
+    assert len(NACIONAL) == 338 and len(NBS) == 917
+    assert CATALOGO["versao"] == "1.01-20260122"
+    response = client.get("/fiscal/nfse/catalogo?busca=01.01")
+    assert response.status_code == 200
+    assert response.json()["resultados"][0]["codigo"] == "010101"
+    assert client.get("/fiscal/nfse/catalogo?busca=manutencao").json()["total"] > 0
+    profile = client.get("/fiscal/nfse/servicos/1").json()
+    assert profile["estado"] == "NAO_CONFIGURADO"
+    assert profile["codigo_tributacao_nacional"] is None
+    assert client.get("/fiscal/nfse/servicos/1").headers["cache-control"] == "no-store"
+
+
+def test_nfse_perfil_confirmado_reutiliza_e_bloqueia_revisao_desatualizada(fiscal):
+    from app.services.fiscal_servicos_nfse import NBS
+    configurar_nfse_teste(fiscal)
+    client = instalar_perfis_nfse(fiscal)
+    db, venda, _, _, _ = fiscal
+    path = "/fiscal/nfse/servicos/1"
+    sale_path = "/fiscal/vendas/1/nfse/preparacao"
+    before = client.get(sale_path).json()
+    assert before["classificacao"]["estado"] == "PENDENTE"
+    profile = client.get(path).json()
+    code_nbs = sorted(NBS)[0]
+    saved = client.put(path, json=perfil_payload(profile, nbs=code_nbs))
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == client.get(path).json()
+    assert saved.json()["estado"] == "CONFIRMADO"
+    assert client.put(path, json=perfil_payload(profile)).status_code == 409
+    after = client.get(sale_path).json()
+    assert after["classificacao"]["estado"] == "CONFIRMADO"
+    assert after["classificacao"]["codigo_tributacao_nacional"] == "010101"
+    assert after["classificacao"]["codigo_nbs"] == code_nbs
+    assert after["revisao"] is None
+    assert client.post(sale_path, json=dados_revisao_nfse(before)).status_code == 409
+    payload = dados_revisao_nfse(after)
+    assert client.post(sale_path, json=payload).status_code == 409  # divergiu NBS
+    payload["codigo_nbs"] = code_nbs
+    assert client.post(sale_path, json=payload).status_code == 200
+    assert client.post(sale_path, json={**payload, "codigo_tributacao_nacional": "010201"}).status_code == 409
+    assert venda.total_final == 140 and venda.itens[1].subtotal == 50
+    # Preço não invalida tributação; alteração de descrição exige nova conferência.
+    db.get(ServicoDB, 1).preco_venda = 80
+    db.commit()
+    assert client.get(path).json()["estado"] == "CONFIRMADO"
+    db.get(ServicoDB, 1).descricao = "Outro serviço"
+    db.commit()
+    assert client.get(path).json()["estado"] == "REVISAR"
+    assert client.get(sale_path).json()["classificacao"]["estado"] == "PENDENTE"
+    assert client.post(sale_path, json=payload).status_code == 409
+
+
+def test_nfse_perfil_rejeita_codigo_inexistente_e_confirmacao_ausente(fiscal):
+    client = instalar_perfis_nfse(fiscal)
+    path = "/fiscal/nfse/servicos/1"
+    profile = client.get(path).json()
+    for data, status in [
+        (perfil_payload(profile, "999999"), 409),
+        (perfil_payload(profile, nbs="999999999"), 409),
+        ({**perfil_payload(profile), "confirmacao_responsavel": False}, 422),
+        ({**perfil_payload(profile), "empresa_id": 2}, 422),
+    ]:
+        assert client.put(path, json=data).status_code == status
+    assert client.get(path).json()["estado"] == "NAO_CONFIGURADO"
+
+
+def test_nfse_perfil_isolamento_e_permissao(fiscal):
+    client = instalar_perfis_nfse(fiscal, papel="USUARIO")
+    db, _, _, api, _ = fiscal
+    path = "/fiscal/nfse/servicos/1"
+    profile = client.get(path).json()
+    assert client.put(path, json=perfil_payload(profile)).status_code == 403
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=1)
+    assert client.get(path).status_code == 404
+    assert client.put(path, json=perfil_payload(profile)).status_code == 403
+    api.dependency_overrides[get_current_tenant] = lambda: LEGACY_UNSCOPED
+    assert client.get("/fiscal/nfse/catalogo?busca=manutencao").status_code == 403
+
+
+def test_nfse_perfis_divergentes_na_mesma_venda_bloqueiam_revisao(fiscal):
+    configurar_nfse_teste(fiscal)
+    client = instalar_perfis_nfse(fiscal)
+    db, venda, _, _, _ = fiscal
+    db.add(ServicoDB(id=2, empresa_id=1, codigo="S2", descricao="Outro serviço sintético",
+                    categoria="Outros", unidade="UN", custo=1, preco_venda=20))
+    db.flush()
+    venda.itens.append(PedidoItemDB(id=3, empresa_id=1, tipo_item="SERVICO", servico_id=2,
+        descricao="Outro serviço", unidade="UN", quantidade=1, preco_unitario=20, desconto=0, subtotal=20))
+    venda.total = 170
+    venda.total_final = 160
+    db.commit()
+    for i, code in [(1, "010101"), (2, "010201")]:
+        path = f"/fiscal/nfse/servicos/{i}"
+        assert client.put(path, json=perfil_payload(client.get(path).json(), code)).status_code == 200
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    data = client.get(path).json()
+    assert data["classificacao"]["estado"] == "DIVERGENTE"
+    assert data["classificacao"]["codigo_tributacao_nacional"] is None
+    assert not data["pode_revisar"]
+    assert client.post(path, json=dados_revisao_nfse(data)).status_code == 409
+
+
+def test_nfse_sem_migracao_nao_simula_perfil_confirmado(fiscal):
+    configurar_nfse_teste(fiscal)
+    client = fiscal[-1]
+    assert client.get("/fiscal/nfse/servicos/1").status_code == 503
+    data = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    assert data["classificacao"]["estado"] == "INDISPONIVEL"
+    assert data["classificacao"]["codigo_tributacao_nacional"] is None

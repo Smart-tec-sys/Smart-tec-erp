@@ -28,6 +28,7 @@ export type NfsePreparation = {
   provedor_alvo: 'EMISSOR_NACIONAL' | null
   leiaute_alvo: '1.02' | null
   pendencias_cadastrais: FiscalPreparation['pendencias']
+  classificacao: NfseClassification
   revisao: NfseReview | null
   pode_revisar: boolean
   ambiente: 'DESENVOLVIMENTO'
@@ -78,3 +79,56 @@ export async function prepareNfse(saleId: number, review?: NfseReview, expectedC
   }
   return data
 }
+
+export type FiscalServiceProfile = {
+  empresa_id: number
+  servico_id: number
+  descricao_servico: string
+  estado: 'NAO_CONFIGURADO' | 'CONFIRMADO' | 'REVISAR'
+  codigo_tributacao_nacional: string | null
+  descricao_tributacao: string | null
+  codigo_nbs: string | null
+  versao_catalogo: string
+  referencia: string
+}
+export type NfseClassification = {
+  estado: 'INDISPONIVEL' | 'PENDENTE' | 'DIVERGENTE' | 'CONFIRMADO'
+  perfis: (FiscalServiceProfile & { item_id: number })[]
+  codigo_tributacao_nacional: string | null
+  codigo_nbs: string | null
+  descricao_tributacao: string | null
+}
+export type NfseCatalog = {
+  versao: string
+  fonte: string
+  resultados: { codigo: string; descricao: string }[]
+  total: number
+}
+type FiscalServiceInput = {
+  referencia: string
+  codigo_tributacao_nacional: string
+  codigo_nbs: string | null
+  confirmacao_responsavel: true
+}
+async function nfseProfileRequest<T>(path: string, companyId: number, payload?: FiscalServiceInput): Promise<T> {
+  const headers = await getApiAuthHeaders()
+  if (companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou. Reabra o cadastro.')
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/nfse/${path}`, {
+    method: payload ? 'PUT' : 'GET', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou. Reabra o cadastro.')
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'Não foi possível consultar ou salvar a classificação fiscal.')
+  }
+  return await response.json() as T
+}
+export async function getFiscalServiceProfile(serviceId: number, companyId: number, payload?: FiscalServiceInput) {
+  const profile = await nfseProfileRequest<FiscalServiceProfile>(`servicos/${serviceId}`, companyId, payload)
+  if (profile.empresa_id !== companyId || profile.servico_id !== serviceId) throw new Error('Perfil incompatível com o serviço e empresa ativos.')
+  return profile
+}
+export const searchNfseCatalog = (search: string, companyId: number) =>
+  nfseProfileRequest<NfseCatalog>(`catalogo?busca=${encodeURIComponent(search)}`, companyId)

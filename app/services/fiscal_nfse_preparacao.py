@@ -11,7 +11,7 @@ from app.models.cliente import ClienteDB
 from app.models.fiscal import DocumentoFiscalDB
 from app.models.pedido import PedidoDB
 from app.schemas.fiscal_nfse import ParteNfse, PreparacaoNfse, RevisaoNfseInput
-from app.services import fiscal_service
+from app.services import fiscal_service, fiscal_servicos_nfse
 from app.services.fiscal_nfe_preparacao import _valid_document
 
 # Pendências da integração e da revisão oficial são mantidas na preparação
@@ -33,6 +33,10 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
         base = fiscal_service.preparar_venda(db, pedido_id, "NFSE", tenant)
         if base.empresa_id != empresa_id or base.pedido_id != pedido_id:
             raise PermissionError("Preparação incompatível com a venda e empresa ativas.")
+        classificacao = fiscal_servicos_nfse.classificacao_venda(db, empresa_id, base.itens)
+        base.referencia_preparacao = fiscal_servicos_nfse._hash([
+            base.referencia_preparacao, classificacao, fiscal_servicos_nfse.CATALOGO["sha256"],
+        ])
         if revisao and revisao.referencia_preparacao != base.referencia_preparacao:
             raise ValueError("A venda ou os cadastros fiscais mudaram. Reabra a preparação da NFS-e.")
 
@@ -115,14 +119,25 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
             pendencia("PROVEDOR_PENDENTE", "prestador.regime_tributario",
                       "O provedor deste regime precisa ser conferido antes de continuar.")
 
+        if classificacao["estado"] == "DIVERGENTE":
+            pendencia("CLASSIFICACOES_DIVERGENTES", "itens", "Os serviços têm classificações confirmadas diferentes. Separe-os antes de continuar.")
         pode_revisar = bool(base.itens and tomador and not pendencias)
         if revisao and not pode_revisar:
             raise ValueError("Resolva as pendências cadastrais da NFS-e antes de conferir a revisão.")
+        if revisao:
+            fiscal_servicos_nfse.validar_codigos(revisao.codigo_tributacao_nacional, revisao.codigo_nbs)
+            # Não trocar por outro código um perfil confirmado na preparação.
+            for perfil in classificacao["perfis"]:
+                if perfil["estado"] == "CONFIRMADO" and (
+                    perfil["codigo_tributacao_nacional"] != revisao.codigo_tributacao_nacional
+                    or perfil["codigo_nbs"] != revisao.codigo_nbs
+                ):
+                    raise ValueError("A classificação informada difere do perfil confirmado. Confira o cadastro fiscal ou separe os serviços.")
         return PreparacaoNfse(
             preparacao=base, prestador=prestador, tomador=tomador,
             regime_tributario=cfg.regime_tributario,
             provedor_alvo="EMISSOR_NACIONAL" if nacional else None,
             leiaute_alvo="1.02" if nacional else None,
             pendencias_cadastrais=pendencias, pode_revisar=pode_revisar,
-            revisao=revisao,
+            classificacao=classificacao, revisao=revisao,
         )

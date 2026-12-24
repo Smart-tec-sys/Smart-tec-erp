@@ -33,6 +33,37 @@ class RevisaoNfseInput(DadosFiscais):
     confirmacao_mesma_classificacao: Literal[True]
 
 
+class PerfilServicoInput(DadosFiscais):
+    referencia: str = Field(pattern=r"^[a-f0-9]{64}$")
+    codigo_tributacao_nacional: str = Field(pattern=r"^[0-9]{6}$")
+    codigo_nbs: str | None = Field(default=None, pattern=r"^[0-9]{9}$")
+    confirmacao_responsavel: Literal[True]
+
+
+class PerfilServicoNfse(DadosFiscais):
+    empresa_id: int
+    servico_id: int
+    descricao_servico: str
+    estado: Literal["NAO_CONFIGURADO", "CONFIRMADO", "REVISAR"]
+    codigo_tributacao_nacional: str | None = None
+    descricao_tributacao: str | None = None
+    codigo_nbs: str | None = None
+    versao_catalogo: str
+    referencia: str
+
+
+class PerfilItemNfse(PerfilServicoNfse):
+    item_id: int
+
+
+class ClassificacaoVendaNfse(DadosFiscais):
+    estado: Literal["INDISPONIVEL", "PENDENTE", "DIVERGENTE", "CONFIRMADO"]
+    perfis: list[PerfilItemNfse]
+    codigo_tributacao_nacional: str | None = None
+    codigo_nbs: str | None = None
+    descricao_tributacao: str | None = None
+
+
 class PreparacaoNfse(DadosFiscais):
     tipo_documento: Literal["NFSE"] = "NFSE"
     preparacao: PreparacaoFiscal
@@ -42,6 +73,7 @@ class PreparacaoNfse(DadosFiscais):
     provedor_alvo: Literal["EMISSOR_NACIONAL"] | None = None
     leiaute_alvo: Literal["1.02"] | None = None
     pendencias_cadastrais: list[PendenciaFiscal]
+    classificacao: ClassificacaoVendaNfse
     revisao: RevisaoNfseInput | None = None
     pode_revisar: bool
     ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
@@ -50,6 +82,6 @@ class PreparacaoNfse(DadosFiscais):
     transmitido: Literal[False] = False
     aviso: str = (
         "Prévia sem valor fiscal. A revisão verifica apenas dados locais e formatos; "
-        "não valida códigos, incidência, retenções, alíquotas ou IBS/CBS nas tabelas oficiais. "
+        "confere existência dos códigos nacional/NBS no catálogo disponibilizado, mas não valida enquadramento, incidência, código municipal, retenções, alíquotas ou IBS/CBS. "
         "Não gera DPS, número, XML ou NFS-e."
     )

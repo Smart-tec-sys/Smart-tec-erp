@@ -25,6 +25,7 @@ const data = {
     itens_fora_escopo:[1], itens_fora_escopo_detalhes:[], pendencias:[], limites:[] },
   prestador:party, tomador:{...party,nome:'Cliente de ensaio'}, regime_tributario:'SIMPLES_NACIONAL',
   provedor_alvo:'EMISSOR_NACIONAL', leiaute_alvo:'1.02', pendencias_cadastrais:[], revisao:null, pode_revisar:true,
+  classificacao:{estado:'PENDENTE',perfis:[],codigo_tributacao_nacional:null,codigo_nbs:null,descricao_tributacao:null},
   aviso:'Prévia sem valor fiscal. Não gera DPS, XML ou NFS-e.',
 }
 let server,browser
@@ -34,7 +35,7 @@ try {
   server=await createServer({server:{host:'127.0.0.1',port:4177,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [label,width,height,scenario] of [['desktop',1280,900,'ok'],['mobile',390,844,'ok'],['pendencia',390,844,'blocked'],['tenant-incorreto',390,844,'tenant']]){
+  for(const [label,width,height,scenario] of [['desktop',1280,900,'ok'],['mobile',390,844,'ok'],['pendencia',390,844,'blocked'],['tenant-incorreto',390,844,'tenant'],['perfil-recuperado',390,844,'profile'],['perfis-divergentes',390,844,'divergent']]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     const calls=[],errors=[],unexpected=[]
     page.on('pageerror',e=>errors.push(e.message))
@@ -48,11 +49,13 @@ try {
       if(req.method()==='GET'){
         if(scenario==='blocked')return route.fulfill({json:{...data,pode_revisar:false,pendencias_cadastrais:[{codigo:'SEM_ITENS_COMPATIVEIS',campo:'itens',mensagem:'Não há itens compatíveis.'}],preparacao:{...data.preparacao,itens:[],total_comercial_itens_selecionados:'0.00'}}})
         if(scenario==='tenant')return route.fulfill({json:{...data,preparacao:{...data.preparacao,empresa_id:2}}})
+        if(scenario==='profile')return route.fulfill({json:{...data,classificacao:{estado:'CONFIRMADO',perfis:[],codigo_tributacao_nacional:'010101',codigo_nbs:'101011100',descricao_tributacao:'Classificação de ensaio'}}})
+        if(scenario==='divergent')return route.fulfill({json:{...data,pode_revisar:false,classificacao:{estado:'DIVERGENTE',perfis:[],codigo_tributacao_nacional:null,codigo_nbs:null,descricao_tributacao:null},pendencias_cadastrais:[{codigo:'CLASSIFICACOES_DIVERGENTES',campo:'itens',mensagem:'Separe os serviços antes de continuar.'}]}})
         return route.fulfill({json:data})
       }
       assert.equal(req.method(),'POST')
       const payload=req.postDataJSON()
-      assert.deepEqual(payload,{referencia_preparacao:ref,competencia:'2026-12-24',municipio_prestacao:'3550308',codigo_tributacao_nacional:'999999',codigo_tributacao_municipal:null,codigo_nbs:null,discriminacao:'Manutenção de ensaio',retencao_iss:'NAO_RETIDO',confirmacao_mesma_classificacao:true})
+      assert.deepEqual(payload,{referencia_preparacao:ref,competencia:'2026-12-24',municipio_prestacao:'3550308',codigo_tributacao_nacional:'010101',codigo_tributacao_municipal:null,codigo_nbs:null,discriminacao:'Manutenção de ensaio',retencao_iss:'NAO_RETIDO',confirmacao_mesma_classificacao:true})
       return route.fulfill({json:{...data,revisao:payload}})
     })
     try{
@@ -65,7 +68,16 @@ try {
         await dialog.getByText('Prestador de ensaio',{exact:true}).waitFor()
         assert.equal(await dialog.getByText('Venda VEN-ENSAIO',{exact:true}).count(),1)
         assert.equal(await dialog.getByRole('button',{name:'Emitir NFS-e',exact:true}).count(),0)
-        if(scenario==='blocked'){
+        if(scenario==='profile'){
+          assert.equal(await dialog.locator('input[name="codigo_tributacao_nacional"]').inputValue(),'010101')
+          assert.equal(await dialog.locator('input[name="codigo_tributacao_nacional"]').getAttribute('readonly'),'')
+          assert.equal(await dialog.locator('input[name="codigo_nbs"]').inputValue(),'101011100')
+          assert.equal(await dialog.locator('select[name="retencao_iss"]').inputValue(),'')
+          assert.equal(await dialog.locator('input[name="competencia"]').inputValue(),'')
+        }else if(scenario==='divergent'){
+          await dialog.getByText('Separe os serviços antes de continuar.').waitFor()
+          assert.equal(await dialog.getByRole('button',{name:'Conferir revisão'}).count(),0)
+        }else if(scenario==='blocked'){
           await dialog.getByText('Não há itens compatíveis.').waitFor()
           assert.equal(await dialog.getByRole('button',{name:'Conferir revisão'}).count(),0)
         }else{
@@ -74,13 +86,13 @@ try {
           assert.equal(await dialog.locator('input[name="competencia"]').inputValue(),'')
           await dialog.locator('input[name="competencia"]').fill('2026-12-24')
           await dialog.getByRole('button',{name:'Usar São Paulo/SP'}).click()
-          await dialog.locator('input[name="codigo_tributacao_nacional"]').fill('999999')
+          await dialog.locator('input[name="codigo_tributacao_nacional"]').fill('010101')
           await dialog.locator('select[name="retencao_iss"]').selectOption('NAO_RETIDO')
           await dialog.locator('input[name="confirmacao"]').check()
           await dialog.getByRole('button',{name:'Conferir revisão',exact:true}).click()
-          await dialog.getByText('Revisão local conferida quanto aos formatos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.').waitFor()
+          await dialog.getByText('Revisão local conferida quanto aos formatos, catálogo de códigos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.').waitFor()
           assert.equal(await dialog.getByRole('button',{name:'Conferir novamente'}).count(),1)
-          await dialog.locator('input[name="codigo_tributacao_nacional"]').fill('999998')
+          await dialog.locator('input[name="codigo_tributacao_nacional"]').fill('010201')
           assert.equal(await dialog.getByRole('button',{name:'Conferir revisão',exact:true}).count(),1)
           const layout=await dialog.evaluate(el=>({dialog:el.clientWidth,scroll:el.scrollWidth,page:document.documentElement.clientWidth,rect:el.getBoundingClientRect().width}))
           assert(layout.scroll<=layout.dialog+2,JSON.stringify(layout))
