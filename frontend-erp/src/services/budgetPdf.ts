@@ -20,7 +20,9 @@ async function fetchLogo(url:URL):Promise<Blob>{
  try{
   return await Promise.race([
    (async()=>{
-    const response=await fetch(url,{method:'GET',mode:'cors',credentials:'omit',...(controller?{signal:controller.signal}:{})})
+    // A <img> da tela pode ter armazenado a resposta pública sem os
+    // cabeçalhos CORS. O PDF precisa de uma resposta legível pelo JS.
+    const response=await fetch(url,{method:'GET',mode:'cors',credentials:'omit',cache:'no-store',...(controller?{signal:controller.signal}:{})})
     if(!response.ok)throw new Error(`Logo indisponível (HTTP ${response.status}).`)
     return await response.blob()
    })(),
@@ -63,6 +65,9 @@ async function decodeLogoWithImage(blob:Blob):Promise<string>{
 export async function loadCompanyLogo(path:string,apiUrl:string):Promise<string>{
  const url=new URL(path,apiUrl)
  if(!['http:','https:'].includes(url.protocol))throw new Error('Endereço de logo inválido.')
+ // Separar a URL do PDF da URL exibida em Configurações/sidebar, mesmo
+ // diante de caches intermediários. Não modificar URLs externas/assinadas.
+ if(url.origin===new URL(apiUrl).origin&&url.pathname.startsWith('/media/')&&!url.search)url.searchParams.set('pdf-logo','1')
  const blob=await fetchLogo(url)
  if(!['image/png','image/jpeg','image/webp'].includes(blob.type)||blob.size===0||blob.size>5*1024*1024)throw new Error('Logo inválida.')
  // O caminho existente permanece disponível em desktop. Se a API não
