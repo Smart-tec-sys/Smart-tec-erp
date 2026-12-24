@@ -144,4 +144,8 @@ export async function prepareSavedSalePdf(
 export async function downloadDirectSalePdf(id: number) {
   const result = await prepareSavedSalePdf(id, 'direct')
   downloadBudgetPdf(result.blob, result.filename)
+  // O atalho da lista/compartilhamento também precisa informar quando a
+  // logo cadastrada ficou indisponível, como ocorre na prévia e no orçamento.
+  const logoWarning = result.warnings.find(warning => warning.startsWith('A logo da empresa não pôde ser carregada'))
+  if (logoWarning) window.alert(logoWarning)
 }

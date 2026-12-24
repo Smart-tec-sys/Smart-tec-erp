@@ -11,30 +11,71 @@ export async function generateBudgetPdf(budget:ApiBudget,mode:BudgetPdfMode,cont
  if(blob.type!=='application/pdf'||blob.size===0)throw new Error('Não foi possível gerar um PDF válido.')
  return blob
 }
-async function loadCompanyLogo(path:string,apiUrl:string):Promise<string>{
+// O PDF precisa receber os bytes da logo (PNG incorporado), não uma URL remota.
+// Safari/iOS e alguns WebViews Android não implementam AbortSignal.timeout
+// ou não conseguem decodificar certos arquivos via createImageBitmap.
+async function fetchLogo(url:URL):Promise<Blob>{
+ const controller=typeof AbortController==='function'?new AbortController():undefined
+ let timer:ReturnType<typeof setTimeout>|undefined
+ try{
+  return await Promise.race([
+   (async()=>{
+    const response=await fetch(url,{method:'GET',mode:'cors',credentials:'omit',...(controller?{signal:controller.signal}:{})})
+    if(!response.ok)throw new Error(`Logo indisponível (HTTP ${response.status}).`)
+    return await response.blob()
+   })(),
+   new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller?.abort();reject(new Error('Tempo limite ao carregar a logo.'))},20000)})
+  ])
+ }finally{if(timer!==undefined)clearTimeout(timer)}
+}
+function normalizeLogo(source:CanvasImageSource,width:number,height:number):string{
+ if(!width||!height||width*height>25000000)throw new Error('Dimensões da logo inválidas.')
+ const scale=Math.min(1,800/Math.max(width,height))
+ const canvas=document.createElement('canvas')
+ canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale))
+ const context=canvas.getContext('2d')
+ if(!context)throw new Error('Não foi possível preparar a logo.')
+ context.drawImage(source,0,0,canvas.width,canvas.height)
+ const png=canvas.toDataURL('image/png')
+ if(!png.startsWith('data:image/png;base64,')||png.length<30)throw new Error('Não foi possível incorporar a logo.')
+ return png
+}
+async function decodeLogoWithImage(blob:Blob):Promise<string>{
+ const objectUrl=URL.createObjectURL(blob)
+ let image:HTMLImageElement|undefined
+ let timer:ReturnType<typeof setTimeout>|undefined
+ try{
+  image=document.createElement('img')
+  const loaded=image
+  await new Promise<void>((resolve,reject)=>{
+   loaded.onload=()=>resolve()
+   loaded.onerror=()=>reject(new Error('Não foi possível decodificar a logo.'))
+   timer=setTimeout(()=>reject(new Error('Tempo limite ao decodificar a logo.')),10000)
+   loaded.src=objectUrl
+  })
+  return normalizeLogo(loaded,loaded.naturalWidth,loaded.naturalHeight)
+ }finally{
+  if(timer!==undefined)clearTimeout(timer)
+  if(image){image.onload=null;image.onerror=null;image.removeAttribute('src')}
+  URL.revokeObjectURL(objectUrl)
+ }
+}
+export async function loadCompanyLogo(path:string,apiUrl:string):Promise<string>{
  const url=new URL(path,apiUrl)
  if(!['http:','https:'].includes(url.protocol))throw new Error('Endereço de logo inválido.')
- const response = await fetch(url, {
-  method: 'GET',
-  mode: 'cors',
-  signal: AbortSignal.timeout(10000),
-  credentials: 'omit'
-})
- if(!response.ok)throw new Error(`Logo indisponível (HTTP ${response.status}).`)
- const blob=await response.blob()
+ const blob=await fetchLogo(url)
  if(!['image/png','image/jpeg','image/webp'].includes(blob.type)||blob.size===0||blob.size>5*1024*1024)throw new Error('Logo inválida.')
- // Decodificar antes do renderer; normalizar WebP e imagens para PNG.
- const bitmap=await createImageBitmap(blob)
- try{
-  if(!bitmap.width||!bitmap.height||bitmap.width*bitmap.height>25000000)throw new Error('Dimensões da logo inválidas.')
-  const scale=Math.min(1,800/Math.max(bitmap.width,bitmap.height))
-  const canvas=document.createElement('canvas')
-  canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale))
-  const context=canvas.getContext('2d')
-  if(!context)throw new Error('Não foi possível preparar a logo.')
-  context.drawImage(bitmap,0,0,canvas.width,canvas.height)
-  return canvas.toDataURL('image/png')
- }finally{bitmap.close()}
+ // O caminho existente permanece disponível em desktop. Se a API não
+ // existir ou falhar, decodificar a mesma imagem com o elemento HTML img.
+ if(typeof createImageBitmap==='function'){
+  let bitmap:ImageBitmap|undefined
+  try{
+   bitmap=await createImageBitmap(blob)
+   return normalizeLogo(bitmap,bitmap.width,bitmap.height)
+  }catch{/* fallback compatível com Safari/celular */}
+  finally{bitmap?.close?.()}
+ }
+ return await decodeLogoWithImage(blob)
 }
 export async function loadBudgetPdfContext(budget:ApiBudget,mode:BudgetPdfMode):Promise<BudgetPdfContext>{
  const api=await import('./api')

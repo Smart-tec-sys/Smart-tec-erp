@@ -43,7 +43,7 @@ registerHooks({
  const {finalItemPrices}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfVisibility.ts')))
  const {generateBudgetPdf,downloadBudgetPdf,loadBudgetPdfContext,prepareSavedBudgetPdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdf.ts')))
  const {BudgetPdfDocument}=await import(pathToFileURL(path.join(__dirname,'../src/components/budgetPdf/BudgetPdfDocument.tsx')))
- const {prepareSavedSalePdf,salePdfSource}=await import(pathToFileURL(path.join(__dirname,'../src/services/salePdf.ts')))
+ const {prepareSavedSalePdf,salePdfSource,downloadDirectSalePdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/salePdf.ts')))
 
  const item={tipo_item:'PRODUTO',descricao:'Persiana Screen 1% ECO IMPORTADA',material:'Screen sintético',observacao_item:'Sala de estar',largura:2.5,altura:1.7,quantidade:2,unidade:'M²',preco_unitario:321.45,desconto:12.34,subtotal:987.65,cor:'Cinza',dados_tecnicos:{secret:'NAO EXPOR SIMULACAO'}}
  const budget={id:1004,numero:'1004',cliente_id:null,parceiro_id:1,vendedor_id:10,representante_id:3,cliente_final_nome:'Cliente Final Teste',cliente_final_documento:'Documento de teste',cliente_final_telefone:'Telefone de teste',cliente_final_email:'cliente@example.invalid',cliente_final_endereco:'Endereço de teste',criado_em:'2026-10-07T12:00:00',validade:'2026-10-20',total:1234.56,desconto:23.45,total_final:1211.11,valor_parceiro:234.56,percentual_parceiro:19.87,incluir_rt:true,tipo_rt:'PERCENTUAL',percentual_rt:4.56,valor_rt:67.89,incluir_taxa_bancaria:true,taxa_bancaria_percentual:3.21,valor_taxa_bancaria:45.67,total_cliente_final:1559.23,observacao:'Condições comerciais de teste. Instalação mediante agendamento.',observacao_interna:'SEGREDO INTERNO NÃO ENVIAR',itens:[item,{...item,tipo_item:'SERVICO',descricao:'Instalação',observacao_item:'Agendamento prévio',largura:0,altura:0,quantidade:1,unidade:'UN'}]}
@@ -419,7 +419,7 @@ registerHooks({
  const optional=await loadBudgetPdfContext(direct,'direct')
  assert.equal(optional.companyTradeName,undefined);assert.equal(optional.companyDocument,undefined);assert.equal(optional.companyLogo,undefined)
  mockCompany=completeCompany
- const originalFetch=global.fetch,originalBitmap=global.createImageBitmap,logoDocument=global.document
+ const originalFetch=global.fetch,originalBitmap=global.createImageBitmap,logoDocument=global.document,originalSignalTimeout=AbortSignal.timeout,originalCreateUrl=URL.createObjectURL,originalRevokeUrl=URL.revokeObjectURL
  try{
   mockCompany.logo_url='/media/empresas/empresa-1.png'
   global.fetch=async()=>({ok:false})
@@ -439,9 +439,34 @@ registerHooks({
   global.document={createElement:()=>({getContext:()=>({drawImage(){}}),toDataURL:()=>logo})}
   const withLogo=await loadBudgetPdfContext(direct,'direct')
   assert.equal(withLogo.companyLogo,logo);assert.ok(closed);assert.deepEqual(withLogo.warnings,[])
+  // Celular sem createImageBitmap e sem AbortSignal.timeout: o PNG
+  // normalizado deve ser incorporado de fato ao PDF, não só à projeção.
+  AbortSignal.timeout=undefined
+  let revoked=0, decoded=0, removed=0
+  URL.createObjectURL=()=>'blob:logo-teste'
+  URL.revokeObjectURL=url=>{assert.equal(url,'blob:logo-teste');revoked++}
+  global.document={createElement:tag=>tag==='img'?{
+    naturalWidth:10,naturalHeight:20,removeAttribute(name){assert.equal(name,'src');removed++},
+    set src(url){assert.equal(url,'blob:logo-teste');decoded++;queueMicrotask(()=>this.onload?.())}
+   }:{getContext:()=>({drawImage(){}}),toDataURL:()=>logo}}
+  global.createImageBitmap=undefined
+  const mobileContext=await loadBudgetPdfContext(direct,'direct')
+  assert.equal(mobileContext.companyLogo,logo);assert.deepEqual(mobileContext.warnings,[])
+  const mobilePdf=await generateBudgetPdf(direct,'direct',mobileContext)
+  assert.match(Buffer.from(await mobilePdf.arrayBuffer()).toString('latin1'),/\/Subtype\s*\/Image/)
+  const mobileSalePdf=await generateBudgetPdf(salePdfSource(saleFixture),'direct',{...mobileContext,documentKind:'sale'})
+  assert.match(Buffer.from(await mobileSalePdf.arrayBuffer()).toString('latin1'),/\/Subtype\s*\/Image/)
   global.createImageBitmap=async()=>{throw new Error('image decode failed')}
+  const mobileFallback=await loadBudgetPdfContext(direct,'direct')
+  assert.equal(mobileFallback.companyLogo,logo);assert.deepEqual(mobileFallback.warnings,[])
+  assert.equal(decoded,2);assert.equal(revoked,2);assert.equal(removed,2)
+  global.document={createElement:tag=>tag==='img'?{
+    removeAttribute(){},
+    set src(url){queueMicrotask(()=>this.onerror?.())}
+   }:{getContext:()=>({drawImage(){}}),toDataURL:()=>logo}}
   assert.equal((await loadBudgetPdfContext(direct,'direct')).warnings.length,1)
- }finally{global.fetch=originalFetch;global.createImageBitmap=originalBitmap;global.document=logoDocument;mockCompany.logo_url=null}
+  assert.equal(revoked,3)
+ }finally{global.fetch=originalFetch;global.createImageBitmap=originalBitmap;global.document=logoDocument;AbortSignal.timeout=originalSignalTimeout;URL.createObjectURL=originalCreateUrl;URL.revokeObjectURL=originalRevokeUrl;mockCompany.logo_url=null}
  queryFailure=true
  await assert.rejects(loadBudgetPdfContext(direct,'direct'),/carregar os dados/)
  await assert.rejects(prepareSavedBudgetPdf(1004,'direct'),/recarregar o orçamento/)
@@ -474,6 +499,19 @@ registerHooks({
  const savedSale=await prepareSavedSalePdf(27,'direct')
  assert.equal(savedSale.filename,'Venda-000027-Cliente.pdf');assert.equal(savedSale.blob.type,'application/pdf')
  assert.ok(!calls.includes('budget'));assert.ok(calls.includes('sale'))
+ // Atalho de venda: indisponibilidade da logo não deve passar silenciosamente.
+ const prevWindow=global.window,prevDocument=global.document,prevFetch=global.fetch,prevTimer=global.setTimeout,prevCreate=URL.createObjectURL
+ let logoAlert='',saleDownload=false
+ try{
+  mockCompany.logo_url='/media/empresas/empresa-1.png';global.fetch=async()=>({ok:false,status:404})
+  global.window={alert(message){logoAlert=message}}
+  global.document={createElement:()=>({click(){saleDownload=true},remove(){}}),body:{appendChild(){}}}
+  URL.createObjectURL=()=>'blob:pdf-venda-teste'
+  // Deixar o timer do fetch funcionar; não aguardar o timer de limpeza do download.
+  global.setTimeout=(fn,delay)=>delay===60000?1:prevTimer(fn,delay)
+  await downloadDirectSalePdf(27)
+  assert.ok(saleDownload);assert.match(logoAlert,/logo da empresa não pôde ser carregada/)
+ }finally{global.window=prevWindow;global.document=prevDocument;global.fetch=prevFetch;global.setTimeout=prevTimer;URL.createObjectURL=prevCreate;mockCompany.logo_url=null}
  mockSale={...saleFixture,empresa_id:2}
  await assert.rejects(prepareSavedSalePdf(27,'direct'),/Empresa ativa diferente/)
  queryFailure=true
