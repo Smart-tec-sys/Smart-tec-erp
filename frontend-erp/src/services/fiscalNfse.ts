@@ -29,6 +29,7 @@ export type NfsePreparation = {
   leiaute_alvo: '1.02' | null
   pendencias_cadastrais: FiscalPreparation['pendencias']
   classificacao: NfseClassification
+  parametros_nfse?: NfseParameters | null
   revisao: NfseReview | null
   pode_revisar: boolean
   ambiente: 'DESENVOLVIMENTO'
@@ -143,6 +144,9 @@ export type NfseDpsPreview = {
   total_servicos: string
   xml_sha256: string
   esquema_validado: true
+  parametros_recuperados: boolean
+  assinatura_laboratorio_verificada: boolean
+  pacote_api_laboratorio_validado: boolean
   numero_reservado: null
   assinado: false
   persistido: false
@@ -180,6 +184,9 @@ export async function validateNfseDps(
       dps.ambiente !== 'DESENVOLVIMENTO' || dps.esquema_validado !== true ||
       dps.numero_reservado !== null || dps.assinado !== false || dps.persistido !== false ||
       dps.transmitido !== false || dps.apto_transmissao !== false ||
+      typeof dps.parametros_recuperados !== 'boolean' ||
+      dps.assinatura_laboratorio_verificada !== dps.parametros_recuperados ||
+      dps.pacote_api_laboratorio_validado !== dps.parametros_recuperados ||
       !/^[a-f0-9]{64}$/.test(dps.xml_sha256) ||
       !Number.isFinite(Number(dps.total_servicos)) ||
       Number(dps.total_servicos) !== Number(expectedTotal) ||
@@ -187,4 +194,47 @@ export async function validateNfseDps(
     throw new Error('Resposta incompatível com a validação local da DPS.')
   }
   return dps
+}
+
+export type NfsePeriod = {
+  competencia: string
+  estado: 'CONFIRMADO' | 'REVISAR'
+  regime_tributario: 'SIMPLES_NACIONAL' | 'MEI'
+  percentual_total_tributos_sn: string | null
+}
+export type NfseParameters = {
+  empresa_id: number
+  regime_tributario: string | null
+  referencia: string
+  periodos: NfsePeriod[]
+  emissao_habilitada: false
+}
+type NfseParametersInput = {
+  referencia: string
+  competencia: string
+  percentual_total_tributos_sn: string | null
+  confirmacao_responsavel: true
+}
+
+export async function getNfseParameters(companyId: number, payload?: NfseParametersInput): Promise<NfseParameters> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(companyId) || companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId) {
+    throw new Error('Empresa ativa incompatível. Reabra as configurações fiscais.')
+  }
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/nfse/parametros`, {
+    method: payload ? 'PUT' : 'GET', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('A empresa ativa mudou.')
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'Não foi possível consultar ou salvar os parâmetros fiscais.')
+  }
+  const data = await response.json() as NfseParameters
+  if (data.empresa_id !== companyId || data.emissao_habilitada !== false ||
+      !/^[a-f0-9]{64}$/.test(data.referencia) || !Array.isArray(data.periodos)) {
+    throw new Error('Parâmetros fiscais incompatíveis com a empresa ativa.')
+  }
+  return data
 }

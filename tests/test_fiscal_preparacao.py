@@ -831,3 +831,100 @@ def test_dps_schema_indisponivel_nao_simula_validacao(fiscal):
         response = fiscal[-1].post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
     assert response.status_code == 503
     assert response.json() == {"detail": "Validação local da DPS indisponível."}
+
+
+def salvar_periodo_nfse_teste(client, competencia="2026-12", percentual="8.50"):
+    path = "/fiscal/nfse/parametros"
+    atual = client.get(path).json()
+    response = client.put(path, json={
+        "referencia": atual["referencia"], "competencia": competencia,
+        "percentual_total_tributos_sn": percentual, "confirmacao_responsavel": True,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_nfse_parametros_e_assinatura_lab_sem_a1_ou_rede(fiscal):
+    preparar_dps_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    periodo = salvar_periodo_nfse_teste(client)
+    assert periodo["periodos"][0]["estado"] == "CONFIRMADO"
+    assert periodo["periodos"][0]["percentual_total_tributos_sn"] == "8.50"
+    assert db.get(EmpresaDB, 1).configuracoes["segredo_interno"] == "NAO_EXIBIR"
+    assert db.get(EmpresaDB, 1).configuracoes["fiscal_nfe"]["crt"] == "1"
+    assert client.get("/fiscal/nfse/parametros").json() == periodo
+    payload = {"revisao": dados_revisao_nfse(client.get("/fiscal/vendas/1/nfse/preparacao").json()), "confirmacao_cenario": True}
+    with patch.object(db, "commit", side_effect=AssertionError("commit proibido")), \
+         patch.object(db, "flush", side_effect=AssertionError("flush proibido")), \
+         patch("requests.sessions.Session.request", side_effect=AssertionError("rede proibida")), \
+         patch("app.services.fiscal_crypto.validar_a1", side_effect=AssertionError("A1 real proibido")):
+        r = client.post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["parametros_recuperados"]
+    assert data["assinatura_laboratorio_verificada"] and data["pacote_api_laboratorio_validado"]
+    assert not data["assinado"] and not data["transmitido"] and not data["apto_transmissao"]
+    assert not any("grupo de tributação omitido" in p for p in data["pendencias_fiscais"])
+    assert venda.total_final == 140
+    assert client.post("/fiscal/vendas/1/nfse/dps-previa", json={**payload, "percentual_total_tributos_sn": "9.00"}).status_code == 409
+
+
+def test_nfse_parametros_escopo_competencia_e_referencia(fiscal):
+    old_payload = preparar_dps_teste(fiscal)
+    db, _, _, _, client = fiscal
+    params = salvar_periodo_nfse_teste(client, "2026-11")
+    assert client.post("/fiscal/vendas/1/nfse/dps-previa", json=old_payload).status_code == 409
+    payload = {**old_payload, "revisao": dados_revisao_nfse(client.get("/fiscal/vendas/1/nfse/preparacao").json())}
+    r = client.post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
+    assert r.status_code == 200
+    assert not r.json()["parametros_recuperados"] and not r.json()["assinatura_laboratorio_verificada"]
+    salvar_periodo_nfse_teste(client, "2026-12")
+    assert len(client.get("/fiscal/nfse/parametros").json()["periodos"]) == 2
+    assert client.put("/fiscal/nfse/parametros", json={
+        "referencia": params["referencia"], "competencia": "2026-12",
+        "percentual_total_tributos_sn": "8.00", "confirmacao_responsavel": True,
+    }).status_code == 409
+    empresa = db.get(EmpresaDB, 1)
+    cfg = deepcopy(empresa.configuracoes)
+    cfg["fiscal_nfe"]["inscricao_municipal"] = "123456"
+    empresa.configuracoes = cfg
+    db.commit()
+    assert all(p["estado"] == "REVISAR" for p in client.get("/fiscal/nfse/parametros").json()["periodos"])
+
+
+def test_nfse_parametros_somente_admin_mes_valido_sem_percentual_inventado(fiscal):
+    configurar_nfse_teste(fiscal)
+    client = instalar_perfis_nfse(fiscal, papel="USUARIO")
+    ref = client.get("/fiscal/nfse/parametros").json()["referencia"]
+    payload = {"referencia": ref, "competencia": "2026-12", "percentual_total_tributos_sn": "8.50", "confirmacao_responsavel": True}
+    assert client.put("/fiscal/nfse/parametros", json=payload).status_code == 403
+    assert client.put("/fiscal/nfse/parametros", json={**payload, "competencia": "2026-13"}).status_code == 422
+    api = fiscal[3]
+    api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=1)
+    other = client.get("/fiscal/nfse/parametros").json()
+    assert other["empresa_id"] == 2 and not other["periodos"]
+    assert client.put("/fiscal/nfse/parametros", json=payload).status_code == 403
+
+
+def test_nfse_assinatura_laboratorio_recusa_xml_adulterado(fiscal):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from lxml import etree
+    from app.schemas.fiscal_nfse import DpsPreviaInput
+    from app.services.fiscal_nfse_preparacao import preparar_nfse
+    from app.services.fiscal_nfse_assinatura_lab import assinar_xml_laboratorio, verificar_xml_laboratorio
+    from app.services.fiscal_nfse_dps import montar_dps_ensaio, _schema, NS
+    payload = preparar_dps_teste(fiscal)
+    db, _, tenant, _, _ = fiscal
+    req = DpsPreviaInput.model_validate(payload)
+    prep = preparar_nfse(db, 1, tenant, req.revisao)
+    xml, _ = montar_dps_ensaio(prep, req, datetime(2026, 12, 24, 12, 0, tzinfo=ZoneInfo("America/Sao_Paulo")))
+    signed, cert = assinar_xml_laboratorio(xml)
+    assert verificar_xml_laboratorio(signed, cert)
+    root = etree.fromstring(signed)
+    assert _schema().validate(root)
+    root.find(f".//{{{NS}}}vServ").text = "900.00"
+    with pytest.raises(ValueError):
+        verificar_xml_laboratorio(etree.tostring(root), cert)
+    with pytest.raises(ValueError):
+        assinar_xml_laboratorio(xml.replace(b"<tpAmb>2</tpAmb>", b"<tpAmb>1</tpAmb>"))

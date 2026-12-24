@@ -39,7 +39,7 @@ try {
   for(const [label,width,height,scenario] of [['desktop',1280,900,'ok'],['mobile',390,844,'ok'],['pendencia',390,844,'blocked'],['tenant-incorreto',390,844,'tenant'],['perfil-recuperado',390,844,'profile'],['perfis-divergentes',390,844,'divergent'],['dps-desktop',1280,900,'dps'],['dps-mobile',390,844,'dps']]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     const calls=[],errors=[],unexpected=[]
-    const classified = {...data,classificacao:{estado:'CONFIRMADO',perfis:[],codigo_tributacao_nacional:'010101',codigo_nbs:'101011100',descricao_tributacao:'Classificação de ensaio'}}
+    const classified = {...data,parametros_nfse:scenario==='dps'?{empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'c'.repeat(64),periodos:[{competencia:'2026-12',estado:'CONFIRMADO',regime_tributario:'SIMPLES_NACIONAL',percentual_total_tributos_sn:'8.50'}],emissao_habilitada:false}:null,classificacao:{estado:'CONFIRMADO',perfis:[],codigo_tributacao_nacional:'010101',codigo_nbs:'101011100',descricao_tributacao:'Classificação de ensaio'}}
     const reviewPayload = {referencia_preparacao:ref,competencia:'2026-12-24',municipio_prestacao:'3550308',codigo_tributacao_nacional:'010101',codigo_tributacao_municipal:null,codigo_nbs:scenario==='dps'?'101011100':null,discriminacao:'Manutenção de ensaio',retencao_iss:'NAO_RETIDO',confirmacao_mesma_classificacao:true}
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -50,7 +50,7 @@ try {
       calls.push(req.method()+' '+url.pathname)
       if(scenario==='dps'&&url.pathname===dpsPath&&req.method()==='POST'){
         assert.deepEqual(req.postDataJSON(),{revisao:reviewPayload,confirmacao_cenario:true})
-        return route.fulfill({json:{empresa_id:1,pedido_id:1,referencia_preparacao:ref,status:'ESTRUTURA_VALIDADA',leiaute:'1.02',ambiente:'DESENVOLVIMENTO',total_servicos:'100.00',xml_sha256:'b'.repeat(64),esquema_validado:true,numero_reservado:null,assinado:false,persistido:false,transmitido:false,apto_transmissao:false,pendencias_fiscais:['Estimativa de tributos pendente.'],aviso:'Estrutura local validada.'}})
+        return route.fulfill({json:{empresa_id:1,pedido_id:1,referencia_preparacao:ref,status:'ESTRUTURA_VALIDADA',leiaute:'1.02',ambiente:'DESENVOLVIMENTO',total_servicos:'100.00',xml_sha256:'b'.repeat(64),esquema_validado:true,parametros_recuperados:true,assinatura_laboratorio_verificada:true,pacote_api_laboratorio_validado:true,numero_reservado:null,assinado:false,persistido:false,transmitido:false,apto_transmissao:false,pendencias_fiscais:['Estimativa de tributos pendente.'],aviso:'Estrutura local validada.'}})
       }
       if(url.pathname!==path){unexpected.push(url.pathname);return route.fulfill({status:404})}
       if(req.method()==='GET'){
@@ -88,6 +88,8 @@ try {
           await dialog.getByLabel('O responsável fiscal confirmou', {exact:false}).check()
           await validate.click()
           await dialog.getByText('Estrutura da DPS validada · leiaute 1.02').waitFor()
+          await dialog.getByText('Parâmetros da competência recuperados automaticamente.').waitFor()
+          await dialog.getByText('Assinatura fictícia e pacote da API verificados em laboratório. Certificado real não utilizado.').waitFor()
           assert.equal(await dialog.getByRole('button',{name:'Emitir NFS-e',exact:true}).count(),0)
           await dialog.getByText('O que falta para emitir').click()
           await dialog.getByText('Estimativa de tributos pendente.').waitFor()

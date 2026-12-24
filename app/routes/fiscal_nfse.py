@@ -8,10 +8,10 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_nfse_dps import validar_dps_venda
-from app.services import fiscal_servicos_nfse
+from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -88,3 +88,13 @@ def previa_dps(pedido_id: Venda, dados: DpsPreviaInput, db: Db, tenant: Tenant):
         raise HTTPException(409, str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(503, "Validação local da DPS indisponível.") from exc
+
+
+@router.get("/nfse/parametros", response_model=ParametrosNfseEmpresa)
+def consultar_parametros_nfse(db: Db, tenant: Tenant):
+    return _cadastro(db, lambda: fiscal_parametros_nfse.ler_parametros(db, tenant))
+
+
+@router.put("/nfse/parametros", response_model=ParametrosNfseEmpresa)
+def salvar_parametros_nfse(dados: ParametrosNfsePeriodoInput, db: Db, tenant: Tenant):
+    return _cadastro(db, lambda: fiscal_parametros_nfse.salvar_parametros(db, tenant, dados))

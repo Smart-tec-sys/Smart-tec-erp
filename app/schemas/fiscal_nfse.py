@@ -65,6 +65,30 @@ class ClassificacaoVendaNfse(DadosFiscais):
     descricao_tributacao: str | None = None
 
 
+class ParametrosNfsePeriodoInput(DadosFiscais):
+    referencia: str = Field(pattern=r"^[a-f0-9]{64}$")
+    competencia: str = Field(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
+    percentual_total_tributos_sn: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("99.99"), decimal_places=2,
+    )
+    confirmacao_responsavel: Literal[True]
+
+
+class ParametrosNfsePeriodo(DadosFiscais):
+    competencia: str
+    estado: Literal["CONFIRMADO", "REVISAR"]
+    regime_tributario: Literal["SIMPLES_NACIONAL", "MEI"]
+    percentual_total_tributos_sn: Decimal | None = None
+
+
+class ParametrosNfseEmpresa(DadosFiscais):
+    empresa_id: int
+    regime_tributario: str | None = None
+    referencia: str
+    periodos: list[ParametrosNfsePeriodo]
+    emissao_habilitada: Literal[False] = False
+
+
 class PreparacaoNfse(DadosFiscais):
     tipo_documento: Literal["NFSE"] = "NFSE"
     preparacao: PreparacaoFiscal
@@ -75,6 +99,7 @@ class PreparacaoNfse(DadosFiscais):
     leiaute_alvo: Literal["1.02"] | None = None
     pendencias_cadastrais: list[PendenciaFiscal]
     classificacao: ClassificacaoVendaNfse
+    parametros_nfse: ParametrosNfseEmpresa | None = None
     revisao: RevisaoNfseInput | None = None
     pode_revisar: bool
     ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
@@ -109,6 +134,9 @@ class DpsPrevia(DadosFiscais):
     total_servicos: Decimal
     xml_sha256: str
     esquema_validado: Literal[True] = True
+    parametros_recuperados: bool = False
+    assinatura_laboratorio_verificada: bool = False
+    pacote_api_laboratorio_validado: bool = False
     numero_reservado: None = None
     assinado: Literal[False] = False
     persistido: Literal[False] = False

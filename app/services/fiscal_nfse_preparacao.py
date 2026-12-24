@@ -11,7 +11,7 @@ from app.models.cliente import ClienteDB
 from app.models.fiscal import DocumentoFiscalDB
 from app.models.pedido import PedidoDB
 from app.schemas.fiscal_nfse import ParteNfse, PreparacaoNfse, RevisaoNfseInput
-from app.services import fiscal_service, fiscal_servicos_nfse
+from app.services import fiscal_service, fiscal_servicos_nfse, fiscal_parametros_nfse
 from app.services.fiscal_nfe_preparacao import _valid_document
 
 # Pendências da integração e da revisão oficial são mantidas na preparação
@@ -34,13 +34,14 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
         if base.empresa_id != empresa_id or base.pedido_id != pedido_id:
             raise PermissionError("Preparação incompatível com a venda e empresa ativas.")
         classificacao = fiscal_servicos_nfse.classificacao_venda(db, empresa_id, base.itens)
+        empresa = fiscal_service._empresa(db, empresa_id)
+        parametros = fiscal_parametros_nfse.parametros_empresa(empresa)
         base.referencia_preparacao = fiscal_servicos_nfse._hash([
-            base.referencia_preparacao, classificacao, fiscal_servicos_nfse.CATALOGO["sha256"],
+            base.referencia_preparacao, classificacao, fiscal_servicos_nfse.CATALOGO["sha256"], parametros.referencia,
         ])
         if revisao and revisao.referencia_preparacao != base.referencia_preparacao:
             raise ValueError("A venda ou os cadastros fiscais mudaram. Reabra a preparação da NFS-e.")
 
-        empresa = fiscal_service._empresa(db, empresa_id)
         cfg = fiscal_service._configuracao(empresa)
         endereco = cfg.endereco
         prestador = ParteNfse(
@@ -139,5 +140,5 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
             provedor_alvo="EMISSOR_NACIONAL" if nacional else None,
             leiaute_alvo="1.02" if nacional else None,
             pendencias_cadastrais=pendencias, pode_revisar=pode_revisar,
-            classificacao=classificacao, revisao=revisao,
+            classificacao=classificacao, parametros_nfse=parametros, revisao=revisao,
         )

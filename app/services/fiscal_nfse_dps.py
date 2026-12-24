@@ -16,6 +16,8 @@ from lxml import etree
 
 from app.schemas.fiscal_nfse import DpsPrevia, DpsPreviaInput, PreparacaoNfse
 from app.services.fiscal_nfse_preparacao import preparar_nfse
+from app.services.fiscal_parametros_nfse import periodo_confirmado
+from app.services.fiscal_nfse_assinatura_lab import ensaiar_pacote_api
 from app.services.fiscal_nfe_preparacao import _valid_document
 
 NS = "http://www.sped.fazenda.gov.br/nfse"
@@ -202,13 +204,27 @@ def validar_dps_venda(db, pedido_id, tenant, dados: DpsPreviaInput):
     with db.no_autoflush:
         # Recalcula os dados e o hash por empresa; nunca aceita XML do cliente.
         preparacao = preparar_nfse(db, pedido_id, tenant, dados.revisao)
+        periodo = periodo_confirmado(preparacao.parametros_nfse, dados.revisao.competencia)
+        if periodo is not None:
+            percentual = periodo.percentual_total_tributos_sn
+            if dados.percentual_total_tributos_sn is not None and dados.percentual_total_tributos_sn != percentual:
+                raise ValueError("A estimativa informada diverge dos parâmetros confirmados da competência.")
+            dados = dados.model_copy(update={"percentual_total_tributos_sn": percentual})
         xml, pendencias = montar_dps_ensaio(
             preparacao, dados, datetime.now(ZoneInfo("America/Sao_Paulo")),
         )
+        ensaio = False
+        if periodo is not None:
+            # Assinatura fictícia do XML descartável; não usa o A1 da empresa.
+            ensaio = ensaiar_pacote_api(xml, _schema())
+        else:
+            pendencias.insert(0, "Confirme os parâmetros fiscais da competência no menu Fiscal → NFS-e para o ensaio de assinatura.")
         base = preparacao.preparacao
         return DpsPrevia(
             empresa_id=base.empresa_id, pedido_id=base.pedido_id,
             referencia_preparacao=base.referencia_preparacao,
             total_servicos=base.total_comercial_itens_selecionados,
             xml_sha256=sha256(xml).hexdigest(), pendencias_fiscais=pendencias,
+            parametros_recuperados=periodo is not None,
+            assinatura_laboratorio_verificada=ensaio, pacote_api_laboratorio_validado=ensaio,
         )

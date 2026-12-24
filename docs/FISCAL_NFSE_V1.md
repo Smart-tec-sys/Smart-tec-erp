@@ -90,3 +90,32 @@ DPS em produção restrita antes de qualquer nota de produção.
   assinatura apenas com certificado autorizado, validação de regras de
   negócio e integração explícita com o ambiente de homologação. Não enviar
   a prévia de teste a nenhum provedor.
+
+## Entrega 4 — parâmetros por competência e assinatura de laboratório (24/12/2026)
+
+- Fiscal > NFS-e passa a abrir uma tela própria, com atalhos para vendas e
+  serviços. Os parâmetros fiscais confirmados são recuperados por empresa e
+  competência; somente administradores podem gravá-los.
+- O percentual de estimativa de tributos do Simples Nacional é fornecido e
+  confirmado pelo responsável fiscal, não calculado ou presumido pelo ERP.
+  MEI mantém a indicação de ausência de estimativa. O percentual não é
+  confundido com alíquota do ISS. Mudanças no contexto fiscal invalidam a
+  confirmação anterior, e alterações concorrentes exigem nova revisão.
+- Os parâmetros ficam em chave versionada própria em Empresa.configuracoes,
+  preservando outros dados já existentes. Não há nova migração nesta etapa.
+- A DPS consultiva reaproveita a configuração da competência. Com parâmetros
+  confirmados, ensaia assinatura XMLDSig de laboratório com RSA e certificado
+  PFX fictício efêmero; valida a referência, o XSD e a integridade da
+  compactação GZip/Base64 em memória. Não acessa o certificado real, não
+  persiste o XML, não reserva números e não comunica com o provedor.
+- O perfil legado RSA-SHA1/SHA1/C14N enveloped foi adotado exclusivamente
+  para o laboratório. A especificação de assinatura e o contrato JSON da
+  API do leiaute atual devem ser confirmados antes de integração externa;
+  o Swagger de produção restrita não pôde ser consultado no ambiente de teste.
+  O ensaio não certifica aceitação pelo provedor nem equivale a autorização
+  fiscal. O indicador de assinatura oficial permanece falso.
+- Próxima etapa obrigatória: sequência própria por empresa/ambiente para
+  DPS, persistência idempotente de solicitações e estados, regras tributárias
+  e municipais aplicáveis, validação do certificado A1 e contrato oficial
+  vigente, transmissão/consulta exclusivamente em homologação primeiro.
+  O fluxo de NF-e e o ambiente de produção permanecem intocados.

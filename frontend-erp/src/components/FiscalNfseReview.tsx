@@ -30,6 +30,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const hasProfile = classification?.estado === 'CONFIRMADO' 
   const description = prep.itens.map(item => item.descricao || '').filter(Boolean).join('\n')
   const reviewed = !!data.revisao && !changed
+  const params = data.parametros_nfse?.periodos.find(p =>
+    p.estado === 'CONFIRMADO' && p.competencia === data.revisao?.competencia.slice(0, 7))
   return <div className="sale-fiscal-flow">
     <div className="sale-fiscal-note-heading">
       <div><h4>Nota fiscal de serviços</h4><small>{data.provedor_alvo ? 'Emissor Nacional · leiaute alvo ' + data.leiaute_alvo : 'Integração a definir'}</small></div>
@@ -121,6 +123,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {!hasProfile ? <p>Confirme a classificação fiscal dos serviços no cadastro para validar a DPS.</p>
         : data.revisao.retencao_iss !== 'NAO_RETIDO' ? <p>ISS retido: a DPS precisa de conferência fiscal específica.</p>
         : <>
+          {params ? <p>Parâmetros da competência recuperados automaticamente.</p>
+            : <p>Sem parâmetros confirmados desta competência, a validação será apenas estrutural. <a href="#/fiscal/nfse">Configurar NFS-e</a></p>}
           <label>
             <input type="checkbox" checked={dpsConfirmed} disabled={busy} onChange={e => {
               setDpsConfirmed(e.target.checked); setDps(null); setDpsError('')
@@ -139,7 +143,9 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
           {dpsError && <p className="api-message error" role="alert">{dpsError}</p>}
           {dps && <div className="sale-fiscal-notice" role="status">
             <strong>Estrutura da DPS validada · leiaute {dps.leiaute}</strong>
-            <p>Total dos serviços: {money(dps.total_servicos)}. Sem emissão, assinatura ou numeração fiscal.</p>
+            <p>Total dos serviços: {money(dps.total_servicos)}. Sem emissão ou numeração fiscal.</p>
+            {dps.assinatura_laboratorio_verificada && dps.pacote_api_laboratorio_validado &&
+              <p>Assinatura fictícia e pacote da API verificados em laboratório. Certificado real não utilizado.</p>}
             <details className="sale-fiscal-disclosure"><summary>O que falta para emitir</summary>
               <ul>{dps.pendencias_fiscais.map(p => <li key={p}>{p}</li>)}</ul>
             </details>
