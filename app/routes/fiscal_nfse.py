@@ -9,6 +9,8 @@ from pydantic import ValidationError
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
 from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput, ConsultaAliquotaNfse, ConsultaAliquotaNfseInput
+from app.schemas.fiscal_nfse import EnsaioNfse, EnsaioNfseInput
+from app.services.fiscal_nfse_retorno_lab import executar_ensaio
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_nfse_dps import validar_dps_venda
@@ -179,6 +181,19 @@ def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
 @router.post("/nfse/diagnostico-conexao", response_model=DiagnosticoConexaoNfse)
 def diagnosticar_conexao_nfse(dados: DiagnosticoConexaoNfseInput, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_conexao.diagnosticar(db, tenant))
+
+
+@router.post("/nfse/ensaio-assinatura-retorno", response_model=EnsaioNfse)
+def ensaiar_assinatura_retorno_nfse(dados: EnsaioNfseInput, db: Db, tenant: Tenant):
+    def acao():
+        empresa_id = autorizar(db, tenant)
+        if not fiscal_nfse_conexao.disponivel(db, tenant):
+            raise LookupError("Ensaio local indisponível neste ambiente.")
+        # Não abre o cofre, não usa vendas, não reserva numeração nem chama rede.
+        if not executar_ensaio():
+            raise RuntimeError("Ensaio local não concluído.")
+        return EnsaioNfse(empresa_id=empresa_id)
+    return _controle_local(db, acao)
 
 
 @router.post("/nfse/consultar-dps-homologacao", response_model=ConsultaDpsNfse)

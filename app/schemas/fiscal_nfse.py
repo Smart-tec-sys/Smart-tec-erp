@@ -206,6 +206,25 @@ class DiagnosticoConexaoNfse(DadosFiscais):
     dps_enviada: Literal[False] = False
 
 
+class EnsaioNfseInput(DadosFiscais):
+    confirmacao_ensaio_local: Literal[True]
+
+
+class EnsaioNfse(DadosFiscais):
+    empresa_id: int
+    ambiente: Literal["LABORATORIO"] = "LABORATORIO"
+    assinatura_sha1_lab: Literal[True] = True
+    assinatura_sha256_lab: Literal[True] = True
+    pacote_lab_validado: Literal[True] = True
+    retorno_compativel: Literal[True] = True
+    rejeicao_informada: Literal[True] = True
+    retorno_inconclusivo_bloqueado: Literal[True] = True
+    a1_real_utilizado: Literal[False] = False
+    dps_enviada: Literal[False] = False
+    nfse_autorizada: Literal[False] = False
+    persistido: Literal[False] = False
+
+
 class ConsultaDpsNfseInput(DadosFiscais):
     serie: int = Field(ge=1, le=49999, strict=True)
     numero: int = Field(ge=1, le=999999999999999, strict=True)

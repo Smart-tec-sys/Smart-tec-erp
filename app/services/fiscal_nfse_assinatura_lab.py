@@ -69,7 +69,15 @@ def _pfx_temporario():
     return pfx, senha
 
 
-def assinar_xml_laboratorio(xml):
+def _algoritmos(algoritmo):
+    if algoritmo == "RSA_SHA1":
+        return _AssinadorLaboratorio, SignatureMethod.RSA_SHA1, DigestAlgorithm.SHA1
+    if algoritmo == "RSA_SHA256":
+        return XMLSigner, SignatureMethod.RSA_SHA256, DigestAlgorithm.SHA256
+    raise ValueError("Algoritmo de laboratório não reconhecido.")
+
+
+def assinar_xml_laboratorio(xml, *, algoritmo="RSA_SHA1"):
     root, inf = _ler(xml)
     if len(root) != 1 or root.findall(f".//{{{DS}}}Signature"):
         raise ValueError("Esperada DPS de ensaio sem assinatura anterior.")
@@ -78,20 +86,21 @@ def assinar_xml_laboratorio(xml):
     if not isinstance(chave, rsa.RSAPrivateKey) or certificado is None or cadeia:
         raise ValueError("Certificado de ensaio inválido.")
     pem = certificado.public_bytes(serialization.Encoding.PEM)
-    signer = _AssinadorLaboratorio(
-        method=methods.enveloped, signature_algorithm="rsa-sha1",
-        digest_algorithm="sha1",
+    classe, assinatura, digest = _algoritmos(algoritmo)
+    signer = classe(
+        method=methods.enveloped, signature_algorithm=assinatura,
+        digest_algorithm=digest,
         c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
     )
     # Prefixo XMLDSig explícito evita ambiguidades de C14N de namespaces.
     signer.namespaces = {"ds": DS}
     assinado = signer.sign(root, key=chave, cert=pem, reference_uri="#" + inf.get("Id"), id_attribute="Id")
     result = etree.tostring(assinado, encoding="UTF-8", xml_declaration=True)
-    verificar_xml_laboratorio(result, certificado)
+    verificar_xml_laboratorio(result, certificado, algoritmo=algoritmo)
     return result, certificado
 
 
-def verificar_xml_laboratorio(xml, certificado):
+def verificar_xml_laboratorio(xml, certificado, *, algoritmo="RSA_SHA1"):
     root, inf = _ler(xml)
     if [el.tag for el in root] != [f"{{{NS}}}infDPS", f"{{{DS}}}Signature"]:
         raise ValueError("Estrutura da assinatura de ensaio inválida.")
@@ -101,9 +110,10 @@ def verificar_xml_laboratorio(xml, certificado):
     certs = root.findall(f".//{{{DS}}}X509Certificate")
     if len(certs) != 1 or base64.b64decode("".join((certs[0].text or "").split()), validate=True) != certificado.public_bytes(serialization.Encoding.DER):
         raise ValueError("Certificado incorporado diverge do certificado de ensaio.")
+    _, assinatura, digest = _algoritmos(algoritmo)
     config = SignatureConfiguration(
-        signature_methods=frozenset({SignatureMethod.RSA_SHA1}),
-        digest_algorithms=frozenset({DigestAlgorithm.SHA1}),
+        signature_methods=frozenset({assinatura}),
+        digest_algorithms=frozenset({digest}),
         expect_references=1, location="./",
     )
     try:
@@ -118,10 +128,10 @@ def verificar_xml_laboratorio(xml, certificado):
     return True
 
 
-def ensaiar_pacote_api(xml, schema):
+def ensaiar_pacote_api(xml, schema, *, algoritmo="RSA_SHA1"):
     """Testa assinatura, schema e ida/volta JSON/GZip/Base64; NÃO envia."""
     try:
-        assinado, cert = assinar_xml_laboratorio(xml)
+        assinado, cert = assinar_xml_laboratorio(xml, algoritmo=algoritmo)
         root, _ = _ler(assinado)
         if not schema.validate(root):
             raise ValueError("DPS assinada de ensaio não passou no XSD.")
@@ -130,7 +140,7 @@ def ensaiar_pacote_api(xml, schema):
         })
         # Simulação do receptor, com bytes exatos e assinatura verificada novamente.
         recuperado = gzip.decompress(base64.b64decode(json.loads(pacote)["dpsXmlGZipB64"], validate=True))
-        if recuperado != assinado or not verificar_xml_laboratorio(recuperado, cert):
+        if recuperado != assinado or not verificar_xml_laboratorio(recuperado, cert, algoritmo=algoritmo):
             raise ValueError("Pacote de ensaio não preservou a assinatura.")
         return True
     except (ValueError, TypeError, etree.XMLSyntaxError, InvalidInput, InvalidSignature, OSError) as exc:

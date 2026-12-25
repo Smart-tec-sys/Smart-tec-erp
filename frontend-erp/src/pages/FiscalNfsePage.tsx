@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -45,6 +45,10 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [diagnostic, setDiagnostic] = useState<NfseConnectionDiagnostic | null>(null)
   const [diagnosticBusy, setDiagnosticBusy] = useState(false)
   const [diagnosticError, setDiagnosticError] = useState('')
+  const [lab, setLab] = useState<NfseSignatureLab | null>(null)
+  const [labBusy, setLabBusy] = useState(false)
+  const [labError, setLabError] = useState('')
+  const labGeneration = useRef(0)
   const diagnosticGeneration = useRef(0)
   const dpsGeneration = useRef(0)
   const [dpsQuery, setDpsQuery] = useState<NfseDpsQuery | null>(null)
@@ -61,6 +65,8 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   useEffect(() => {
     let active = true
     diagnosticGeneration.current += 1
+    labGeneration.current += 1
+    setLab(null); setLabBusy(false); setLabError('')
     dpsGeneration.current += 1
     setDpsQuery(null); setDpsBusy(false); setDpsError('')
     setSerie(''); setSequence(''); setSequenceConfirmed(false); setSequenceError('')
@@ -70,7 +76,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
     getNfseParameters(companyId).then(result => {
       if (active) setData(result)
     }).catch(e => { if (active) setError(e.message) }).finally(() => { if (active) setBusy(false) })
-    return () => { active = false; diagnosticGeneration.current += 1; dpsGeneration.current += 1 }
+    return () => { active = false; diagnosticGeneration.current += 1; labGeneration.current += 1; dpsGeneration.current += 1 }
   }, [companyId])
 
   useEffect(() => {
@@ -149,6 +155,21 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
     }
   }
 
+  async function runSignatureLab() {
+    if (!companyId || !canEdit || labBusy || !control?.diagnostico_conexao_disponivel) return
+    const request = ++labGeneration.current
+    setLab(null); setLabBusy(true); setLabError('')
+    try {
+      const result = await testNfseSignatureResponse(companyId)
+      if (labGeneration.current === request) setLab(result)
+    } catch (e) {
+      if (labGeneration.current === request)
+        setLabError(e instanceof Error ? e.message : 'Ensaio local indisponível.')
+    } finally {
+      if (labGeneration.current === request) setLabBusy(false)
+    }
+  }
+
   return <main className="fiscal-v1">
     <header className="fiscal-v1-head"><h1>Notas fiscais de serviços</h1>
       <p>Configure a tributação da empresa e prepare a NFS-e pela venda.</p>
@@ -214,6 +235,19 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <small>Credenciamento individual e autorização de emissão ainda não verificados. Nenhuma DPS enviada.</small>
         </>}
       </div>}
+      {canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
+        <summary>Ensaio de assinatura e retorno</summary>
+        <p>Teste local com dados fictícios. Não usa o A1 real, não envia DPS nem reserva números.</p>
+        <button type="button" className="fiscal-v1-add" disabled={labBusy} onClick={runSignatureLab}>
+          {labBusy ? 'Executando ensaio…' : 'Executar ensaio local'}
+        </button>
+        {labError && <p role="alert" className="fiscal-v1-error">{labError}</p>}
+        {lab?.empresa_id === companyId && <>
+          <p role="status" className="fiscal-v1-success">Ensaio concluído: assinaturas SHA-1 e SHA-256 e pacote da DPS verificados com certificado fictício.</p>
+          <p>Retorno compatível, rejeição e resultado incerto simulados. Resultado incerto exige consulta antes de qualquer reenvio.</p>
+          <small>O padrão de assinatura da API ainda precisa ser confirmado. Nenhuma NFS-e autorizada.</small>
+        </>}
+      </details>}
       {control.serie != null ? <>
         <p>Série <strong>{control.serie}</strong> · Próximo número local <strong>{control.proximo_numero}</strong></p>
         {!control.contexto_valido && <p role="alert" className="fiscal-v1-error">O cadastro do prestador mudou. A sequência está bloqueada para revisão administrativa.</p>}

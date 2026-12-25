@@ -515,3 +515,36 @@ def test_aliquota_servico_inexistente_e_nao_admin_bloqueados(aliquota):
     assert client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA).status_code == 403
     abertura.assert_not_called()
     http.assert_not_called()
+
+
+ROTA_LAB = "/fiscal/nfse/ensaio-assinatura-retorno"
+
+
+def test_ensaio_local_sem_cofre_sem_rede_sem_reserva(diagnostico):
+    (db, _, _, _, client), abertura, tls = diagnostico
+    counts = [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    resposta = client.post(ROTA_LAB, json={"confirmacao_ensaio_local": True})
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.headers["cache-control"] == "no-store"
+    dados = resposta.json()
+    assert dados["empresa_id"] == 1 and dados["ambiente"] == "LABORATORIO"
+    assert all(dados[k] is True for k in ("assinatura_sha1_lab", "assinatura_sha256_lab",
+               "pacote_lab_validado", "retorno_compativel", "rejeicao_informada", "retorno_inconclusivo_bloqueado"))
+    assert all(dados[k] is False for k in ("a1_real_utilizado", "dps_enviada", "nfse_autorizada", "persistido"))
+    assert counts == [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    abertura.assert_not_called()
+    tls.assert_not_called()
+
+
+def test_ensaio_local_protegido(diagnostico, monkeypatch):
+    (db, _, _, _, client), abertura, tls = diagnostico
+    assert client.post(ROTA_LAB, json={"confirmacao_ensaio_local": False}).status_code == 422
+    assert client.post(ROTA_LAB, json={"confirmacao_ensaio_local": True, "xml": "externo"}).status_code == 422
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+    assert client.post(ROTA_LAB, json={"confirmacao_ensaio_local": True}).status_code == 404
+    monkeypatch.setenv("SMARTTEC_ENV", "staging")
+    db.query(EmpresaUsuarioDB).update({"papel": "USUARIO"})
+    db.commit()
+    assert client.post(ROTA_LAB, json={"confirmacao_ensaio_local": True}).status_code == 403
+    abertura.assert_not_called()
+    tls.assert_not_called()

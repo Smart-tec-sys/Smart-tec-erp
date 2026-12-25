@@ -21,7 +21,7 @@ try{
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     let params={empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
     if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,consulta_dps_disponivel:dpsCode!==null,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
-    let puts=0,sequencePuts=0,diagnosticPosts=0,dpsPosts=0
+    let puts=0,sequencePuts=0,diagnosticPosts=0,dpsPosts=0,labPosts=0
     const unexpected=[],errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -29,6 +29,12 @@ try{
       if(url.origin==='https://fonts.googleapis.com'&&req.resourceType()==='stylesheet')return route.fulfill({contentType:'text/css',body:''})
       if(url.origin!==origin){unexpected.push(url.origin);return route.abort()}
       if(!url.pathname.startsWith('/mock/'))return route.continue()
+      if(url.pathname==='/mock/fiscal/nfse/ensaio-assinatura-retorno'){
+        assert.equal(req.method(),'POST')
+        assert.deepEqual(req.postDataJSON(),{confirmacao_ensaio_local:true})
+        labPosts++
+        return route.fulfill({json:{empresa_id:1,ambiente:'LABORATORIO',assinatura_sha1_lab:true,assinatura_sha256_lab:true,pacote_lab_validado:true,retorno_compativel:true,rejeicao_informada:true,retorno_inconclusivo_bloqueado:true,a1_real_utilizado:false,dps_enviada:false,nfse_autorizada:false,persistido:false}})
+      }
       if(url.pathname==='/mock/fiscal/nfse/diagnostico-conexao'){
         assert.equal(req.method(),'POST')
         assert.deepEqual(req.postDataJSON(),{confirmacao_teste_conexao:true})
@@ -126,6 +132,17 @@ try{
         assert.equal(await page.getByText('Nenhuma DPS enviada.',{exact:false}).count(),0)
         assert.equal(diagnosticPosts,1)
       }else assert.equal(await verify.count(),0)
+      assert.equal(labPosts,0)
+      const lab=page.getByText('Ensaio de assinatura e retorno',{exact:true})
+      if(allowed&&controlEnabled&&diagnosticEnabled){
+        await lab.click()
+        await page.getByRole('button',{name:'Executar ensaio local'}).click()
+        await page.getByText('Ensaio concluído: assinaturas SHA-1 e SHA-256',{exact:false}).waitFor()
+        await page.getByText('Resultado incerto exige consulta',{exact:false}).waitFor()
+        await page.getByText('Nenhuma NFS-e autorizada.',{exact:false}).waitFor()
+        assert.equal(labPosts,1)
+        assert.equal(diagnosticPosts,1)
+      }else assert.equal(await lab.count(),0)
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2))
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[])
       console.log(width+' '+(allowed?'admin':'leitura')+': competência, numeração e diagnóstico isolado verificados')

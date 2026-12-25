@@ -436,3 +436,25 @@ export async function queryNfseAliquota(companyId: number, serviceId: number, na
   }
   return data
 }
+
+
+export type NfseSignatureLab = {
+  empresa_id: number; ambiente: 'LABORATORIO'
+  assinatura_sha1_lab: true; assinatura_sha256_lab: true; pacote_lab_validado: true
+  retorno_compativel: true; rejeicao_informada: true; retorno_inconclusivo_bloqueado: true
+  a1_real_utilizado: false; dps_enviada: false; nfse_autorizada: false; persistido: false
+}
+export async function testNfseSignatureResponse(companyId: number): Promise<NfseSignatureLab> {
+  const data = await localRequest<NfseSignatureLab>(companyId, 'nfse/ensaio-assinatura-retorno', 'POST', {
+    confirmacao_ensaio_local: true,
+  })
+  if (data?.empresa_id !== companyId || data.ambiente !== 'LABORATORIO' ||
+      data.assinatura_sha1_lab !== true || data.assinatura_sha256_lab !== true ||
+      data.pacote_lab_validado !== true || data.retorno_compativel !== true ||
+      data.rejeicao_informada !== true || data.retorno_inconclusivo_bloqueado !== true ||
+      data.a1_real_utilizado !== false || data.dps_enviada !== false ||
+      data.nfse_autorizada !== false || data.persistido !== false) {
+    throw new Error('Resposta de laboratório incompatível.')
+  }
+  return data
+}
