@@ -105,6 +105,35 @@ def test_postgres_instalacao_idempotente_e_restricoes(pg):
             cur.execute("ROLLBACK TO SAVEPOINT v")
         cur.execute("SELECT id FROM fiscal_numeracoes")
         assert cur.fetchall() == [(55,)]
+        cur.execute("""INSERT INTO fiscal_nfse_dps_locais
+            (empresa_id,pedido_id,usuario_id,ambiente,cnpj,municipio,serie,numero,identificador,
+             referencia_preparacao,requisicao_hash,xml_sha256,xml,total_servicos,status)
+            VALUES (1,1,1,'HOMOLOGACAO','11222333000181','3550308',12,7,
+                    'DPS355030821122233300018100012000000000000007',
+                    repeat('a',64),repeat('b',64),repeat('c',64),'x'::bytea,50,'PREPARADA_LOCAL')""")
+        cur.execute("""INSERT INTO fiscal_nfse_tentativas
+            (empresa_id,pedido_id,ambiente,usuario_id,xml_original_sha256,
+             xml_assinado_sha256,certificado_sha256,xml_assinado,status,tentativas_envio)
+            VALUES (1,1,'HOMOLOGACAO',1,repeat('c',64),repeat('d',64),repeat('e',64),
+                    'x'::bytea,'ASSINADA_LOCAL',0)""")
+        cur.execute("""UPDATE fiscal_nfse_tentativas
+            SET status='ENVIO_INICIADO',tentativas_envio=1
+            WHERE empresa_id=1 AND pedido_id=1 AND status='ASSINADA_LOCAL' AND tentativas_envio=0""")
+        assert cur.rowcount == 1
+        cur.execute("""UPDATE fiscal_nfse_tentativas
+            SET status='ENVIO_INICIADO',tentativas_envio=1
+            WHERE empresa_id=1 AND pedido_id=1 AND status='ASSINADA_LOCAL' AND tentativas_envio=0""")
+        assert cur.rowcount == 0
+        for cmd in (
+            "UPDATE fiscal_nfse_tentativas SET tentativas_envio=2",
+            "UPDATE fiscal_nfse_tentativas SET status='AUTORIZADA'",
+            "UPDATE fiscal_nfse_tentativas SET ambiente='PRODUCAO'",
+            "UPDATE fiscal_nfse_tentativas SET empresa_id=2",
+        ):
+            cur.execute("SAVEPOINT tentativa")
+            with pytest.raises(psycopg2.IntegrityError):
+                cur.execute(cmd)
+            cur.execute("ROLLBACK TO SAVEPOINT tentativa")
         # Divergência estrutural: não tentar sobrescrever tabela preexistente.
         cur.execute("ALTER TABLE fiscal_nfse_numeracoes DROP CONSTRAINT ck_nfse_numeracao_ambiente")
         with pytest.raises(RuntimeError, match="Restrições"):

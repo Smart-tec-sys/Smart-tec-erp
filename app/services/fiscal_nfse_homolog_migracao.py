@@ -16,7 +16,8 @@ from app.settings import get_database_url
 HOST = "dpg-dbst1l6i0phs73e2goc0-a"
 BANCO = "smart_tec_fiscal_v1_homolog_db"
 SQL_DIR = Path(__file__).resolve().parents[2] / "migrations"
-ARQUIVOS = ("20261224_fiscal_servicos_nfse_up.sql", "20261224_fiscal_nfse_controle_up.sql")
+ARQUIVOS = ("20261224_fiscal_servicos_nfse_up.sql", "20261224_fiscal_nfse_controle_up.sql",
+            "20261225_fiscal_nfse_tentativas_up.sql")
 # Nome, tipo e nulabilidade esperados. O código nunca corrige tabelas
 # preexistentes divergentes de forma implícita.
 COLUNAS = {
@@ -42,6 +43,14 @@ COLUNAS = {
         "requisicao_hash": "character varying(64)", "xml_sha256": "character varying(64)",
         "xml": "bytea", "total_servicos": "numeric(15,2)",
         "status": "character varying(20)", "criado_em": "timestamp with time zone",
+    },
+    "fiscal_nfse_tentativas": {
+        "empresa_id": "integer", "pedido_id": "integer", "ambiente": "character varying(20)",
+        "usuario_id": "integer", "xml_original_sha256": "character varying(64)",
+        "xml_assinado_sha256": "character varying(64)", "certificado_sha256": "character varying(64)",
+        "xml_assinado": "bytea", "status": "character varying(24)", "tentativas_envio": "integer",
+        "codigo_http": "integer?", "retorno_sha256": "character varying(64)?",
+        "criado_em": "timestamp with time zone", "atualizado_em": "timestamp with time zone",
     },
 }
 RESTRICOES = {
@@ -71,6 +80,15 @@ RESTRICOES = {
         "ck_nfse_dps_status": "CHECK (status = 'PREPARADA_LOCAL')",
         "ck_nfse_dps_numero": "CHECK (numero >= 1 AND numero <= 999999999999999)",
         "ck_nfse_dps_total": "CHECK (total_servicos > 0)",
+    },
+    "fiscal_nfse_tentativas": {
+        "fiscal_nfse_tentativas_pkey": "PRIMARY KEY (empresa_id, pedido_id, ambiente)",
+        "fk_nfse_tentativa_dps": "FOREIGN KEY (empresa_id, pedido_id, ambiente) REFERENCES fiscal_nfse_dps_locais(empresa_id, pedido_id, ambiente)",
+        "fk_nfse_tentativa_usuario": "FOREIGN KEY (empresa_id, usuario_id) REFERENCES empresa_usuarios(empresa_id, usuario_id)",
+        "ck_nfse_tentativa_ambiente": "CHECK (ambiente = 'HOMOLOGACAO')",
+        "ck_nfse_tentativa_estado": "CHECK (status = 'ASSINADA_LOCAL' OR status = 'ENVIO_INICIADO' OR status = 'CONSULTA_NECESSARIA' OR status = 'REJEICAO_INFORMADA' OR status = 'RETORNO_COMPATIVEL')",
+        "ck_nfse_tentativa_contagem": "CHECK (tentativas_envio = CASE WHEN status = 'ASSINADA_LOCAL' THEN 0 ELSE 1 END)",
+        "ck_nfse_tentativa_http": "CHECK (codigo_http >= 100 AND codigo_http <= 599)",
     },
 }
 
@@ -124,6 +142,8 @@ def _estado(cur, tabela):
     atuais = {nome: tipo + ("" if notnull else "?") for nome, tipo, notnull, _ in linhas}
     defaults = {nome: valor for nome, _, _, valor in linhas if valor is not None}
     esperado = {"confirmado_em" if tabela == "fiscal_servicos_nfse" else "criado_em": "now()"}
+    if tabela == "fiscal_nfse_tentativas":
+        esperado["atualizado_em"] = "now()"
     if tabela == "fiscal_nfse_dps_locais":
         esperado["id"] = "nextval('fiscal_nfse_dps_locais_id_seq'::regclass)"
     if atuais != COLUNAS[tabela] or defaults != esperado:
@@ -164,8 +184,8 @@ def _migrar(cur, aplicar):
     estados = {nome: _estado(cur, nome) for nome in COLUNAS}
     if not aplicar:
         return estados
-    # Dois arquivos, uma só transação do cliente. Nenhuma linha de cadastro
-    # ou documento existente é editada. Qualquer erro reverte ambos.
+    # Todos os arquivos, uma só transação do cliente. Nenhuma linha de cadastro
+    # ou documento existente é editada. Qualquer erro reverte toda a migração.
     if not all(estados.values()):
         for arquivo in ARQUIVOS:
             sql = "\n".join(linha for linha in (SQL_DIR / arquivo).read_text(encoding="utf-8").splitlines()
