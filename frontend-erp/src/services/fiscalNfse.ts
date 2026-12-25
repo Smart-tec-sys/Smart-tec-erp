@@ -255,6 +255,7 @@ export type NfseLocalControl = {
   empresa_id: number; disponivel: boolean; serie: number | null
   proximo_numero: string | null; contexto_valido: boolean
   cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
+  diagnostico_conexao_disponivel?: boolean
   transmissao_habilitada: false; aviso: string
 }
 function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
@@ -268,6 +269,7 @@ function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
 function validControl(data: NfseLocalControl, companyId: number) {
   return data?.empresa_id === companyId && data.transmissao_habilitada === false &&
     typeof data.disponivel === 'boolean' && typeof data.contexto_valido === 'boolean' &&
+    (data.diagnostico_conexao_disponivel === undefined || typeof data.diagnostico_conexao_disponivel === 'boolean') &&
     Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId))
 }
 async function localRequest<T>(companyId: number, path: string, method = 'GET', payload?: object): Promise<T> {
@@ -303,4 +305,32 @@ export async function getNfseLocalDps(companyId: number, saleId: number) {
   const dps = await localRequest<NfseLocalDps | null>(companyId, `vendas/${saleId}/nfse/dps-local`)
   if (dps !== null && !validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de consulta incompatível.')
   return dps
+}
+
+export type NfseConnectionDiagnostic = {
+  empresa_id: number
+  ambiente: 'HOMOLOGACAO'
+  status: 'TLS_ESTABELECIDO' | 'TLS_INDISPONIVEL'
+  a1_validado: true
+  validade_ate: string
+  tls_estabelecido: boolean
+  credenciamento_verificado: false
+  transmissao_habilitada: false
+  dps_enviada: false
+}
+
+export async function testNfseConnection(companyId: number): Promise<NfseConnectionDiagnostic> {
+  const data = await localRequest<NfseConnectionDiagnostic>(companyId, 'nfse/diagnostico-conexao', 'POST', {
+    confirmacao_teste_conexao: true,
+  })
+  if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
+      data.a1_validado !== true || data.credenciamento_verificado !== false ||
+      data.transmissao_habilitada !== false || data.dps_enviada !== false ||
+      typeof data.validade_ate !== 'string' || !Number.isFinite(Date.parse(data.validade_ate)) ||
+      !['TLS_ESTABELECIDO', 'TLS_INDISPONIVEL'].includes(data.status) ||
+      typeof data.tls_estabelecido !== 'boolean' ||
+      data.tls_estabelecido !== (data.status === 'TLS_ESTABELECIDO')) {
+    throw new Error('Resposta incompatível com o diagnóstico de homologação.')
+  }
+  return data
 }

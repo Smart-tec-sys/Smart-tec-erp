@@ -201,3 +201,31 @@ O controle segue desabilitado por padrão, sem assinatura real e sem
 rota de emissão. Ativar o controle local somente após validação da
 migração no banco de homologação e conferência do serviço.
 Não é necessário abrir acesso externo ao banco nem alterar produção.
+
+## Etapa 6 — diagnóstico de conexão (desenvolvimento)
+
+- Reusa o cofre por empresa, o KMS e a validação A1 da NF-e (CNPJ
+  completo, chave, vigência, cadeia ICP-Brasil e LCR). A chave usada
+  pelo TLS é carregada por descritor em memória no Linux.
+- Operação explícita pelo administrador autorizado, nunca automática.
+  Exige usuário, vínculo e empresa ativos, contexto autenticado,
+  `SMARTTEC_ENV=staging`, flags de controle e conexão em 1,
+  `SMARTTEC_NFSE_HOMOLOGACAO_EMPRESA_ID` igual ao tenant permitido,
+  cofre habilitado e bind PostgreSQL fiscal de homologação exato.
+- O host fixo é `sefin.producaorestrita.nfse.gov.br:443`, conforme
+  [portal oficial das APIs NFS-e](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/apis).
+  Verifica TLS 1.2/1.3 com validação de nome e certificado do servidor.
+  Não executa request HTTP, não gera DPS e não reserva número.
+  A eventual negociação TLS **não comprova** que o servidor solicitou
+  ou aceitou o certificado do cliente, nem prova credenciamento na API.
+- A nova flag `SMARTTEC_NFSE_HOMOLOGACAO_CONEXAO` começa em 0, e a
+  empresa autorizada começa vazia. Habilitação somente após autorização
+  de publicação e teste real, sem alterar a configuração de produção.
+  Nenhuma migração adicional.
+- Fluxo visual: Fiscal > NFS-e > Controle de homologação > Verificar
+  conexão de teste (somente administrador, cofre armazenado e flag ativa).
+  Exibe somente resultado A1/TLS, sem segredos; nenhum resultado implica
+  autorização fiscal. Os ensaios usam A1 sintético, KMS em memória e
+  TLS simulado. A comunicação real permanece pendente de validação.
+- A integração HTTP, a assinatura final e a autorização pela API
+  continuam bloqueadas até conferência dos contratos oficiais.

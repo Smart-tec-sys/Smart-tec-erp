@@ -17,11 +17,11 @@ try{
   server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height,allowed,controlEnabled] of [[1280,900,true,false],[390,844,true,false],[390,844,false,false],[1280,900,true,true],[390,844,true,true],[390,844,false,true]]){
+  for(const [width,height,allowed,controlEnabled,diagnosticEnabled] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     let params={empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
-    if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
-    let puts=0,sequencePuts=0
+    if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
+    let puts=0,sequencePuts=0,diagnosticPosts=0
     const unexpected=[],errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -29,6 +29,13 @@ try{
       if(url.origin==='https://fonts.googleapis.com'&&req.resourceType()==='stylesheet')return route.fulfill({contentType:'text/css',body:''})
       if(url.origin!==origin){unexpected.push(url.origin);return route.abort()}
       if(!url.pathname.startsWith('/mock/'))return route.continue()
+      if(url.pathname==='/mock/fiscal/nfse/diagnostico-conexao'){
+        assert.equal(req.method(),'POST')
+        assert.deepEqual(req.postDataJSON(),{confirmacao_teste_conexao:true})
+        diagnosticPosts++
+        const tls=width>500
+        return route.fulfill({json:{empresa_id:1,ambiente:'HOMOLOGACAO',status:tls?'TLS_ESTABELECIDO':'TLS_INDISPONIVEL',a1_validado:true,validade_ate:'2027-01-01T12:00:00Z',tls_estabelecido:tls,credenciamento_verificado:false,transmissao_habilitada:false,dps_enviada:false}})
+      }
       if(url.pathname==='/mock/fiscal/nfse/numeracao-homologacao'){
         assert.equal(req.method(),'PUT')
         assert.deepEqual(req.postDataJSON(),{serie:12,proximo_numero:7,confirmacao_exclusiva_homologacao:true})
@@ -84,9 +91,21 @@ try{
           assert.equal(sequencePuts,0)
         }
       }else assert.equal(await page.getByText('Controle de homologação',{exact:true}).count(),0)
+      assert.equal(diagnosticPosts,0)
+      const verify=page.getByRole('button',{name:'Verificar conexão de teste'})
+      if(allowed&&controlEnabled&&diagnosticEnabled){
+        await verify.click()
+        await page.getByText(width>500?'Conexão TLS estabelecida.':'Conexão TLS indisponível.',{exact:false}).waitFor()
+        await page.getByText('Nenhuma DPS enviada.',{exact:false}).waitFor()
+        assert.equal(diagnosticPosts,1)
+        await page.reload()
+        await verify.waitFor()
+        assert.equal(await page.getByText('Nenhuma DPS enviada.',{exact:false}).count(),0)
+        assert.equal(diagnosticPosts,1)
+      }else assert.equal(await verify.count(),0)
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2))
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[])
-      console.log(width+' '+(allowed?'admin':'leitura')+': competência, confirmação e isolamento da gravação verificados')
+      console.log(width+' '+(allowed?'admin':'leitura')+': competência, numeração e diagnóstico isolado verificados')
     }finally{await page.close()}
   }
 }finally{await browser?.close();await server?.close();await rm(dir,{recursive:true,force:true})}

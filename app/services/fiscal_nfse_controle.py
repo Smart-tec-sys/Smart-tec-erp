@@ -18,7 +18,7 @@ from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
 from app.models.fiscal_certificado_cofre import FiscalCertificadoCofreDB
 from app.models.pedido import PedidoDB
 from app.schemas.fiscal_nfse import ControleNfse, DpsLocal
-from app.services import fiscal_cadastros, fiscal_service
+from app.services import fiscal_cadastros, fiscal_nfse_conexao, fiscal_service
 from app.services.fiscal_nfse_dps import NS, _documento, _municipio, montar_dps_local
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_parametros_nfse import periodo_confirmado
@@ -85,7 +85,8 @@ def controle(db, tenant):
     rows = db.query(DpsLocalDB).options(defer(DpsLocalDB.xml)).filter_by(empresa_id=empresa.id, ambiente=AMBIENTE).order_by(DpsLocalDB.id.desc()).limit(50).all()
     return ControleNfse(empresa_id=empresa.id, disponivel=True,
                         serie=seq.serie if seq else None, proximo_numero=str(seq.proximo_numero) if seq else None,
-                        contexto_valido=contexto_valido, cofre_a1_armazenado=cofre, registros=[_resumo(r) for r in rows],
+                        contexto_valido=contexto_valido, cofre_a1_armazenado=cofre,
+                        diagnostico_conexao_disponivel=fiscal_nfse_conexao.disponivel(db, tenant), registros=[_resumo(r) for r in rows],
                         aviso="Somente controle local de homologação; transmissão indisponível.")
 
 

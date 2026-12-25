@@ -178,6 +178,22 @@ class DpsLocal(DadosFiscais):
     aviso: str = "DPS preparada localmente para homologação. Não é uma NFS-e, não foi assinada nem enviada."
 
 
+class DiagnosticoConexaoNfseInput(DadosFiscais):
+    confirmacao_teste_conexao: Literal[True]
+
+
+class DiagnosticoConexaoNfse(DadosFiscais):
+    empresa_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    status: Literal["TLS_ESTABELECIDO", "TLS_INDISPONIVEL"]
+    a1_validado: Literal[True] = True
+    validade_ate: str
+    tls_estabelecido: bool
+    credenciamento_verificado: Literal[False] = False
+    transmissao_habilitada: Literal[False] = False
+    dps_enviada: Literal[False] = False
+
+
 class ControleNfse(DadosFiscais):
     empresa_id: int
     disponivel: bool
@@ -185,6 +201,7 @@ class ControleNfse(DadosFiscais):
     proximo_numero: str | None = None
     contexto_valido: bool = False
     cofre_a1_armazenado: bool | None = None
+    diagnostico_conexao_disponivel: bool = False
     registros: list[DpsLocal] = Field(default_factory=list)
     transmissao_habilitada: Literal[False] = False
     aviso: str

@@ -8,10 +8,10 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_nfse_dps import validar_dps_venda
-from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle
+from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -155,3 +155,8 @@ def reservar_dps_local(pedido_id: Venda, dados: DpsLocalInput, db: Db, tenant: T
 @router.get("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal | None)
 def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id))
+
+
+@router.post("/nfse/diagnostico-conexao", response_model=DiagnosticoConexaoNfse)
+def diagnosticar_conexao_nfse(dados: DiagnosticoConexaoNfseInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_conexao.diagnosticar(db, tenant))

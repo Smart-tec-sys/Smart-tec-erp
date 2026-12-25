@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, type NfseParameters } from '../services/fiscalNfse'
+import { useEffect, useRef, useState } from 'react'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, type NfseConnectionDiagnostic, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -22,7 +22,11 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [sequenceConfirmed, setSequenceConfirmed] = useState(false)
   const [sequenceBusy, setSequenceBusy] = useState(false)
   const [sequenceError, setSequenceError] = useState('')
-  const control = data?.controle_homologacao
+  const [diagnostic, setDiagnostic] = useState<NfseConnectionDiagnostic | null>(null)
+  const [diagnosticBusy, setDiagnosticBusy] = useState(false)
+  const [diagnosticError, setDiagnosticError] = useState('')
+  const diagnosticGeneration = useRef(0)
+  const control = data?.empresa_id === companyId ? data?.controle_homologacao : null
   const current = data?.periodos.find(p => p.competencia === month)
   const mei = data?.regime_tributario === 'MEI'
   const supported = mei || data?.regime_tributario === 'SIMPLES_NACIONAL'
@@ -30,12 +34,14 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
 
   useEffect(() => {
     let active = true
+    diagnosticGeneration.current += 1
+    setDiagnostic(null); setDiagnosticBusy(false); setDiagnosticError('')
     setData(null); setBusy(true); setError(''); setMessage('')
     if (!companyId) { setBusy(false); setError('Selecione a empresa ativa.'); return }
     getNfseParameters(companyId).then(result => {
       if (active) setData(result)
     }).catch(e => { if (active) setError(e.message) }).finally(() => { if (active) setBusy(false) })
-    return () => { active = false }
+    return () => { active = false; diagnosticGeneration.current += 1 }
   }, [companyId])
 
   useEffect(() => {
@@ -75,6 +81,22 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       setData(previous => previous ? { ...previous, controle_homologacao: result } : previous)
     } catch (e) { setSequenceError(e instanceof Error ? e.message : 'Não foi possível configurar a numeração.') }
     finally { setSequenceBusy(false) }
+  }
+
+  async function verifyConnection() {
+    if (!companyId || !canEdit || diagnosticBusy || !control?.diagnostico_conexao_disponivel ||
+        control.cofre_a1_armazenado !== true) return
+    const request = ++diagnosticGeneration.current
+    setDiagnostic(null); setDiagnosticBusy(true); setDiagnosticError('')
+    try {
+      const result = await testNfseConnection(companyId)
+      if (diagnosticGeneration.current === request) setDiagnostic(result)
+    } catch (e) {
+      if (diagnosticGeneration.current === request)
+        setDiagnosticError(e instanceof Error ? e.message : 'Não foi possível verificar a conexão.')
+    } finally {
+      if (diagnosticGeneration.current === request) setDiagnosticBusy(false)
+    }
   }
 
   return <main className="fiscal-v1">
@@ -121,13 +143,26 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       {!data && busy && <p role="status">Carregando configuração…</p>}
       <details className="fiscal-v1-setup fiscal-v1-setup-compact">
         <summary>Limites do desenvolvimento</summary>
-        <p>Validação XSD, assinatura fictícia e pacote de integração local. A numeração local é isolada em ambiente de homologação habilitado. Certificado A1 real, transmissão e documentos autorizados ainda não habilitados.</p>
+        <p>Validação XSD, assinatura fictícia e pacote de integração local. A numeração local é isolada em ambiente de homologação habilitado. A conferência do A1 e da conexão de teste pode ser habilitada separadamente. Transmissão e documentos autorizados continuam indisponíveis.</p>
       </details>
     </section>
     {control?.disponivel && <section className="fiscal-v1-panel">
       <h2>Controle de homologação</h2>
       <p>{control.aviso}</p>
       <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
+      {canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
+        <p>Verifica o A1 cadastrado e a conexão segura com o Emissor Nacional de homologação. Não envia documentos fiscais.</p>
+        <button type="button" className="fiscal-v1-add" disabled={diagnosticBusy} onClick={verifyConnection}>
+          {diagnosticBusy ? 'Verificando conexão…' : 'Verificar conexão de teste'}
+        </button>
+        {diagnosticError && <p role="alert" className="fiscal-v1-error">{diagnosticError}</p>}
+        {diagnostic && diagnostic.empresa_id === companyId && <>
+          <p role="status" className={diagnostic.tls_estabelecido ? 'fiscal-v1-success' : 'fiscal-v1-error'}>
+            A1 validado (ICP-Brasil e revogação). {diagnostic.tls_estabelecido ? 'Conexão TLS estabelecida.' : 'Conexão TLS indisponível.'}
+          </p>
+          <small>Credenciamento e aceitação da API ainda não verificados. Nenhuma DPS enviada.</small>
+        </>}
+      </div>}
       {control.serie != null ? <>
         <p>Série <strong>{control.serie}</strong> · Próximo número local <strong>{control.proximo_numero}</strong></p>
         {!control.contexto_valido && <p role="alert" className="fiscal-v1-error">O cadastro do prestador mudou. A sequência está bloqueada para revisão administrativa.</p>}
