@@ -24,6 +24,7 @@ export type NfsePreparation = {
   preparacao: FiscalPreparation
   prestador: NfseParty
   tomador: NfseParty | null
+  data_venda?: string | null
   regime_tributario: string | null
   provedor_alvo: 'EMISSOR_NACIONAL' | null
   leiaute_alvo: '1.02' | null
@@ -77,6 +78,13 @@ export async function prepareNfse(saleId: number, review?: NfseReview, expectedC
       prep.numero_reservado !== null || prep.persistido !== false || prep.autorizado !== false ||
       prep.apto_transmissao !== false || data.ambiente !== 'DESENVOLVIMENTO' ||
       data.emissao_habilitada !== false || data.persistido !== false || data.transmitido !== false ||
+      (data.data_venda != null && (typeof data.data_venda !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.data_venda))) ||
+      (data.parametros_nfse != null && (data.parametros_nfse.empresa_id !== companyId ||
+        data.parametros_nfse.regime_tributario !== data.regime_tributario ||
+        !Array.isArray(data.parametros_nfse.periodos) ||
+        !data.parametros_nfse.periodos.every(validPreparationPeriod) ||
+        new Set(data.parametros_nfse.periodos.map(p => p.competencia)).size !== data.parametros_nfse.periodos.length ||
+        data.parametros_nfse.emissao_habilitada !== false)) ||
       (data.dps_local != null && (!data.controle_homologacao || !validLocalDps(data.dps_local, companyId, saleId))) ||
       !prep.itens.every(item => item.tipo_item === 'SERVICO') ||
       (review ? data.revisao?.referencia_preparacao !== review.referencia_preparacao : data.revisao !== null)) {
@@ -207,6 +215,13 @@ export type NfsePeriod = {
   estado: 'CONFIRMADO' | 'REVISAR'
   regime_tributario: 'SIMPLES_NACIONAL' | 'MEI'
   percentual_total_tributos_sn: string | null
+}
+function validPreparationPeriod(period: NfsePeriod) {
+  if (!period || typeof period.competencia !== 'string' || !/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(period.competencia) ||
+      !['CONFIRMADO','REVISAR'].includes(period.estado) || !['SIMPLES_NACIONAL','MEI'].includes(period.regime_tributario)) return false
+  const value = period.percentual_total_tributos_sn
+  if (value !== null && (typeof value !== 'string' || !/^[0-9]{1,2}(\.[0-9]{1,2})?$/.test(value))) return false
+  return period.estado !== 'CONFIRMADO' || (period.regime_tributario === 'MEI' ? value === null : value !== null)
 }
 export type NfseParameters = {
   empresa_id: number

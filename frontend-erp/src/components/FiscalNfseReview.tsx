@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { formatCurrency } from '../types/budget'
 import { prepareNfse, validateNfseDps, reserveNfseLocalDps, getNfseLocalDps, type NfseLocalDps, type NfseDpsPreview, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
 
+const monthLabel = (date: string) => date.slice(5, 7) + '/' + date.slice(0, 4)
 const money = (value: string | null | undefined) => value == null ? 'Não informado' : formatCurrency(Number(value))
 function Party({ party, title }: { party: NfseParty | null; title: string }) {
   return <fieldset><legend>{title}</legend>
@@ -21,9 +22,10 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
   const [municipality, setMunicipality] = useState('')
-  const [competence, setCompetence] = useState('')
+  const [competence, setCompetence] = useState(initial.data_venda || '')
   const [retentionChoice, setRetentionChoice] = useState('')
   const [fastConfirmed, setFastConfirmed] = useState(false)
+  const [manualConfirmed, setManualConfirmed] = useState(false)
   const [reservationUncertain, setReservationUncertain] = useState(false)
   const submitting = useRef(false)
   const [dps, setDps] = useState<NfseDpsPreview | null>(null)
@@ -37,18 +39,18 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
   const hasProfile = classification?.estado === 'CONFIRMADO' 
   const description = prep.itens.map(item => item.descricao || '').filter(Boolean).join('\n')
   const reviewed = !!data.revisao && !changed
-  const params = data.parametros_nfse?.periodos.find(p =>
-    p.estado === 'CONFIRMADO' && p.competencia === data.revisao?.competencia.slice(0, 7))
-  const confirmedPeriod = data.parametros_nfse?.periodos.some(p =>
-    p.estado === 'CONFIRMADO' && p.competencia === competence.slice(0, 7) &&
+  const confirmedFor = (date: string | undefined) => data.parametros_nfse?.periodos.find(p =>
+    p.estado === 'CONFIRMADO' && p.competencia === date?.slice(0, 7) &&
     p.regime_tributario === data.regime_tributario)
+  const params = confirmedFor(data.revisao?.competencia)
+  const confirmedPeriod = confirmedFor(competence)
   // Only offer the shortcut when the existing backend says a local reservation
   // is available and the selected scenario and competency are confirmed.
   const fast = Boolean(data.pode_revisar && data.controle_homologacao &&
     data.pode_reservar_dps_local && hasProfile && confirmedPeriod &&
     data.provedor_alvo === 'EMISSOR_NACIONAL' && retentionChoice === 'NAO_RETIDO')
   const changeReview = () => {
-    setChanged(true); setError(''); setFastConfirmed(false); invalidateDps()
+    setChanged(true); setError(''); setFastConfirmed(false); setManualConfirmed(false); invalidateDps()
   }
   return <div className="sale-fiscal-flow">
     <div className="sale-fiscal-note-heading">
@@ -86,7 +88,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
     </section>}
     {data.pode_revisar && !local && <form className="sale-fiscal-note" onChange={e => {
       const target: EventTarget = e.target
-      if (!(target instanceof HTMLInputElement && target.name === 'confirmacao_preparo')) changeReview()
+      if (!(target instanceof HTMLInputElement && ['confirmacao_preparo','confirmacao'].includes(target.name))) changeReview()
     }} onSubmit={async e => {
       e.preventDefault()
       if (busy || submitting.current || reservationUncertain) return
@@ -94,7 +96,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       const value = (name: string) => String(form.get(name) ?? '').trim()
       const retention = value('retencao_iss')
       if ((retention !== 'RETIDO' && retention !== 'NAO_RETIDO') ||
-          (fast ? !fastConfirmed || form.get('confirmacao_preparo') !== 'on' : form.get('confirmacao') !== 'on')) {
+          (fast ? !fastConfirmed || form.get('confirmacao_preparo') !== 'on' : (!manualConfirmed || form.get('confirmacao') !== 'on'))) {
         setError('Confirme a retenção de ISS e a classificação dos serviços.'); return
       }
       const review: NfseReview = {
@@ -143,7 +145,19 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
     }}>
       <fieldset disabled={busy || reservationUncertain}>
         <legend>Dados do serviço</legend>
-        <label>Competência<input name="competencia" type="date" value={competence} onChange={e => setCompetence(e.target.value)} required /></label>
+        <label>Competência da prestação<input name="competencia" type="date" value={competence} onChange={e => setCompetence(e.target.value)} required /></label>
+        {data.data_venda && competence === data.data_venda && <small>Data sugerida pela venda. Confira a data efetiva da prestação.</small>}
+        {competence && <div className="sale-fiscal-notice" role="status">
+          {confirmedPeriod ? <>
+            <strong>Parâmetros fiscais confirmados · {monthLabel(competence)}</strong>
+            {confirmedPeriod.regime_tributario === 'SIMPLES_NACIONAL' && confirmedPeriod.percentual_total_tributos_sn != null &&
+              <p>Estimativa de tributos do Simples: {Number(confirmedPeriod.percentual_total_tributos_sn).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}% (não é a alíquota do ISS).</p>}
+            {confirmedPeriod.regime_tributario === 'MEI' && <p>Perfil MEI confirmado para a competência.</p>}
+          </> : <>
+            <strong>Parâmetros fiscais não confirmados · {monthLabel(competence)}</strong>
+            <p><a href="#/fiscal/nfse">Conferir parâmetros em Fiscal → NFS-e</a>. A revisão local continua disponível; não há reserva automática.</p>
+          </>}
+        </div>}
         <div className="sale-fiscal-note-fields" style={{ gridColumn: 'auto', gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <label>Município da prestação (IBGE)
             <input name="municipio_prestacao" value={municipality} onChange={e => setMunicipality(e.target.value)} inputMode="numeric" pattern="[0-9]{7}" maxLength={7} required />
@@ -167,18 +181,19 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
           <small>Cenário de teste: Simples Nacional/MEI, operação nacional tributável pelo ISS, sem retenções ou regime especial; destinatário igual ao tomador.</small>
           <label><input type="checkbox" name="confirmacao_preparo" required checked={fastConfirmed}
             onChange={e => { setFastConfirmed(e.target.checked); setError('') }} />
-            Conferi os dados, a classificação comum, o código e a retenção. O responsável fiscal confirmou o cenário acima. Autorizo a reserva da DPS local, sem emissão.
+            Conferi a competência, o município da prestação, a classificação comum, os códigos e a retenção. O responsável fiscal confirmou o cenário acima. Autorizo a reserva da DPS local, sem emissão.
           </label>
         </> : <>
-          <label><input type="checkbox" name="confirmacao" required />Confirmo que os serviços desta prévia pertencem à mesma classificação fiscal e que conferi o código e a retenção.</label>
+          <label><input type="checkbox" name="confirmacao" required checked={manualConfirmed}
+            onChange={e => { if (!e.target.checked) changeReview(); else { setManualConfirmed(true); setError('') } }} />Conferi a competência, o município da prestação, os códigos, a retenção e a classificação comum dos serviços.</label>
           <small>Se houver serviços de classificações diferentes, será necessário separá-los antes da emissão.</small>
-          {data.controle_homologacao && hasProfile && (!data.pode_reservar_dps_local || (!!competence && !confirmedPeriod)) &&
-            <small>Para preparar em uma etapa, confira a numeração, a permissão e os parâmetros da competência em <a href="#/fiscal/nfse">Fiscal → NFS-e</a>.</small>}
+          {data.controle_homologacao && hasProfile && !data.pode_reservar_dps_local &&
+            <small>Para preparar em uma etapa, confira a numeração e a permissão administrativa em <a href="#/fiscal/nfse">Fiscal → NFS-e</a>.</small>}
         </>}
       </fieldset>
       {error && <p className="api-message error" role="alert">{error}</p>}
       {reviewed && !fast && <p className="sale-fiscal-notice" role="status">Revisão local conferida quanto aos formatos, catálogo de códigos e dados da venda. Ainda não é uma nota fiscal nem validação oficial.</p>}
-      <button className="sale-fiscal-primary" type="submit" disabled={busy || reservationUncertain || (fast && !fastConfirmed)}>
+      <button className="sale-fiscal-primary" type="submit" disabled={busy || reservationUncertain || (fast ? !fastConfirmed : !manualConfirmed)}>
         {fast ? (busy ? 'Preparando…' : 'Preparar NFS-e de teste') : (busy ? 'Conferindo…' : reviewed ? 'Conferir novamente' : 'Conferir revisão')}
       </button>
     </form>}

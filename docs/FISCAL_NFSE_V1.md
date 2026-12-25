@@ -329,3 +329,21 @@ confirmar a classificação; nenhum resultado assinala essa confirmação.
 O campo municipal continua a ser conferido por venda. Não altera o layout
 XML nem habilita emissão. Fonte: Manual dos Municípios API Emissor Público
 v1.2 (23/11/2026) e cópia pública do OpenAPI ADN Parâmetros Municipais.
+
+### Preparação pela venda: dados recuperados antecipadamente
+
+A consulta retorna a data comercial já registrada na venda (ou nulo). Ela
+é uma sugestão editável de competência, **não** a confirmação da data
+efetiva da prestação. Alterar a data comercial invalida referências de
+revisão anteriores. Sem data registrada, o campo continua em branco.
+O município da prestação e a retenção nunca são presumidos.
+
+Assim que a competência é exibida/alterada, a prévia mostra se existe um
+período confirmado com o mesmo regime e mês, e separa a estimativa do
+Simples do ISS. Não usa valores de outra competência, não grava parâmetros,
+não cria perfil fiscal e não consulta/transmite documentos. Sem período
+confirmado, o atalho de reserva permanece indisponível, com acesso à
+configuração fiscal. Alterações nos campos desmarcam ambas as confirmações
+de revisão/preparação. A validação e a reserva continuam separadamente
+protegidas no backend, sem alteração de numeração ou banco de dados nesta
+etapa. A emissão continua indisponível.

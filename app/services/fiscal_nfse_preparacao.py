@@ -36,11 +36,6 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
         classificacao = fiscal_servicos_nfse.classificacao_venda(db, empresa_id, base.itens)
         empresa = fiscal_service._empresa(db, empresa_id)
         parametros = fiscal_parametros_nfse.parametros_empresa(empresa)
-        base.referencia_preparacao = fiscal_servicos_nfse._hash([
-            base.referencia_preparacao, classificacao, fiscal_servicos_nfse.CATALOGO["sha256"], parametros.referencia,
-        ])
-        if revisao and revisao.referencia_preparacao != base.referencia_preparacao:
-            raise ValueError("A venda ou os cadastros fiscais mudaram. Reabra a preparação da NFS-e.")
 
         cfg = fiscal_service._configuracao(empresa)
         endereco = cfg.endereco
@@ -57,6 +52,15 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
         ).one_or_none()
         if pedido is None:
             raise LookupError("Venda não encontrada para a empresa ativa.")
+
+        # Data da venda é uma sugestão editável, não data do fato gerador.
+        # Alterá-la invalida a referência da revisão anterior.
+        base.referencia_preparacao = fiscal_servicos_nfse._hash([
+            base.referencia_preparacao, classificacao, fiscal_servicos_nfse.CATALOGO["sha256"],
+            parametros.referencia, pedido.data_venda,
+        ])
+        if revisao and revisao.referencia_preparacao != base.referencia_preparacao:
+            raise ValueError("A venda ou os cadastros fiscais mudaram. Reabra a preparação da NFS-e.")
 
         # Venda por revenda exige escolha expressa do tomador. Nesta primeira
         # entrega não presumimos cliente final, revendedor ou intermediário.
@@ -135,7 +139,7 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
                 ):
                     raise ValueError("A classificação informada difere do perfil confirmado. Confira o cadastro fiscal ou separe os serviços.")
         return PreparacaoNfse(
-            preparacao=base, prestador=prestador, tomador=tomador,
+            preparacao=base, prestador=prestador, tomador=tomador, data_venda=pedido.data_venda,
             regime_tributario=cfg.regime_tributario,
             provedor_alvo="EMISSOR_NACIONAL" if nacional else None,
             leiaute_alvo="1.02" if nacional else None,

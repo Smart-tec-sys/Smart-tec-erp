@@ -538,6 +538,31 @@ def test_nfse_sem_servico_e_cliente_alheio_bloqueados(fiscal):
     assert "SEM_ITENS_COMPATIVEIS" in {p["codigo"] for p in data["pendencias_cadastrais"]}
 
 
+def test_nfse_data_venda_e_sugestao_e_invalida_revisao_anterior(fiscal):
+    from datetime import date
+    configurar_nfse_teste(fiscal)
+    db, venda, _, _, client = fiscal
+    path = "/fiscal/vendas/1/nfse/preparacao"
+    venda.data_venda = None
+    db.commit()
+    assert client.get(path).json()["data_venda"] is None
+    venda.data_venda = date(2026, 12, 20)
+    db.commit()
+    consulta = client.get(path).json()
+    assert consulta["data_venda"] == "2026-12-20"
+    assert consulta["revisao"] is None
+    payload = {**dados_revisao_nfse(consulta), "competencia": "2026-12-24"}
+    revisada = client.post(path, json=payload)
+    assert revisada.status_code == 200, revisada.text
+    assert revisada.json()["data_venda"] == "2026-12-20"
+    assert revisada.json()["revisao"]["competencia"] == "2026-12-24"
+    assert venda.data_venda == date(2026, 12, 20)
+    venda.data_venda = date(2026, 12, 21)
+    db.commit()
+    assert client.post(path, json=payload).status_code == 409
+    assert client.get(path).json()["data_venda"] == "2026-12-21"
+
+
 def test_nfse_consulta_de_outra_empresa_bloqueada(fiscal):
     _, _, _, api, client = fiscal
     api.dependency_overrides[get_current_tenant] = lambda: TenantContext(empresa_id=2, user_id=2)

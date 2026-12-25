@@ -96,6 +96,8 @@ class PreparacaoNfse(DadosFiscais):
     preparacao: PreparacaoFiscal
     prestador: ParteNfse
     tomador: ParteNfse | None = None
+    # Data comercial registrada; sugestão de competência, nunca fato gerador confirmado.
+    data_venda: date | None = None
     regime_tributario: str | None = None
     provedor_alvo: Literal["EMISSOR_NACIONAL"] | None = None
     leiaute_alvo: Literal["1.02"] | None = None
