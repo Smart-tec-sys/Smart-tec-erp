@@ -256,6 +256,7 @@ export type NfseLocalControl = {
   proximo_numero: string | null; contexto_valido: boolean
   cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
   diagnostico_conexao_disponivel?: boolean
+  consulta_dps_disponivel?: boolean
   transmissao_habilitada: false; aviso: string
 }
 function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
@@ -270,6 +271,7 @@ function validControl(data: NfseLocalControl, companyId: number) {
   return data?.empresa_id === companyId && data.transmissao_habilitada === false &&
     typeof data.disponivel === 'boolean' && typeof data.contexto_valido === 'boolean' &&
     (data.diagnostico_conexao_disponivel === undefined || typeof data.diagnostico_conexao_disponivel === 'boolean') &&
+    (data.consulta_dps_disponivel === undefined || typeof data.consulta_dps_disponivel === 'boolean') &&
     Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId))
 }
 async function localRequest<T>(companyId: number, path: string, method = 'GET', payload?: object): Promise<T> {
@@ -353,6 +355,30 @@ export async function testNfseConnection(companyId: number): Promise<NfseConnect
       data.tls_estabelecido !== (data.status === 'TLS_ESTABELECIDO') ||
       (data.consulta_municipal !== undefined && !validMunicipalQuery(data.consulta_municipal, data.tls_estabelecido))) {
     throw new Error('Resposta incompatível com o diagnóstico de homologação.')
+  }
+  return data
+}
+
+
+export type NfseDpsQuery = {
+  empresa_id: number; ambiente: 'HOMOLOGACAO'; serie: number; numero: string
+  status: 'HTTP_RECEBIDO' | 'SEM_RESPOSTA'; codigo_http: number | null
+  disponibilidade_confirmada: false; dps_enviada: false; numero_reservado: false
+}
+
+export async function queryNfseDps(companyId: number, serie: number, numero: number): Promise<NfseDpsQuery> {
+  const data = await localRequest<NfseDpsQuery>(companyId, 'nfse/consultar-dps-homologacao', 'POST', {
+    serie, numero, confirmacao_consulta_homologacao: true,
+  })
+  const code = data?.codigo_http
+  if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
+      data.serie !== serie || data.numero !== String(numero) ||
+      data.disponibilidade_confirmada !== false || data.dps_enviada !== false ||
+      data.numero_reservado !== false ||
+      !((data.status === 'SEM_RESPOSTA' && code === null) ||
+        (data.status === 'HTTP_RECEBIDO' && typeof code === 'number' &&
+         Number.isInteger(code) && code >= 100 && code <= 599))) {
+    throw new Error('Resposta incompatível com a consulta da DPS de homologação.')
   }
   return data
 }

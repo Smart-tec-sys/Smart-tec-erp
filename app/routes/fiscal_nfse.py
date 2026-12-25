@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
@@ -160,3 +160,8 @@ def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
 @router.post("/nfse/diagnostico-conexao", response_model=DiagnosticoConexaoNfse)
 def diagnosticar_conexao_nfse(dados: DiagnosticoConexaoNfseInput, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_conexao.diagnosticar(db, tenant))
+
+
+@router.post("/nfse/consultar-dps-homologacao", response_model=ConsultaDpsNfse)
+def consultar_dps_homologacao(dados: ConsultaDpsNfseInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_conexao.consultar_dps(db, tenant, dados))

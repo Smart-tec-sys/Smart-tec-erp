@@ -17,11 +17,11 @@ try{
   server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height,allowed,controlEnabled,diagnosticEnabled,municipalDenied=false] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false],[390,844,true,true,true,true]]){
+  for(const [width,height,allowed,controlEnabled,diagnosticEnabled,municipalDenied=false,dpsCode=null] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false],[390,844,true,true,true,true],[1280,900,true,true,true,false,404],[390,844,true,true,true,false,200],[390,844,true,true,true,false,403],[390,844,false,true,true,false,404]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     let params={empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
-    if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
-    let puts=0,sequencePuts=0,diagnosticPosts=0
+    if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,consulta_dps_disponivel:dpsCode!==null,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
+    let puts=0,sequencePuts=0,diagnosticPosts=0,dpsPosts=0
     const unexpected=[],errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -35,6 +35,12 @@ try{
         diagnosticPosts++
         const tls=width>500||municipalDenied
         return route.fulfill({json:{empresa_id:1,ambiente:'HOMOLOGACAO',status:tls?'TLS_ESTABELECIDO':'TLS_INDISPONIVEL',a1_validado:true,validade_ate:'2027-01-01T12:00:00Z',tls_estabelecido:tls,consulta_municipal:municipalDenied?{status:'HTTP_NAO_OK',codigo_http:403}:{status:tls?'JSON_RECEBIDO':'TLS_PENDENTE',codigo_http:tls?200:null},credenciamento_verificado:false,transmissao_habilitada:false,dps_enviada:false}})
+      }
+      if(url.pathname==='/mock/fiscal/nfse/consultar-dps-homologacao'){
+        assert.equal(req.method(),'POST')
+        assert.deepEqual(req.postDataJSON(),{serie:12,numero:7,confirmacao_consulta_homologacao:true})
+        dpsPosts++
+        return route.fulfill({json:{empresa_id:1,ambiente:'HOMOLOGACAO',serie:12,numero:'7',status:'HTTP_RECEBIDO',codigo_http:dpsCode,disponibilidade_confirmada:false,dps_enviada:false,numero_reservado:false}})
       }
       if(url.pathname==='/mock/fiscal/nfse/numeracao-homologacao'){
         assert.equal(req.method(),'PUT')
@@ -79,16 +85,31 @@ try{
           await page.getByLabel('Série da DPS (API)').fill('12')
           await page.getByLabel('Próximo número da DPS de teste').fill('7')
           assert(await page.getByRole('button',{name:'Configurar numeração de teste'}).isDisabled())
-          await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).check()
-          await page.getByRole('button',{name:'Configurar numeração de teste'}).click()
-          await page.getByText('Próximo número local',{exact:false}).waitFor()
-          assert.equal(await page.getByRole('button',{name:'Configurar numeração de teste'}).count(),0)
-          assert.equal(sequencePuts,1)
-          await page.reload()
-          await page.getByText('Próximo número local',{exact:false}).waitFor()
+          const query=page.getByRole('button',{name:'Consultar número de teste'})
+          if(dpsCode!==null){
+            await query.click()
+            await page.getByText('DPS 7 / 12: HTTP '+dpsCode,{exact:false}).waitFor()
+            assert.equal(dpsPosts,1)
+            assert.equal(sequencePuts,0)
+            assert(await page.getByRole('button',{name:'Configurar numeração de teste'}).isDisabled())
+            if(dpsCode===200)assert(await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).isDisabled())
+            await page.getByLabel('Próximo número da DPS de teste').fill('8')
+            assert.equal(await page.getByText('DPS 7 / 12:',{exact:false}).count(),0)
+            await page.getByLabel('Próximo número da DPS de teste').fill('7')
+          }else assert.equal(await query.count(),0)
+          if(dpsCode!==200){
+            await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).check()
+            await page.getByRole('button',{name:'Configurar numeração de teste'}).click()
+            await page.getByText('Próximo número local',{exact:false}).waitFor()
+            assert.equal(await page.getByRole('button',{name:'Configurar numeração de teste'}).count(),0)
+            assert.equal(sequencePuts,1)
+            await page.reload()
+            await page.getByText('Próximo número local',{exact:false}).waitFor()
+          }else assert.equal(sequencePuts,0)
         }else{
           assert.equal(await page.getByRole('button',{name:'Configurar numeração de teste'}).count(),0)
           assert.equal(sequencePuts,0)
+          assert.equal(await page.getByRole('button',{name:'Consultar número de teste'}).count(),0)
         }
       }else assert.equal(await page.getByText('Controle de homologação',{exact:true}).count(),0)
       assert.equal(diagnosticPosts,0)

@@ -1,7 +1,7 @@
 """Diagnóstico A1, TLS e consulta municipal da NFS-e em homologação.
 
-Somente GET de convênio municipal com flag adicional. Não gera, assina,
-envia DPS nem consulta documentos fiscais. Resposta HTTP/JSON não comprova
+GET de convênio municipal e HEAD de identificador DPS com flags separados.
+Não gera, assina, envia DPS nem recupera documentos fiscais. Resposta HTTP/JSON não comprova
 a habilitação individual do prestador nem a aceitação de uma DPS.
 """
 import http.client
@@ -14,7 +14,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from fastapi import HTTPException
 from sqlalchemy import inspect
 
-from app.schemas.fiscal_nfse import ConsultaMunicipalNfse, DiagnosticoConexaoNfse
+from app.schemas.fiscal_nfse import ConsultaDpsNfse, ConsultaMunicipalNfse, DiagnosticoConexaoNfse
 from app.services.fiscal_cadastros import _empresa
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_cofre_a1 import CofreIndisponivel, abrir_a1_interno
@@ -38,6 +38,11 @@ TIMEOUT_TLS = 10
 HOST_ADN_TESTE = "adn.producaorestrita.nfse.gov.br"
 MAX_CONVENIO_BYTES = 128 * 1024
 FLAG_CONSULTA_MUNICIPAL = "SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_MUNICIPAL"
+FLAG_CONSULTA_DPS = "SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_DPS"
+# Manual oficial HEAD /dps/{id}; prefixo corroborado pela referência pública
+# do cliente nfse-php e documentação fiscalapi (produção restrita).
+# Sem confirmação do Swagger ao vivo, nenhum HTTP 404 prova número livre.
+PREFIXO_DPS_TESTE = "/SefinNacional/dps/"
 
 
 def _banco_autorizado(db):
@@ -139,9 +144,11 @@ def _consultar_municipio(contexto, municipio):
         conexao.close()
 
 
-def diagnosticar(db, tenant):
-    if not disponivel(db, tenant):
-        raise HTTPException(404, "Diagnóstico NFS-e de homologação indisponível.")
+def consulta_dps_disponivel(db, tenant):
+    return os.getenv(FLAG_CONSULTA_DPS) == "1" and disponivel(db, tenant)
+
+
+def _preparar_contexto(db, tenant):
     autorizar(db, tenant)
     empresa = _empresa(db, tenant)
     cnpj = _documento(empresa.documento)
@@ -165,7 +172,13 @@ def diagnosticar(db, tenant):
         # Reduz o tempo de vida das referências; não promete zerar bytes
         # imutáveis do Python ou objetos internos do OpenSSL.
         pfx = senha = chave = certificado = cadeia = envelope = None
+    return empresa, cnpj, validade, contexto
 
+
+def diagnosticar(db, tenant):
+    if not disponivel(db, tenant):
+        raise HTTPException(404, "Diagnóstico NFS-e de homologação indisponível.")
+    empresa, _, validade, contexto = _preparar_contexto(db, tenant)
     try:
         _testar_tls(contexto)
     except (OSError, ValueError):
@@ -188,4 +201,47 @@ def diagnosticar(db, tenant):
         empresa_id=empresa.id, validade_ate=validade,
         status="TLS_ESTABELECIDO", tls_estabelecido=True,
         consulta_municipal=consulta,
+    )
+
+
+def _head_dps(contexto, municipio, cnpj, serie, numero):
+    """Uma única consulta HEAD; sem payload, corpo de resposta ou redirects."""
+    municipio, cnpj = _municipio(municipio), _documento(cnpj)
+    if (len(cnpj) != 14 or not cnpj.isascii() or not cnpj.isdigit()
+            or type(serie) is not int or not 1 <= serie <= 49999
+            or type(numero) is not int or not 1 <= numero <= 999999999999999
+            or not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED):
+        raise ValueError("Dados da consulta DPS incompatíveis.")
+    identificador = f"DPS{municipio}2{cnpj}{serie:05d}{numero:015d}"
+    conexao = http.client.HTTPSConnection(
+        HOST_SEFIN_TESTE, 443, context=contexto, timeout=TIMEOUT_TLS,
+    )
+    try:
+        conexao.connect()
+        tls = conexao.sock
+        if tls is None or tls.version() not in ("TLSv1.2", "TLSv1.3") or not tls.getpeercert():
+            return None
+        conexao.request("HEAD", PREFIXO_DPS_TESTE + identificador,
+                        headers={"Connection": "close"})
+        with conexao.getresponse() as resposta:
+            codigo = resposta.status
+            return codigo if type(codigo) is int and 100 <= codigo <= 599 else None
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        conexao.close()
+
+
+def consultar_dps(db, tenant, dados):
+    if not consulta_dps_disponivel(db, tenant):
+        raise HTTPException(404, "Consulta de DPS de homologação indisponível.")
+    empresa, cnpj, _, contexto = _preparar_contexto(db, tenant)
+    municipio = _municipio(_configuracao(empresa).endereco.codigo_municipio)
+    codigo = _head_dps(contexto, municipio, cnpj, dados.serie, dados.numero)
+    # 404 pode significar rota ausente; HEAD não retorna corpo para distingui-lo.
+    # Não concluir disponibilidade, não reservar, não atualizar a sequência.
+    return ConsultaDpsNfse(
+        empresa_id=empresa.id, serie=dados.serie, numero=str(dados.numero),
+        status="HTTP_RECEBIDO" if codigo is not None else "SEM_RESPOSTA",
+        codigo_http=codigo,
     )

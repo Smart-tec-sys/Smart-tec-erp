@@ -296,3 +296,84 @@ def test_municipio_injetado_e_contexto_inseguro_nao_abrem_conexao(monkeypatch):
         with pytest.raises(ValueError):
             conexao._consultar_municipio(ssl_contexto, municipio)
     http.assert_not_called()
+
+
+ROTA_DPS = "/fiscal/nfse/consultar-dps-homologacao"
+CONSULTA_DPS = {"serie": 1, "numero": 1, "confirmacao_consulta_homologacao": True}
+
+
+@pytest.mark.parametrize("codigo", [200, 301, 400, 401, 403, 404, 405, 429, 500])
+def test_head_dps_sem_envio_reserva_ou_confirmacao_de_disponibilidade(consulta, monkeypatch, codigo):
+    ((db, _, _, _, client), abertura, tls), http, externa = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    externa.status = codigo
+    counts = [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    r = client.post(ROTA_DPS, json=CONSULTA_DPS)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert r.json() == {"empresa_id": 1, "ambiente": "HOMOLOGACAO", "serie": 1, "numero": "1",
+                        "status": "HTTP_RECEBIDO", "codigo_http": codigo,
+                        "disponibilidade_confirmada": False, "dps_enviada": False, "numero_reservado": False}
+    assert counts == [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    http.assert_called_once()
+    host, port = http.call_args.args
+    assert (host, port) == (conexao.HOST_SEFIN_TESTE, 443)
+    assert http.call_args.kwargs["context"].check_hostname
+    cnpj = conexao._documento(db.get(EmpresaDB, 1).documento)
+    http.return_value.request.assert_called_once_with(
+        "HEAD", "/SefinNacional/dps/DPS35503082" + cnpj + "00001" + "000000000000001",
+        headers={"Connection": "close"},
+    )
+    externa.read.assert_not_called()
+    http.return_value.close.assert_called_once()
+    abertura.assert_called_once_with(1)
+    tls.assert_not_called()
+    assert cnpj not in r.text
+
+
+@pytest.mark.parametrize("flag,valor", [(conexao.FLAG_CONSULTA_DPS, "0"),
+                                        ("SMARTTEC_ENV", "production"),
+                                        ("SMARTTEC_NFSE_HOMOLOGACAO_EMPRESA_ID", "2")])
+def test_head_dps_bloqueado_fora_escopo(consulta, monkeypatch, flag, valor):
+    ((_, _, _, _, client), abertura, tls), http, _ = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    monkeypatch.setenv(flag, valor)
+    assert client.post(ROTA_DPS, json=CONSULTA_DPS).status_code == 404
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("payload", [
+    {"serie": 0}, {"serie": 50000}, {"numero": 0}, {"numero": 10**15},
+    {"numero": "1"}, {"confirmacao_consulta_homologacao": False}, {"url": "https://example.invalid"},
+    {"cnpj": "11222333000181"},
+])
+def test_head_dps_rejeita_entradas_invalidas(consulta, monkeypatch, payload):
+    ((_, _, _, _, client), abertura, _), http, _ = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    assert client.post(ROTA_DPS, json={**CONSULTA_DPS, **payload}).status_code == 422
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+def test_head_dps_exige_admin(consulta, monkeypatch):
+    ((db, _, _, _, client), abertura, _), http, _ = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    db.query(EmpresaUsuarioDB).update({"papel": "USUARIO"})
+    db.commit()
+    assert client.post(ROTA_DPS, json=CONSULTA_DPS).status_code == 403
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+def test_head_dps_timeout_sem_detalhes(consulta, monkeypatch):
+    ((_, _, _, _, client), _, _), http, _ = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    http.return_value.connect.side_effect = TimeoutError("NAO_EXIBIR")
+    r = client.post(ROTA_DPS, json=CONSULTA_DPS)
+    assert r.status_code == 200
+    assert r.json()["status"] == "SEM_RESPOSTA" and r.json()["codigo_http"] is None
+    assert r.json()["disponibilidade_confirmada"] is False
+    assert "NAO_EXIBIR" not in r.text
+    http.return_value.request.assert_not_called()
+    http.return_value.close.assert_called_once()

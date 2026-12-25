@@ -86,7 +86,8 @@ def controle(db, tenant):
     return ControleNfse(empresa_id=empresa.id, disponivel=True,
                         serie=seq.serie if seq else None, proximo_numero=str(seq.proximo_numero) if seq else None,
                         contexto_valido=contexto_valido, cofre_a1_armazenado=cofre,
-                        diagnostico_conexao_disponivel=fiscal_nfse_conexao.disponivel(db, tenant), registros=[_resumo(r) for r in rows],
+                        diagnostico_conexao_disponivel=fiscal_nfse_conexao.disponivel(db, tenant),
+                        consulta_dps_disponivel=fiscal_nfse_conexao.consulta_dps_disponivel(db, tenant), registros=[_resumo(r) for r in rows],
                         aviso="Somente controle local de homologação; transmissão indisponível.")
 
 

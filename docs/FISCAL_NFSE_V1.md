@@ -275,3 +275,22 @@ não tenta novamente automaticamente. Confere também total, tenant e
 identidade da venda. Os fluxos consultivos e cenários bloqueados continuam
 disponíveis. Não há alteração de API, banco, flags, A1, numeração fiscal
 ou transmissão. Os testes visuais usam exclusivamente dados sintéticos.
+
+### Consulta da DPS em produção restrita
+
+O botão **Consultar número de teste** usa a série e o número digitados
+para enviar exclusivamente HEAD ao host oficial da SEFIN de produção
+restrita, com o A1 já validado, sem corpo, redirecionamento ou leitura de
+documentos. Flag independente `SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_DPS=1`
+somente no staging autorizado; mantém as restrições de tenant, banco,
+admin ativo, cofre e TLS. A resposta não inclui CNPJ, identificador, XML
+nem chave de acesso. Não grava, não reserva e não modifica sequência.
+
+O manual nacional documenta HEAD /dps/{id}; o prefixo /SefinNacional foi
+corroborado por referências públicas de integração. Sem confirmação do
+Swagger atual, 404 é ambíguo (rota ou registro ausente), e 200 é tratado
+como possível NFS-e existente, bloqueando a configuração pela interface
+enquanto o resultado estiver associado à entrada. Nenhum retorno
+confirma automaticamente disponibilidade, credenciamento ou emissão.
+Configuração manual exige confirmação separada; a consulta não a marca.
+A numeração da NFS-e municipal anterior não define a série/número da DPS.

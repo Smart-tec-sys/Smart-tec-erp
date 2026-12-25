@@ -203,6 +203,24 @@ class DiagnosticoConexaoNfse(DadosFiscais):
     dps_enviada: Literal[False] = False
 
 
+class ConsultaDpsNfseInput(DadosFiscais):
+    serie: int = Field(ge=1, le=49999, strict=True)
+    numero: int = Field(ge=1, le=999999999999999, strict=True)
+    confirmacao_consulta_homologacao: Literal[True]
+
+
+class ConsultaDpsNfse(DadosFiscais):
+    empresa_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    serie: int
+    numero: str
+    status: Literal["HTTP_RECEBIDO", "SEM_RESPOSTA"]
+    codigo_http: int | None = Field(default=None, ge=100, le=599)
+    disponibilidade_confirmada: Literal[False] = False
+    dps_enviada: Literal[False] = False
+    numero_reservado: Literal[False] = False
+
+
 class ControleNfse(DadosFiscais):
     empresa_id: int
     disponivel: bool
@@ -211,6 +229,7 @@ class ControleNfse(DadosFiscais):
     contexto_valido: bool = False
     cofre_a1_armazenado: bool | None = None
     diagnostico_conexao_disponivel: bool = False
+    consulta_dps_disponivel: bool = False
     registros: list[DpsLocal] = Field(default_factory=list)
     transmissao_habilitada: Literal[False] = False
     aviso: str

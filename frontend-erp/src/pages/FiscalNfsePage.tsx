@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -21,6 +21,14 @@ function municipalResult(query: NfseMunicipalQuery): string {
   }
 }
 
+function dpsResult(query: NfseDpsQuery): string {
+  const prefix = `DPS ${query.numero} / ${query.serie}: `
+  if (query.status === 'SEM_RESPOSTA') return prefix + 'consulta sem resposta; disponibilidade não confirmada.'
+  if (query.codigo_http === 200) return prefix + 'HTTP 200, possível NFS-e existente. Não utilize este número sem conferência.'
+  if (query.codigo_http === 404) return prefix + 'HTTP 404; a API não localizou o recurso consultado. Isso não confirma número livre.'
+  return prefix + `HTTP ${query.codigo_http}; disponibilidade não confirmada.`
+}
+
 export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | undefined; canEdit: boolean }) {
   const [data, setData] = useState<NfseParameters | null>(null)
   const [month, setMonth] = useState(currentCompetence)
@@ -38,6 +46,12 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [diagnosticBusy, setDiagnosticBusy] = useState(false)
   const [diagnosticError, setDiagnosticError] = useState('')
   const diagnosticGeneration = useRef(0)
+  const dpsGeneration = useRef(0)
+  const [dpsQuery, setDpsQuery] = useState<NfseDpsQuery | null>(null)
+  const [dpsBusy, setDpsBusy] = useState(false)
+  const [dpsError, setDpsError] = useState('')
+  const validSequence = /^\d{1,5}$/.test(serie) && Number(serie) >= 1 && Number(serie) <= 49999 &&
+    /^[1-9]\d{0,14}$/.test(sequence) && Number.isSafeInteger(Number(sequence))
   const control = data?.empresa_id === companyId ? data?.controle_homologacao : null
   const current = data?.periodos.find(p => p.competencia === month)
   const mei = data?.regime_tributario === 'MEI'
@@ -47,13 +61,16 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   useEffect(() => {
     let active = true
     diagnosticGeneration.current += 1
+    dpsGeneration.current += 1
+    setDpsQuery(null); setDpsBusy(false); setDpsError('')
+    setSerie(''); setSequence(''); setSequenceConfirmed(false); setSequenceError('')
     setDiagnostic(null); setDiagnosticBusy(false); setDiagnosticError('')
     setData(null); setBusy(true); setError(''); setMessage('')
     if (!companyId) { setBusy(false); setError('Selecione a empresa ativa.'); return }
     getNfseParameters(companyId).then(result => {
       if (active) setData(result)
     }).catch(e => { if (active) setError(e.message) }).finally(() => { if (active) setBusy(false) })
-    return () => { active = false; diagnosticGeneration.current += 1 }
+    return () => { active = false; diagnosticGeneration.current += 1; dpsGeneration.current += 1 }
   }, [companyId])
 
   useEffect(() => {
@@ -82,7 +99,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
 
   async function saveSequence(event: React.FormEvent) {
     event.preventDefault()
-    if (!companyId || !data || !canEdit || !sequenceConfirmed || !control?.disponivel) return
+    if (!companyId || !data || !canEdit || !sequenceConfirmed || !control?.disponivel || dpsBusy || dpsQuery?.codigo_http === 200) return
     const s = Number(serie), n = Number(sequence)
     if (!/^\d{1,5}$/.test(serie) || !/^[1-9]\d{0,14}$/.test(sequence) || s < 1 || s > 49999 || !Number.isSafeInteger(n)) {
       setSequenceError('Informe uma série de 1 a 49999 e um próximo número válido.'); return
@@ -93,6 +110,27 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       setData(previous => previous ? { ...previous, controle_homologacao: result } : previous)
     } catch (e) { setSequenceError(e instanceof Error ? e.message : 'Não foi possível configurar a numeração.') }
     finally { setSequenceBusy(false) }
+  }
+
+  function changeSequence(setValue: (v: string) => void, value: string) {
+    dpsGeneration.current += 1
+    setValue(value); setDpsQuery(null); setDpsBusy(false); setDpsError(''); setSequenceConfirmed(false)
+  }
+
+  async function verifyDps() {
+    if (!companyId || !canEdit || !control?.consulta_dps_disponivel ||
+        control.cofre_a1_armazenado !== true || !validSequence || dpsBusy || sequenceBusy) return
+    const request = ++dpsGeneration.current
+    setDpsQuery(null); setDpsBusy(true); setDpsError(''); setSequenceConfirmed(false)
+    try {
+      const result = await queryNfseDps(companyId, Number(serie), Number(sequence))
+      if (dpsGeneration.current === request) setDpsQuery(result)
+    } catch (e) {
+      if (dpsGeneration.current === request)
+        setDpsError(e instanceof Error ? e.message : 'Não foi possível consultar a DPS.')
+    } finally {
+      if (dpsGeneration.current === request) setDpsBusy(false)
+    }
   }
 
   async function verifyConnection() {
@@ -181,16 +219,24 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         {!control.contexto_valido && <p role="alert" className="fiscal-v1-error">O cadastro do prestador mudou. A sequência está bloqueada para revisão administrativa.</p>}
       </> : canEdit ? <form onSubmit={saveSequence}>
         <div className="fiscal-v1-grid">
-          <label>Série da DPS (API)<input value={serie} onChange={e => setSerie(e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy} /></label>
-          <label>Próximo número da DPS de teste<input value={sequence} onChange={e => setSequence(e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy} /></label>
+          <label>Série da DPS (API)<input value={serie} onChange={e => changeSequence(setSerie, e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy || dpsBusy} /></label>
+          <label>Próximo número da DPS de teste<input value={sequence} onChange={e => changeSequence(setSequence, e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy || dpsBusy} /></label>
         </div>
         <p>Configuração única de homologação. O número da última NFS-e não define a sequência da DPS.</p>
+        {control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true && <>
+          <button type="button" className="fiscal-v1-add" disabled={!validSequence || dpsBusy || sequenceBusy} onClick={verifyDps}>
+            {dpsBusy ? 'Consultando número…' : 'Consultar número de teste'}
+          </button>
+          <p className="fiscal-v1-muted">Consulta nacional somente de leitura. Não reserva número nem emite nota.</p>
+          {dpsError && <p role="alert" className="fiscal-v1-error">{dpsError}</p>}
+          {dpsQuery && <p role="status" className="fiscal-v1-muted">{dpsResult(dpsQuery)}</p>}
+        </>}
         <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
-          <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy}/>
+          <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200}/>
           Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.
         </label>
         {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
-        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || !serie || !sequence}>{sequenceBusy ? 'Salvando…' : 'Configurar numeração de teste'}</button>
+        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : 'Configurar numeração de teste'}</button>
       </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
       <h3>DPS locais recentes</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
