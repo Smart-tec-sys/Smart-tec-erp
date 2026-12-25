@@ -1,0 +1,194 @@
+"""Conferência consultiva de NFS-e a partir da venda. Sem DPS/XML ou emissão."""
+from datetime import date
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import Field
+
+from app.schemas.fiscal import DadosFiscais, PendenciaFiscal, PreparacaoFiscal
+
+
+class ParteNfse(DadosFiscais):
+    nome: str | None = None
+    documento: str | None = None
+    inscricao_municipal: str | None = None
+    logradouro: str | None = None
+    numero: str | None = None
+    complemento: str | None = None
+    bairro: str | None = None
+    cidade: str | None = None
+    uf: str | None = None
+    cep: str | None = None
+    municipio_codigo_ibge: str | None = None
+
+
+class RevisaoNfseInput(DadosFiscais):
+    referencia_preparacao: str = Field(pattern=r"^[a-f0-9]{64}$")
+    competencia: date
+    municipio_prestacao: str = Field(pattern=r"^[0-9]{7}$")
+    codigo_tributacao_nacional: str = Field(pattern=r"^[0-9]{6}$")
+    codigo_tributacao_municipal: str | None = Field(default=None, pattern=r"^[0-9]{3}$")
+    codigo_nbs: str | None = Field(default=None, pattern=r"^[0-9]{9}$")
+    discriminacao: str = Field(min_length=1, max_length=2000)
+    retencao_iss: Literal["RETIDO", "NAO_RETIDO"]
+    confirmacao_mesma_classificacao: Literal[True]
+
+
+class PerfilServicoInput(DadosFiscais):
+    referencia: str = Field(pattern=r"^[a-f0-9]{64}$")
+    codigo_tributacao_nacional: str = Field(pattern=r"^[0-9]{6}$")
+    codigo_nbs: str | None = Field(default=None, pattern=r"^[0-9]{9}$")
+    confirmacao_responsavel: Literal[True]
+
+
+class PerfilServicoNfse(DadosFiscais):
+    empresa_id: int
+    servico_id: int
+    descricao_servico: str
+    estado: Literal["NAO_CONFIGURADO", "CONFIRMADO", "REVISAR"]
+    codigo_tributacao_nacional: str | None = None
+    descricao_tributacao: str | None = None
+    codigo_nbs: str | None = None
+    versao_catalogo: str
+    referencia: str
+
+
+class PerfilItemNfse(PerfilServicoNfse):
+    item_id: int
+
+
+class ClassificacaoVendaNfse(DadosFiscais):
+    estado: Literal["INDISPONIVEL", "PENDENTE", "DIVERGENTE", "CONFIRMADO"]
+    perfis: list[PerfilItemNfse]
+    codigo_tributacao_nacional: str | None = None
+    codigo_nbs: str | None = None
+    descricao_tributacao: str | None = None
+
+
+class ParametrosNfsePeriodoInput(DadosFiscais):
+    referencia: str = Field(pattern=r"^[a-f0-9]{64}$")
+    competencia: str = Field(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
+    percentual_total_tributos_sn: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("99.99"), decimal_places=2,
+    )
+    confirmacao_responsavel: Literal[True]
+
+
+class ParametrosNfsePeriodo(DadosFiscais):
+    competencia: str
+    estado: Literal["CONFIRMADO", "REVISAR"]
+    regime_tributario: Literal["SIMPLES_NACIONAL", "MEI"]
+    percentual_total_tributos_sn: Decimal | None = None
+
+
+class ParametrosNfseEmpresa(DadosFiscais):
+    empresa_id: int
+    regime_tributario: str | None = None
+    referencia: str
+    periodos: list[ParametrosNfsePeriodo]
+    controle_homologacao: "ControleNfse | None" = None
+    emissao_habilitada: Literal[False] = False
+
+
+class PreparacaoNfse(DadosFiscais):
+    tipo_documento: Literal["NFSE"] = "NFSE"
+    preparacao: PreparacaoFiscal
+    prestador: ParteNfse
+    tomador: ParteNfse | None = None
+    regime_tributario: str | None = None
+    provedor_alvo: Literal["EMISSOR_NACIONAL"] | None = None
+    leiaute_alvo: Literal["1.02"] | None = None
+    pendencias_cadastrais: list[PendenciaFiscal]
+    classificacao: ClassificacaoVendaNfse
+    parametros_nfse: ParametrosNfseEmpresa | None = None
+    revisao: RevisaoNfseInput | None = None
+    pode_revisar: bool
+    controle_homologacao: bool = False
+    pode_reservar_dps_local: bool = False
+    dps_local: "DpsLocal | None" = None
+    ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
+    emissao_habilitada: Literal[False] = False
+    persistido: Literal[False] = False
+    transmitido: Literal[False] = False
+    aviso: str = (
+        "Prévia sem valor fiscal. A revisão verifica apenas dados locais e formatos; "
+        "confere existência dos códigos nacional/NBS no catálogo disponibilizado, mas não valida enquadramento, incidência, código municipal, retenções, alíquotas ou IBS/CBS. "
+        "Esta revisão não emite NFS-e. A validação técnica da DPS é separada."
+    )
+
+
+class DpsPreviaInput(DadosFiscais):
+    """Confirmação explícita do cenário limitado para teste estrutural."""
+    revisao: RevisaoNfseInput
+    confirmacao_cenario: Literal[True]
+    # Opcional: somente quando o responsável fiscal já forneceu a estimativa.
+    # Não calculada com base no preço ou no código de serviço.
+    percentual_total_tributos_sn: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("99.99"), decimal_places=2,
+    )
+
+
+class DpsPrevia(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    referencia_preparacao: str
+    status: Literal["ESTRUTURA_VALIDADA"] = "ESTRUTURA_VALIDADA"
+    leiaute: Literal["1.02"] = "1.02"
+    ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
+    total_servicos: Decimal
+    xml_sha256: str
+    esquema_validado: Literal[True] = True
+    parametros_recuperados: bool = False
+    assinatura_laboratorio_verificada: bool = False
+    pacote_api_laboratorio_validado: bool = False
+    numero_reservado: None = None
+    assinado: Literal[False] = False
+    persistido: Literal[False] = False
+    transmitido: Literal[False] = False
+    apto_transmissao: Literal[False] = False
+    pendencias_fiscais: list[str]
+    aviso: str = (
+        "Estrutura XML conferida localmente pelo XSD oficial. "
+        "Não é validação das regras fiscais nem autorização da NFS-e."
+    )
+
+
+class NumeracaoDpsInput(DadosFiscais):
+    serie: int = Field(ge=1, le=49999, strict=True)
+    proximo_numero: int = Field(ge=1, le=999999999999999, strict=True)
+    confirmacao_exclusiva_homologacao: Literal[True]
+
+
+class DpsLocalInput(DpsPreviaInput):
+    confirmacao_reserva_homologacao: Literal[True]
+
+
+class DpsLocal(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    status: Literal["PREPARADA_LOCAL"] = "PREPARADA_LOCAL"
+    serie: int
+    numero: str  # preservar precisão e impedir arredondamento em JS
+    total_servicos: Decimal
+    criado_em: str
+    assinado: Literal[False] = False
+    transmitido: Literal[False] = False
+    autorizado: Literal[False] = False
+    aviso: str = "DPS preparada localmente para homologação. Não é uma NFS-e, não foi assinada nem enviada."
+
+
+class ControleNfse(DadosFiscais):
+    empresa_id: int
+    disponivel: bool
+    serie: int | None = None
+    proximo_numero: str | None = None
+    contexto_valido: bool = False
+    cofre_a1_armazenado: bool | None = None
+    registros: list[DpsLocal] = Field(default_factory=list)
+    transmissao_habilitada: Literal[False] = False
+    aviso: str
+
+
+ParametrosNfseEmpresa.model_rebuild()
+PreparacaoNfse.model_rebuild()

@@ -39,6 +39,7 @@ import { SaleDetailPage } from './pages/SaleDetailPage'
 import { AccountingPage } from './pages/AccountingPage'
 import { FinancePage, type FinanceFocus } from './pages/FinancePage'
 import { FiscalPage } from './pages/FiscalPage'
+import { FiscalNfsePage } from './pages/FiscalNfsePage'
 import { CertificadoDigitalPage } from './pages/CertificadoDigitalPage'
 import { NewBudgetPage } from './pages/NewBudgetPage'
 import { ProductsPage } from './pages/ProductsPage'
@@ -167,7 +168,7 @@ function App() {
     const [cadastrosOpen, setCadastrosOpen] = useState(false)
     const [navegacaoInicial] = useState(() => navegacaoDoHash(window.location.hash))
     const [fiscalOpen, setFiscalOpen] = useState(() =>
-        navegacaoInicial.view === 'fiscal' || navegacaoInicial.view === 'certificate'
+        navegacaoInicial.view === 'fiscal' || navegacaoInicial.view === 'nfse' || navegacaoInicial.view === 'certificate'
     )
     const [activePage, setActivePage] = useState(navegacaoInicial.activePage)
     const [view, setView] = useState<AppView>(navegacaoInicial.view)
@@ -212,7 +213,7 @@ function App() {
             const destino = navegacaoDoHash(window.location.hash)
             if (destino.cadastro) setCadastroEntity(destino.cadastro)
             if (destino.view === 'new-budget') setBudgetId(null)
-            if (destino.view === 'fiscal' || destino.view === 'certificate') setFiscalOpen(true)
+            if (destino.view === 'fiscal' || destino.view === 'nfse' || destino.view === 'certificate') setFiscalOpen(true)
             setActivePage(destino.activePage)
             setView(destino.view)
             setMobileOpen(false)
@@ -327,7 +328,7 @@ function App() {
         setMobileOpen(false)
     }
 
-    const openFiscal = (destino: 'fiscal' | 'certificate') => {
+    const openFiscal = (destino: 'fiscal' | 'nfse' | 'certificate') => {
         setFiscalOpen(true)
         setActivePage('Fiscal')
         setView(destino)
@@ -387,7 +388,7 @@ function App() {
                             {group.items.map((item) => {
                                 const Icon = iconMap[item.icon as keyof typeof iconMap]
                                 const isFiscal = item.label === 'Fiscal'
-                                const isActive = isFiscal ? view === 'fiscal' || view === 'certificate' : activePage === item.label
+                                const isActive = isFiscal ? view === 'fiscal' || view === 'nfse' || view === 'certificate' : activePage === item.label
                                 return (
                                     <div key={item.label}>
                                         <button
@@ -430,7 +431,9 @@ function App() {
                                                 <button type="button" className={`nav-subitem ${view === 'fiscal' ? 'active' : ''}`}
                                                     aria-current={view === 'fiscal' ? 'page' : undefined}
                                                     onClick={() => openFiscal('fiscal')}>NF-e</button>
-                                                <button type="button" className="nav-subitem" disabled>NFS-e <small> · Em breve</small></button>
+                                                <button type="button" className={`nav-subitem ${view === 'nfse' ? 'active' : ''}`}
+                                                    aria-current={view === 'nfse' ? 'page' : undefined}
+                                                    onClick={() => openFiscal('nfse')}>NFS-e</button>
                                                 <button type="button" className="nav-subitem" disabled>NFC-e <small> · Em breve</small></button>
                                                 <button type="button" className={`nav-subitem ${view === 'certificate' ? 'active' : ''}`}
                                                     aria-current={view === 'certificate' ? 'page' : undefined}
@@ -600,6 +603,7 @@ function App() {
                     {view === 'profile' && <MyProfilePage />}
             {view === 'settings' && <SettingsPage />}
             {view === 'certificate' && <CertificadoDigitalPage key={authSession?.empresa.id} />}
+                    {view === 'nfse' && <FiscalNfsePage key={authSession?.empresa.id} companyId={authSession?.empresa.id} canEdit={authSession?.empresa.papel === 'OWNER' || authSession?.empresa.papel === 'ADMIN'} />}
                     {view === 'fiscal' && <FiscalPage key={authSession?.empresa.id} secaoInicial="nfe" />}
             {view === 'admin' && (
                 <AdminDashboardPage

@@ -1,0 +1,153 @@
+import { useEffect, useState } from 'react'
+import { getNfseParameters, saveNfseSequence, type NfseParameters } from '../services/fiscalNfse'
+import './FiscalPage.css'
+
+function currentCompetence() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit',
+  }).formatToParts(new Date())
+  return `${parts.find(p => p.type === 'year')?.value}-${parts.find(p => p.type === 'month')?.value}`
+}
+
+export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | undefined; canEdit: boolean }) {
+  const [data, setData] = useState<NfseParameters | null>(null)
+  const [month, setMonth] = useState(currentCompetence)
+  const [percent, setPercent] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [serie, setSerie] = useState('')
+  const [sequence, setSequence] = useState('')
+  const [sequenceConfirmed, setSequenceConfirmed] = useState(false)
+  const [sequenceBusy, setSequenceBusy] = useState(false)
+  const [sequenceError, setSequenceError] = useState('')
+  const control = data?.controle_homologacao
+  const current = data?.periodos.find(p => p.competencia === month)
+  const mei = data?.regime_tributario === 'MEI'
+  const supported = mei || data?.regime_tributario === 'SIMPLES_NACIONAL'
+  const fiscalReady = !!current && current.estado === 'CONFIRMADO'
+
+  useEffect(() => {
+    let active = true
+    setData(null); setBusy(true); setError(''); setMessage('')
+    if (!companyId) { setBusy(false); setError('Selecione a empresa ativa.'); return }
+    getNfseParameters(companyId).then(result => {
+      if (active) setData(result)
+    }).catch(e => { if (active) setError(e.message) }).finally(() => { if (active) setBusy(false) })
+    return () => { active = false }
+  }, [companyId])
+
+  useEffect(() => {
+    setPercent(current?.percentual_total_tributos_sn?.replace('.', ',') || '')
+    setConfirmed(false)
+  }, [month, data])
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault()
+    if (!data || !companyId || !canEdit || !confirmed || !supported) return
+    const normalized = percent.trim().replace(',', '.')
+    if (!mei && (!/^\d{1,2}(\.\d{1,2})?$/.test(normalized) || Number(normalized) > 99.99)) {
+      setError('Informe a estimativa percentual confirmada, com até duas casas decimais.'); return
+    }
+    setBusy(true); setError(''); setMessage('')
+    try {
+      const result = await getNfseParameters(companyId, {
+        referencia: data.referencia, competencia: month,
+        percentual_total_tributos_sn: mei ? null : normalized,
+        confirmacao_responsavel: true,
+      })
+      setData(result); setMessage('Parâmetros salvos para esta competência. Serão recuperados automaticamente na venda.')
+    } catch (e) { setError(e instanceof Error ? e.message : 'Não foi possível salvar.') }
+    finally { setBusy(false) }
+  }
+
+  async function saveSequence(event: React.FormEvent) {
+    event.preventDefault()
+    if (!companyId || !data || !canEdit || !sequenceConfirmed || !control?.disponivel) return
+    const s = Number(serie), n = Number(sequence)
+    if (!/^\d{1,5}$/.test(serie) || !/^[1-9]\d{0,14}$/.test(sequence) || s < 1 || s > 49999 || !Number.isSafeInteger(n)) {
+      setSequenceError('Informe uma série de 1 a 49999 e um próximo número válido.'); return
+    }
+    setSequenceBusy(true); setSequenceError('')
+    try {
+      const result = await saveNfseSequence(companyId, s, n)
+      setData(previous => previous ? { ...previous, controle_homologacao: result } : previous)
+    } catch (e) { setSequenceError(e instanceof Error ? e.message : 'Não foi possível configurar a numeração.') }
+    finally { setSequenceBusy(false) }
+  }
+
+  return <main className="fiscal-v1">
+    <header className="fiscal-v1-head"><h1>Notas fiscais de serviços</h1>
+      <p>Configure a tributação da empresa e prepare a NFS-e pela venda.</p>
+    </header>
+    <section className="fiscal-v1-panel">
+      <div className="fiscal-v1-selected-product">
+        <div><strong>Preparação de NFS-e</strong><small>Desenvolvimento · sem emissão fiscal</small></div>
+        <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
+      </div>
+      <h2>Parâmetros fiscais por competência</h2>
+      <p>Confirme com o responsável fiscal. O ERP recupera esses dados nas vendas do mesmo mês, sem recalcular tributos.</p>
+      <div className="fiscal-v1-tabs">
+        <a className="fiscal-v1-add" href="#/cadastros/servicos">Classificar serviços</a>
+        <a className="fiscal-v1-add" href="#/fiscal/nfe">Dados fiscais da empresa</a>
+      </div>
+      {error && <p className="fiscal-v1-error" role="alert">{error}</p>}
+      {message && <p className="fiscal-v1-success" role="status">{message}</p>}
+      {data && <>
+        <p>Regime: <strong>{mei ? 'MEI' : data.regime_tributario === 'SIMPLES_NACIONAL' ? 'Simples Nacional' : 'Fora do escopo inicial'}</strong></p>
+        <form onSubmit={save}>
+          <div className="fiscal-v1-grid">
+            <label>Competência<input type="month" value={month} required disabled={busy} min="2000-01" max="2099-12" onChange={e => { setMonth(e.target.value); setMessage(''); setError('') }} /></label>
+            {!mei && supported && <label>Estimativa aproximada dos tributos do Simples (%)
+              <input value={percent} required disabled={!canEdit || busy} inputMode="decimal" maxLength={5}
+                placeholder="Percentual informado pelo contador" onChange={e => { setPercent(e.target.value); setConfirmed(false); setMessage('') }} />
+            </label>}
+          </div>
+          <p role="status" className={fiscalReady ? 'fiscal-v1-success' : 'fiscal-v1-muted'}>
+            {fiscalReady ? 'Parâmetros confirmados nesta competência.' : current ? 'Revisão necessária: dados da empresa alterados.' : 'Competência ainda não configurada.'}
+          </p>
+          {supported && canEdit && <>
+            <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
+              <input type="checkbox" style={{width:'auto',marginTop:3}} checked={confirmed} required disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
+              Confirmo que o responsável fiscal conferiu os parâmetros desta competência.
+            </label>
+            <button className="fiscal-v1-save" type="submit" disabled={busy || !confirmed || !month || (!mei && !percent.trim())}>{busy ? 'Salvando…' : 'Salvar parâmetros'}</button>
+          </>}
+          {!canEdit && <p>Somente administrador pode confirmar os parâmetros fiscais.</p>}
+          {!supported && <p>Confira o regime e os dados da empresa antes de configurar a NFS-e.</p>}
+        </form>
+      </>}
+      {!data && busy && <p role="status">Carregando configuração…</p>}
+      <details className="fiscal-v1-setup fiscal-v1-setup-compact">
+        <summary>Limites do desenvolvimento</summary>
+        <p>Validação XSD, assinatura fictícia e pacote de integração local. A numeração local é isolada em ambiente de homologação habilitado. Certificado A1 real, transmissão e documentos autorizados ainda não habilitados.</p>
+      </details>
+    </section>
+    {control?.disponivel && <section className="fiscal-v1-panel">
+      <h2>Controle de homologação</h2>
+      <p>{control.aviso}</p>
+      <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
+      {control.serie != null ? <>
+        <p>Série <strong>{control.serie}</strong> · Próximo número local <strong>{control.proximo_numero}</strong></p>
+        {!control.contexto_valido && <p role="alert" className="fiscal-v1-error">O cadastro do prestador mudou. A sequência está bloqueada para revisão administrativa.</p>}
+      </> : canEdit ? <form onSubmit={saveSequence}>
+        <div className="fiscal-v1-grid">
+          <label>Série da DPS (API)<input value={serie} onChange={e => setSerie(e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy} /></label>
+          <label>Próximo número de teste<input value={sequence} onChange={e => setSequence(e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy} /></label>
+        </div>
+        <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
+          <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy}/>
+          Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.
+        </label>
+        {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
+        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || !serie || !sequence}>{sequenceBusy ? 'Salvando…' : 'Configurar numeração de teste'}</button>
+      </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
+      <h3>DPS locais recentes</h3>
+      {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
+        {control.registros.map(r => <div key={r.pedido_id}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small></div>)}
+      </div> : <p>Nenhuma DPS local registrada.</p>}
+      <a className="fiscal-v1-add" href="#/vendas">Ir para vendas</a>
+    </section>}
+  </main>
+}

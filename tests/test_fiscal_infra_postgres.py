@@ -492,3 +492,33 @@ def test_instalador_producao_transacional_e_idempotente(pg):
         with pytest.raises(RuntimeError, match="parcial"):
             mig.inspecionar(c, schema)
     conn.rollback()
+
+
+def test_migration_nfse_controle_separacao_restricoes(pg):
+    """Executado somente no banco descartável opt-in já protegido por esta suíte."""
+    conn, _ = pg
+    with conn.cursor() as cur:
+        cur.execute(migration_arquivo("20261224_fiscal_nfse_controle_up.sql"))
+        cur.execute(migration_arquivo("20261224_fiscal_nfse_controle_up.sql"))
+        cur.execute("""
+            INSERT INTO fiscal_nfse_numeracoes
+              (empresa_id, ambiente, cnpj, municipio, serie, proximo_numero, usuario_id)
+              VALUES (1,'HOMOLOGACAO','11222333000181','3550308',12,7,1)
+        """)
+        for cmd in [
+            """INSERT INTO fiscal_nfse_numeracoes
+            (empresa_id, ambiente, cnpj, municipio, serie, proximo_numero, usuario_id)
+            VALUES (2,'PRODUCAO','11222333000181','3550308',12,7,1)""",
+            """INSERT INTO fiscal_nfse_numeracoes
+            (empresa_id, ambiente, cnpj, municipio, serie, proximo_numero, usuario_id)
+            VALUES (2,'HOMOLOGACAO','11222333000181','3550308',12,7,1)""",
+        ]:
+            cur.execute("SAVEPOINT nfse_teste")
+            with pytest.raises(psycopg2.IntegrityError):
+                cur.execute(cmd)
+            cur.execute("ROLLBACK TO SAVEPOINT nfse_teste")
+        cur.execute("SELECT count(*) FROM fiscal_nfse_numeracoes")
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT count(*) FROM fiscal_numeracoes")
+        assert cur.fetchone()[0] == 0
+    conn.rollback()

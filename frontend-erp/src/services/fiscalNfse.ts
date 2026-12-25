@@ -1,0 +1,306 @@
+import { apiConfig } from './api'
+import { getApiAuthHeaders } from './auth'
+import type { FiscalPreparation } from './fiscal'
+
+export type NfseParty = {
+  nome: string | null; documento: string | null; inscricao_municipal: string | null
+  logradouro: string | null; numero: string | null; complemento: string | null
+  bairro: string | null; cidade: string | null; uf: string | null; cep: string | null
+  municipio_codigo_ibge: string | null
+}
+export type NfseReview = {
+  referencia_preparacao: string
+  competencia: string
+  municipio_prestacao: string
+  codigo_tributacao_nacional: string
+  codigo_tributacao_municipal: string | null
+  codigo_nbs: string | null
+  discriminacao: string
+  retencao_iss: 'RETIDO' | 'NAO_RETIDO'
+  confirmacao_mesma_classificacao: true
+}
+export type NfsePreparation = {
+  tipo_documento: 'NFSE'
+  preparacao: FiscalPreparation
+  prestador: NfseParty
+  tomador: NfseParty | null
+  regime_tributario: string | null
+  provedor_alvo: 'EMISSOR_NACIONAL' | null
+  leiaute_alvo: '1.02' | null
+  pendencias_cadastrais: FiscalPreparation['pendencias']
+  classificacao: NfseClassification
+  parametros_nfse?: NfseParameters | null
+  revisao: NfseReview | null
+  pode_revisar: boolean
+  controle_homologacao?: boolean
+  pode_reservar_dps_local?: boolean
+  dps_local?: NfseLocalDps | null
+  ambiente: 'DESENVOLVIMENTO'
+  emissao_habilitada: false
+  persistido: false
+  transmitido: false
+  aviso: string
+}
+
+export async function prepareNfse(saleId: number, review?: NfseReview, expectedCompanyId?: number): Promise<NfsePreparation> {
+  if (!Number.isSafeInteger(saleId) || saleId <= 0) throw new Error('Venda inválida.')
+  const headers = await getApiAuthHeaders()
+  const companyId = Number(headers['X-Empresa-ID'])
+  if (!Number.isSafeInteger(companyId) || companyId <= 0 ||
+      (expectedCompanyId !== undefined && expectedCompanyId !== companyId)) {
+    throw new Error('Empresa ativa incompatível. Reabra a preparação da NFS-e.')
+  }
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/vendas/${saleId}/nfse/preparacao`, {
+    method: review ? 'POST' : 'GET',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(review ? { body: JSON.stringify(review) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) {
+    throw new Error('A empresa ativa mudou. Reabra a preparação da NFS-e.')
+  }
+  if (!response.ok) {
+    if (response.status === 409) {
+      const data = await response.json().catch(() => null)
+      throw new Error(typeof data?.detail === 'string' ? data.detail : 'Confira as pendências da NFS-e.')
+    }
+    throw new Error(response.status === 403 ? 'Acesso fiscal não permitido.' :
+      response.status === 404 ? 'Venda não encontrada na empresa ativa.' :
+      response.status === 422 ? 'Revise os formatos e os campos da NFS-e.' :
+      'Não foi possível carregar a preparação da NFS-e. Tente novamente.')
+  }
+  const data = await response.json() as NfsePreparation
+  const prep = data.preparacao
+  if (data.tipo_documento !== 'NFSE' || !prep || prep.empresa_id !== companyId ||
+      prep.pedido_id !== saleId || prep.tipo_documento !== 'NFSE' ||
+      prep.modelo !== null || prep.status !== 'PREPARACAO_CONSULTIVA' ||
+      prep.numero_reservado !== null || prep.persistido !== false || prep.autorizado !== false ||
+      prep.apto_transmissao !== false || data.ambiente !== 'DESENVOLVIMENTO' ||
+      data.emissao_habilitada !== false || data.persistido !== false || data.transmitido !== false ||
+      (data.dps_local != null && (!data.controle_homologacao || !validLocalDps(data.dps_local, companyId, saleId))) ||
+      !prep.itens.every(item => item.tipo_item === 'SERVICO') ||
+      (review ? data.revisao?.referencia_preparacao !== review.referencia_preparacao : data.revisao !== null)) {
+    throw new Error('Resposta incompatível com a preparação consultiva da NFS-e.')
+  }
+  return data
+}
+
+export type FiscalServiceProfile = {
+  empresa_id: number
+  servico_id: number
+  descricao_servico: string
+  estado: 'NAO_CONFIGURADO' | 'CONFIRMADO' | 'REVISAR'
+  codigo_tributacao_nacional: string | null
+  descricao_tributacao: string | null
+  codigo_nbs: string | null
+  versao_catalogo: string
+  referencia: string
+}
+export type NfseClassification = {
+  estado: 'INDISPONIVEL' | 'PENDENTE' | 'DIVERGENTE' | 'CONFIRMADO'
+  perfis: (FiscalServiceProfile & { item_id: number })[]
+  codigo_tributacao_nacional: string | null
+  codigo_nbs: string | null
+  descricao_tributacao: string | null
+}
+export type NfseCatalog = {
+  versao: string
+  fonte: string
+  resultados: { codigo: string; descricao: string }[]
+  total: number
+}
+type FiscalServiceInput = {
+  referencia: string
+  codigo_tributacao_nacional: string
+  codigo_nbs: string | null
+  confirmacao_responsavel: true
+}
+async function nfseProfileRequest<T>(path: string, companyId: number, payload?: FiscalServiceInput): Promise<T> {
+  const headers = await getApiAuthHeaders()
+  if (companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou. Reabra o cadastro.')
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/nfse/${path}`, {
+    method: payload ? 'PUT' : 'GET', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou. Reabra o cadastro.')
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'Não foi possível consultar ou salvar a classificação fiscal.')
+  }
+  return await response.json() as T
+}
+export async function getFiscalServiceProfile(serviceId: number, companyId: number, payload?: FiscalServiceInput) {
+  const profile = await nfseProfileRequest<FiscalServiceProfile>(`servicos/${serviceId}`, companyId, payload)
+  if (profile.empresa_id !== companyId || profile.servico_id !== serviceId) throw new Error('Perfil incompatível com o serviço e empresa ativos.')
+  return profile
+}
+export const searchNfseCatalog = (search: string, companyId: number) =>
+  nfseProfileRequest<NfseCatalog>(`catalogo?busca=${encodeURIComponent(search)}`, companyId)
+
+export type NfseDpsPreview = {
+  empresa_id: number
+  pedido_id: number
+  referencia_preparacao: string
+  status: 'ESTRUTURA_VALIDADA'
+  leiaute: '1.02'
+  ambiente: 'DESENVOLVIMENTO'
+  total_servicos: string
+  xml_sha256: string
+  esquema_validado: true
+  parametros_recuperados: boolean
+  assinatura_laboratorio_verificada: boolean
+  pacote_api_laboratorio_validado: boolean
+  numero_reservado: null
+  assinado: false
+  persistido: false
+  transmitido: false
+  apto_transmissao: false
+  pendencias_fiscais: string[]
+  aviso: string
+}
+
+export async function validateNfseDps(
+  saleId: number, companyId: number, review: NfseReview, expectedTotal: string,
+): Promise<NfseDpsPreview> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(saleId) || saleId <= 0 ||
+      !Number.isSafeInteger(companyId) || companyId <= 0 ||
+      Number(headers['X-Empresa-ID']) !== companyId) {
+    throw new Error('Empresa ou venda incompatível. Reabra a preparação da NFS-e.')
+  }
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/vendas/${saleId}/nfse/dps-previa`, {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ revisao: review, confirmacao_cenario: true }),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) {
+    throw new Error('A empresa ativa mudou. Reabra a preparação da NFS-e.')
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string' ? error.detail : 'Não foi possível validar a DPS de teste.')
+  }
+  const dps = await response.json() as NfseDpsPreview
+  if (dps.empresa_id !== companyId || dps.pedido_id !== saleId ||
+      dps.referencia_preparacao !== review.referencia_preparacao ||
+      dps.status !== 'ESTRUTURA_VALIDADA' || dps.leiaute !== '1.02' ||
+      dps.ambiente !== 'DESENVOLVIMENTO' || dps.esquema_validado !== true ||
+      dps.numero_reservado !== null || dps.assinado !== false || dps.persistido !== false ||
+      dps.transmitido !== false || dps.apto_transmissao !== false ||
+      typeof dps.parametros_recuperados !== 'boolean' ||
+      dps.assinatura_laboratorio_verificada !== dps.parametros_recuperados ||
+      dps.pacote_api_laboratorio_validado !== dps.parametros_recuperados ||
+      !/^[a-f0-9]{64}$/.test(dps.xml_sha256) ||
+      !Number.isFinite(Number(dps.total_servicos)) ||
+      Number(dps.total_servicos) !== Number(expectedTotal) ||
+      !Array.isArray(dps.pendencias_fiscais) || !dps.pendencias_fiscais.every(p => typeof p === 'string')) {
+    throw new Error('Resposta incompatível com a validação local da DPS.')
+  }
+  return dps
+}
+
+export type NfsePeriod = {
+  competencia: string
+  estado: 'CONFIRMADO' | 'REVISAR'
+  regime_tributario: 'SIMPLES_NACIONAL' | 'MEI'
+  percentual_total_tributos_sn: string | null
+}
+export type NfseParameters = {
+  empresa_id: number
+  regime_tributario: string | null
+  referencia: string
+  periodos: NfsePeriod[]
+  controle_homologacao?: NfseLocalControl | null
+  emissao_habilitada: false
+}
+type NfseParametersInput = {
+  referencia: string
+  competencia: string
+  percentual_total_tributos_sn: string | null
+  confirmacao_responsavel: true
+}
+
+export async function getNfseParameters(companyId: number, payload?: NfseParametersInput): Promise<NfseParameters> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(companyId) || companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId) {
+    throw new Error('Empresa ativa incompatível. Reabra as configurações fiscais.')
+  }
+  const response = await fetch(`${apiConfig.baseUrl}/fiscal/nfse/parametros`, {
+    method: payload ? 'PUT' : 'GET', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('A empresa ativa mudou.')
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'Não foi possível consultar ou salvar os parâmetros fiscais.')
+  }
+  const data = await response.json() as NfseParameters
+  if (data.empresa_id !== companyId || data.emissao_habilitada !== false ||
+      !/^[a-f0-9]{64}$/.test(data.referencia) || !Array.isArray(data.periodos) ||
+      (data.controle_homologacao != null && !validControl(data.controle_homologacao, companyId))) {
+    throw new Error('Parâmetros fiscais incompatíveis com a empresa ativa.')
+  }
+  return data
+}
+
+export type NfseLocalDps = {
+  empresa_id: number; pedido_id: number; ambiente: 'HOMOLOGACAO'
+  status: 'PREPARADA_LOCAL'; serie: number; numero: string
+  total_servicos: string; criado_em: string; aviso: string
+  assinado: false; transmitido: false; autorizado: false
+}
+export type NfseLocalControl = {
+  empresa_id: number; disponivel: boolean; serie: number | null
+  proximo_numero: string | null; contexto_valido: boolean
+  cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
+  transmissao_habilitada: false; aviso: string
+}
+function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
+  return data?.empresa_id === companyId && (saleId === undefined || data.pedido_id === saleId) &&
+    Number.isSafeInteger(data.pedido_id) && data.pedido_id > 0 &&
+    data.ambiente === 'HOMOLOGACAO' && data.status === 'PREPARADA_LOCAL' &&
+    Number.isInteger(data.serie) && data.serie >= 1 && data.serie <= 49999 &&
+    /^[1-9]\d{0,14}$/.test(data.numero) && Number.isFinite(Number(data.total_servicos)) &&
+    Number(data.total_servicos) > 0 && data.assinado === false && data.transmitido === false && data.autorizado === false
+}
+function validControl(data: NfseLocalControl, companyId: number) {
+  return data?.empresa_id === companyId && data.transmissao_habilitada === false &&
+    typeof data.disponivel === 'boolean' && typeof data.contexto_valido === 'boolean' &&
+    Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId))
+}
+async function localRequest<T>(companyId: number, path: string, method = 'GET', payload?: object): Promise<T> {
+  const headers = await getApiAuthHeaders()
+  if (!Number.isSafeInteger(companyId) || companyId <= 0 || Number(headers['X-Empresa-ID']) !== companyId)
+    throw new Error('Empresa ativa incompatível.')
+  const response = await fetch(apiConfig.baseUrl + '/fiscal/' + path, {
+    method, cache: 'no-store', headers: { 'Content-Type': 'application/json', ...headers },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  })
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== companyId) throw new Error('Empresa ativa mudou.')
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string' ? error.detail : 'Controle local indisponível. Consulte novamente.')
+  }
+  return await response.json() as T
+}
+export async function saveNfseSequence(companyId: number, serie: number, numero: number) {
+  const result = await localRequest<NfseLocalControl>(companyId, 'nfse/numeracao-homologacao', 'PUT', {
+    serie, proximo_numero: numero, confirmacao_exclusiva_homologacao: true,
+  })
+  if (!validControl(result, companyId) || !result.disponivel) throw new Error('Resposta de numeração incompatível.')
+  return result
+}
+export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview) {
+  const dps = await localRequest<NfseLocalDps>(companyId, `vendas/${saleId}/nfse/dps-local`, 'POST', {
+    revisao: review, confirmacao_cenario: true, confirmacao_reserva_homologacao: true,
+  })
+  if (!validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de DPS local incompatível.')
+  return dps
+}
+export async function getNfseLocalDps(companyId: number, saleId: number) {
+  const dps = await localRequest<NfseLocalDps | null>(companyId, `vendas/${saleId}/nfse/dps-local`)
+  if (dps !== null && !validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de consulta incompatível.')
+  return dps
+}
