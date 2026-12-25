@@ -294,11 +294,13 @@ export async function saveNfseSequence(companyId: number, serie: number, numero:
   if (!validControl(result, companyId) || !result.disponivel) throw new Error('Resposta de numeração incompatível.')
   return result
 }
-export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview) {
+export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview, expectedTotal: string) {
   const dps = await localRequest<NfseLocalDps>(companyId, `vendas/${saleId}/nfse/dps-local`, 'POST', {
     revisao: review, confirmacao_cenario: true, confirmacao_reserva_homologacao: true,
   })
-  if (!validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de DPS local incompatível.')
+  if (!validLocalDps(dps, companyId, saleId) || Number(dps.total_servicos) !== Number(expectedTotal)) {
+    throw new Error('Resposta de DPS local incompatível.')
+  }
   return dps
 }
 export async function getNfseLocalDps(companyId: number, saleId: number) {

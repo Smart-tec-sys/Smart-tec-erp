@@ -255,3 +255,23 @@ guardas da Etapa 6 preservadas. Nenhuma migração, numeração, emissão ou
 registro comercial alterado. O número da última NFS-e não é número de DPS;
 a sequência de teste depende de série/número de DPS livres, e o número
 oficial da nota é atribuído pelo Emissor Nacional quando autorizada.
+
+## Etapa 8 — preparação em uma etapa (interface de homologação)
+
+Na venda, quando a classificação está confirmada, o período selecionado
+tem parâmetros confirmados, a retenção foi conferida como não retida e
+o backend permite reserva local, o botão **Preparar NFS-e de teste**
+substitui os três comandos de revisão, prévia e reserva. Uma confirmação
+explícita reúne a revisão fiscal, o cenário limitado e a reserva de
+homologação. Alterar campos invalida essa confirmação. Não presumir
+município de prestação, data de competência, retenção ou código fiscal.
+
+A interface reaproveita POST dps-previa (revisão, XSD e assinatura de
+laboratório) e POST dps-local (nova revisão, XSD e reserva transacional).
+Se faltar confirmação dos parâmetros ou se a prévia falhar, não chama
+a reserva. Se o retorno da reserva for incerto ou incompatível, bloqueia
+novo clique e orienta reabrir a venda para consultar o registro existente;
+não tenta novamente automaticamente. Confere também total, tenant e
+identidade da venda. Os fluxos consultivos e cenários bloqueados continuam
+disponíveis. Não há alteração de API, banco, flags, A1, numeração fiscal
+ou transmissão. Os testes visuais usam exclusivamente dados sintéticos.
