@@ -307,6 +307,24 @@ export async function getNfseLocalDps(companyId: number, saleId: number) {
   return dps
 }
 
+export type NfseMunicipalQuery = {
+  status: 'DESABILITADA' | 'TLS_PENDENTE' | 'MUNICIPIO_PENDENTE' | 'SEM_RESPOSTA' |
+    'HTTP_NAO_OK' | 'RESPOSTA_INCOMPATIVEL' | 'JSON_RECEBIDO'
+  codigo_http: number | null
+}
+
+function validMunicipalQuery(data: NfseMunicipalQuery, tls: boolean): boolean {
+  if (!data || typeof data.status !== 'string') return false
+  const code = data.codigo_http
+  if (data.status === 'DESABILITADA') return code === null
+  if (data.status === 'TLS_PENDENTE') return !tls && code === null
+  if (!tls) return false
+  if (data.status === 'MUNICIPIO_PENDENTE' || data.status === 'SEM_RESPOSTA') return code === null
+  if (data.status === 'JSON_RECEBIDO' || data.status === 'RESPOSTA_INCOMPATIVEL') return code === 200
+  return data.status === 'HTTP_NAO_OK' && typeof code === 'number' &&
+    Number.isInteger(code) && code >= 100 && code <= 599 && code !== 200
+}
+
 export type NfseConnectionDiagnostic = {
   empresa_id: number
   ambiente: 'HOMOLOGACAO'
@@ -314,6 +332,7 @@ export type NfseConnectionDiagnostic = {
   a1_validado: true
   validade_ate: string
   tls_estabelecido: boolean
+  consulta_municipal?: NfseMunicipalQuery
   credenciamento_verificado: false
   transmissao_habilitada: false
   dps_enviada: false
@@ -329,7 +348,8 @@ export async function testNfseConnection(companyId: number): Promise<NfseConnect
       typeof data.validade_ate !== 'string' || !Number.isFinite(Date.parse(data.validade_ate)) ||
       !['TLS_ESTABELECIDO', 'TLS_INDISPONIVEL'].includes(data.status) ||
       typeof data.tls_estabelecido !== 'boolean' ||
-      data.tls_estabelecido !== (data.status === 'TLS_ESTABELECIDO')) {
+      data.tls_estabelecido !== (data.status === 'TLS_ESTABELECIDO') ||
+      (data.consulta_municipal !== undefined && !validMunicipalQuery(data.consulta_municipal, data.tls_estabelecido))) {
     throw new Error('Resposta incompatível com o diagnóstico de homologação.')
   }
   return data

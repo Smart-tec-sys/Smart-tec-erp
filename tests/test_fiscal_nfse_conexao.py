@@ -48,6 +48,7 @@ def diagnostico(infra, a1, monkeypatch):
     monkeypatch.setenv("SMARTTEC_NFSE_HOMOLOGACAO_CONTROLE", "1")
     monkeypatch.setenv("SMARTTEC_NFSE_HOMOLOGACAO_CONEXAO", "1")
     monkeypatch.setenv("SMARTTEC_NFSE_HOMOLOGACAO_EMPRESA_ID", "1")
+    monkeypatch.delenv(conexao.FLAG_CONSULTA_MUNICIPAL, raising=False)
     monkeypatch.setattr(conexao, "_banco_autorizado", lambda db: True)
     monkeypatch.setattr(conexao, "importacao_empresa_disponivel", lambda tenant: True)
     abertura = Mock(return_value=kms)
@@ -73,6 +74,7 @@ def test_diagnostico_real_cofre_sintetico_sem_dps(diagnostico, tls_ok):
     assert dados["a1_validado"] is True and dados["tls_estabelecido"] is tls_ok
     assert dados["status"] == ("TLS_ESTABELECIDO" if tls_ok else "TLS_INDISPONIVEL")
     assert not any(dados[c] for c in ("credenciamento_verificado", "transmissao_habilitada", "dps_enviada"))
+    assert dados["consulta_municipal"] == {"status": "DESABILITADA", "codigo_http": None}
     assert "senha" not in resposta.text and "detalhe" not in resposta.text
     assert counts == [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
     abertura.assert_called_once_with(1)
@@ -173,3 +175,124 @@ def test_tls_host_fixo_sem_http(monkeypatch):
     with pytest.raises(ValueError):
         conexao._testar_tls(contexto)
     assert connect.call_count == 1
+
+
+@pytest.fixture
+def consulta(diagnostico, monkeypatch):
+    (db, _, _, _, _), abertura, tls = diagnostico
+    db.get(EmpresaDB, 1).configuracoes = {"fiscal_v1": {
+        "endereco": {"codigo_municipio": "3550308"},
+    }}
+    db.commit()
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_MUNICIPAL, "1")
+    http = MagicMock()
+    cliente = http.return_value
+    cliente.sock.version.return_value = "TLSv1.3"
+    cliente.sock.getpeercert.return_value = {"subject": "Servidor sintético"}
+    resposta = cliente.getresponse.return_value.__enter__.return_value
+    resposta.status = 200
+    resposta.getheader.side_effect = lambda chave: {
+        "Content-Type": "application/json",
+        "Content-Encoding": "identity",
+    }.get(chave)
+    resposta.read.return_value = b'{"parametrosSinteticos":"NAO_EXIBIR"}'
+    monkeypatch.setattr(conexao.http.client, "HTTPSConnection", http)
+    return diagnostico, http, resposta
+
+
+def test_consulta_get_apenas_municipio_com_mesmo_a1_sem_gravacao(consulta):
+    ((db, _, _, _, client), abertura, tls), http, externa = consulta
+    counts = [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200, r.text
+    dados = r.json()
+    assert dados["consulta_municipal"] == {"status": "JSON_RECEBIDO", "codigo_http": 200}
+    assert dados["tls_estabelecido"] is True
+    assert dados["credenciamento_verificado"] is False
+    assert dados["transmissao_habilitada"] is False and dados["dps_enviada"] is False
+    assert "NAO_EXIBIR" not in r.text and "parametrosSinteticos" not in r.text
+    assert counts == [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    http.assert_called_once_with(conexao.HOST_ADN_TESTE, 443,
+                                 context=tls.call_args.args[0], timeout=conexao.TIMEOUT_TLS)
+    http.return_value.request.assert_called_once_with(
+        "GET", "/parametrizacao/3550308/convenio",
+        headers={"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close"},
+    )
+    externa.read.assert_called_once_with(conexao.MAX_CONVENIO_BYTES + 1)
+    http.return_value.close.assert_called_once()
+    abertura.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize("status", [301, 401, 403, 404, 429, 500])
+def test_http_nao_ok_nao_le_corpo_nem_segue_redirecionamento(consulta, status):
+    ((_, _, _, _, client), _, _), http, externa = consulta
+    externa.status = status
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200, r.text
+    assert r.json()["consulta_municipal"] == {"status": "HTTP_NAO_OK", "codigo_http": status}
+    externa.read.assert_not_called()
+    http.return_value.request.assert_called_once()
+    http.return_value.close.assert_called_once()
+    assert not r.json()["credenciamento_verificado"]
+
+
+@pytest.mark.parametrize("conteudo,tipo", [
+    (b"<html></html>", "text/html"), (b"{}", "application/json"),
+    (b"[]", "application/json"), (b"null", "application/json"),
+    (b"{malformado", "application/json"), (b"x" * (conexao.MAX_CONVENIO_BYTES + 1), "application/json"),
+])
+def test_resposta_nao_comprovada(consulta, conteudo, tipo):
+    ((_, _, _, _, client), _, _), http, externa = consulta
+    externa.read.return_value = conteudo
+    externa.getheader.side_effect = lambda chave: tipo if chave == "Content-Type" else "identity"
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.json()["consulta_municipal"] == {"status": "RESPOSTA_INCOMPATIVEL", "codigo_http": 200}
+    assert not r.json()["credenciamento_verificado"]
+    http.return_value.close.assert_called_once()
+
+
+def test_falha_transporte_sem_expor_detalhe(consulta):
+    ((_, _, _, _, client), _, _), http, _ = consulta
+    http.return_value.connect.side_effect = TimeoutError("NAO_EXIBIR")
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.json()["consulta_municipal"] == {"status": "SEM_RESPOSTA", "codigo_http": None}
+    assert "NAO_EXIBIR" not in r.text
+    http.return_value.request.assert_not_called()
+    http.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("condicao,esperado", [
+    ("flag", "DESABILITADA"), ("municipio", "MUNICIPIO_PENDENTE"), ("tls", "TLS_PENDENTE"),
+])
+def test_nao_consulta_sem_habilitacao_municipio_tls(consulta, monkeypatch, condicao, esperado):
+    ((db, _, _, _, client), _, tls), http, _ = consulta
+    if condicao == "flag":
+        monkeypatch.delenv(conexao.FLAG_CONSULTA_MUNICIPAL)
+    elif condicao == "municipio":
+        db.get(EmpresaDB, 1).configuracoes = {}
+        db.commit()
+    else:
+        tls.side_effect = OSError()
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200, r.text
+    assert r.json()["consulta_municipal"] == {"status": esperado, "codigo_http": None}
+    http.assert_not_called()
+
+
+def test_consulta_proibida_em_producao(consulta, monkeypatch):
+    ((_, _, _, _, client), abertura, tls), http, _ = consulta
+    monkeypatch.setenv("SMARTTEC_ENV", "production")
+    assert client.post(ROTA, json=CONFIRMACAO).status_code == 404
+    abertura.assert_not_called()
+    tls.assert_not_called()
+    http.assert_not_called()
+
+
+def test_municipio_injetado_e_contexto_inseguro_nao_abrem_conexao(monkeypatch):
+    http = Mock()
+    monkeypatch.setattr(conexao.http.client, "HTTPSConnection", http)
+    ssl_contexto = MagicMock(check_hostname=False, verify_mode=ssl.CERT_NONE)
+    for municipio in ("3550308", "3550308/../../nfse", "0000000"):
+        with pytest.raises(ValueError):
+            conexao._consultar_municipio(ssl_contexto, municipio)
+    http.assert_not_called()

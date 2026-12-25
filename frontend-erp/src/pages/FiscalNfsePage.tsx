@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, type NfseConnectionDiagnostic, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -7,6 +7,18 @@ function currentCompetence() {
     timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit',
   }).formatToParts(new Date())
   return `${parts.find(p => p.type === 'year')?.value}-${parts.find(p => p.type === 'month')?.value}`
+}
+
+function municipalResult(query: NfseMunicipalQuery): string {
+  switch (query.status) {
+    case 'JSON_RECEBIDO': return 'Consulta municipal: API respondeu com JSON (HTTP 200).'
+    case 'HTTP_NAO_OK': return `Consulta municipal: resposta HTTP ${query.codigo_http}; parâmetros não confirmados.`
+    case 'RESPOSTA_INCOMPATIVEL': return 'Consulta municipal: resposta incompatível; parâmetros não confirmados.'
+    case 'MUNICIPIO_PENDENTE': return 'Consulta municipal: confira o código IBGE da empresa.'
+    case 'TLS_PENDENTE': return 'Consulta municipal não realizada: conexão TLS indisponível.'
+    case 'SEM_RESPOSTA': return 'Consulta municipal sem resposta; tente novamente mais tarde.'
+    default: return 'Consulta municipal ainda não habilitada.'
+  }
 }
 
 export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | undefined; canEdit: boolean }) {
@@ -151,7 +163,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       <p>{control.aviso}</p>
       <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
       {canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
-        <p>Verifica o A1 cadastrado e a conexão segura com o Emissor Nacional de homologação. Não envia documentos fiscais.</p>
+        <p>Verifica o A1, a conexão segura e, quando habilitada, a resposta da consulta municipal em homologação. Não envia documentos fiscais.</p>
         <button type="button" className="fiscal-v1-add" disabled={diagnosticBusy} onClick={verifyConnection}>
           {diagnosticBusy ? 'Verificando conexão…' : 'Verificar conexão de teste'}
         </button>
@@ -160,7 +172,8 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <p role="status" className={diagnostic.tls_estabelecido ? 'fiscal-v1-success' : 'fiscal-v1-error'}>
             A1 validado (ICP-Brasil e revogação). {diagnostic.tls_estabelecido ? 'Conexão TLS estabelecida.' : 'Conexão TLS indisponível.'}
           </p>
-          <small>Credenciamento e aceitação da API ainda não verificados. Nenhuma DPS enviada.</small>
+          {diagnostic.consulta_municipal && <p role="status">{municipalResult(diagnostic.consulta_municipal)}</p>}
+          <small>Credenciamento individual e autorização de emissão ainda não verificados. Nenhuma DPS enviada.</small>
         </>}
       </div>}
       {control.serie != null ? <>
@@ -169,8 +182,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       </> : canEdit ? <form onSubmit={saveSequence}>
         <div className="fiscal-v1-grid">
           <label>Série da DPS (API)<input value={serie} onChange={e => setSerie(e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy} /></label>
-          <label>Próximo número de teste<input value={sequence} onChange={e => setSequence(e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy} /></label>
+          <label>Próximo número da DPS de teste<input value={sequence} onChange={e => setSequence(e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy} /></label>
         </div>
+        <p>Configuração única de homologação. O número da última NFS-e não define a sequência da DPS.</p>
         <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
           <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy}/>
           Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.

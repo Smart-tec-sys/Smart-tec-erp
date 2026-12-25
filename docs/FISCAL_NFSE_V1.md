@@ -229,3 +229,29 @@ Não é necessário abrir acesso externo ao banco nem alterar produção.
   TLS simulado. A comunicação real permanece pendente de validação.
 - A integração HTTP, a assinatura final e a autorização pela API
   continuam bloqueadas até conferência dos contratos oficiais.
+
+## Etapa 7 — consulta municipal autenticada, sem emissão
+
+O botão existente de verificação executa, quando habilitado por flag
+separada, apenas GET do convênio municipal em produção restrita. Usa o
+mesmo SSLContext com A1 já validado, em HTTPS com host fixo, sem proxy,
+redirecionamentos, corpo de pedido ou identificadores fiscais na URL.
+Código IBGE vem do cadastro fiscal efetivo da empresa; nunca do usuário
+ou de URL arbitrária. Nenhuma consulta inicia sem clique e TLS aprovado.
+
+Fontes: [portal oficial dos ambientes](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/apis-prod-restrita-e-producao)
+e [Manual dos Municípios — API Emissor Público — produção restrita v1.2,
+23/11/2026](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/producao-restrita).
+Destino fixo: `GET https://adn.producaorestrita.nfse.gov.br/parametrizacao/{codigoMunicipio}/convenio`.
+A interface interativa (Swagger) não ficou disponível para conferência do
+schema; portanto HTTP 200 com JSON estruturado é apenas confirmação de
+resposta da API. Não interpretar conteúdo, inferir credenciamento
+individual, convênio ativo, autorização de emissão ou calcular tributos.
+Corpo limitado, não registrado, não apresentado e não persistido;
+erros exibem somente status/código HTTP, sem redirecionamento.
+
+Flag `SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_MUNICIPAL=0` por padrão; demais
+guardas da Etapa 6 preservadas. Nenhuma migração, numeração, emissão ou
+registro comercial alterado. O número da última NFS-e não é número de DPS;
+a sequência de teste depende de série/número de DPS livres, e o número
+oficial da nota é atribuído pelo Emissor Nacional quando autorizada.

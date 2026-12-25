@@ -182,6 +182,14 @@ class DiagnosticoConexaoNfseInput(DadosFiscais):
     confirmacao_teste_conexao: Literal[True]
 
 
+class ConsultaMunicipalNfse(DadosFiscais):
+    status: Literal[
+        "DESABILITADA", "TLS_PENDENTE", "MUNICIPIO_PENDENTE", "SEM_RESPOSTA",
+        "HTTP_NAO_OK", "RESPOSTA_INCOMPATIVEL", "JSON_RECEBIDO",
+    ] = "DESABILITADA"
+    codigo_http: int | None = Field(default=None, ge=100, le=599)
+
+
 class DiagnosticoConexaoNfse(DadosFiscais):
     empresa_id: int
     ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
@@ -189,6 +197,7 @@ class DiagnosticoConexaoNfse(DadosFiscais):
     a1_validado: Literal[True] = True
     validade_ate: str
     tls_estabelecido: bool
+    consulta_municipal: ConsultaMunicipalNfse = Field(default_factory=ConsultaMunicipalNfse)
     credenciamento_verificado: Literal[False] = False
     transmissao_habilitada: Literal[False] = False
     dps_enviada: Literal[False] = False

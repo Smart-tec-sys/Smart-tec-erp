@@ -17,7 +17,7 @@ try{
   server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height,allowed,controlEnabled,diagnosticEnabled] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false]]){
+  for(const [width,height,allowed,controlEnabled,diagnosticEnabled,municipalDenied=false] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false],[390,844,true,true,true,true]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     let params={empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
     if(controlEnabled)params.controle_homologacao={empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
@@ -33,8 +33,8 @@ try{
         assert.equal(req.method(),'POST')
         assert.deepEqual(req.postDataJSON(),{confirmacao_teste_conexao:true})
         diagnosticPosts++
-        const tls=width>500
-        return route.fulfill({json:{empresa_id:1,ambiente:'HOMOLOGACAO',status:tls?'TLS_ESTABELECIDO':'TLS_INDISPONIVEL',a1_validado:true,validade_ate:'2027-01-01T12:00:00Z',tls_estabelecido:tls,credenciamento_verificado:false,transmissao_habilitada:false,dps_enviada:false}})
+        const tls=width>500||municipalDenied
+        return route.fulfill({json:{empresa_id:1,ambiente:'HOMOLOGACAO',status:tls?'TLS_ESTABELECIDO':'TLS_INDISPONIVEL',a1_validado:true,validade_ate:'2027-01-01T12:00:00Z',tls_estabelecido:tls,consulta_municipal:municipalDenied?{status:'HTTP_NAO_OK',codigo_http:403}:{status:tls?'JSON_RECEBIDO':'TLS_PENDENTE',codigo_http:tls?200:null},credenciamento_verificado:false,transmissao_habilitada:false,dps_enviada:false}})
       }
       if(url.pathname==='/mock/fiscal/nfse/numeracao-homologacao'){
         assert.equal(req.method(),'PUT')
@@ -77,7 +77,7 @@ try{
         await page.getByText('Envelope armazenado (não validado)').waitFor()
         if(allowed){
           await page.getByLabel('Série da DPS (API)').fill('12')
-          await page.getByLabel('Próximo número de teste').fill('7')
+          await page.getByLabel('Próximo número da DPS de teste').fill('7')
           assert(await page.getByRole('button',{name:'Configurar numeração de teste'}).isDisabled())
           await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).check()
           await page.getByRole('button',{name:'Configurar numeração de teste'}).click()
@@ -95,8 +95,10 @@ try{
       const verify=page.getByRole('button',{name:'Verificar conexão de teste'})
       if(allowed&&controlEnabled&&diagnosticEnabled){
         await verify.click()
-        await page.getByText(width>500?'Conexão TLS estabelecida.':'Conexão TLS indisponível.',{exact:false}).waitFor()
+        await page.getByText((width>500||municipalDenied)?'A1 validado (ICP-Brasil e revogação). Conexão TLS estabelecida.':'A1 validado (ICP-Brasil e revogação). Conexão TLS indisponível.',{exact:true}).waitFor()
         await page.getByText('Nenhuma DPS enviada.',{exact:false}).waitFor()
+        await page.getByText(municipalDenied?'Consulta municipal: resposta HTTP 403; parâmetros não confirmados.':width>500?'Consulta municipal: API respondeu com JSON (HTTP 200).':'Consulta municipal não realizada: conexão TLS indisponível.',{exact:true}).waitFor()
+        await page.getByText('Credenciamento individual e autorização de emissão ainda não verificados.',{exact:false}).waitFor()
         assert.equal(diagnosticPosts,1)
         await page.reload()
         await verify.waitFor()
