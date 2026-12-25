@@ -8,8 +8,9 @@ from pydantic import ValidationError
 
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
-from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput
+from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput, ConsultaAliquotaNfse, ConsultaAliquotaNfseInput
 from app.services.fiscal_nfse_preparacao import preparar_nfse
+from app.services.fiscal_infra import autorizar
 from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
 from app.tenant.context import TenantContext
@@ -72,14 +73,32 @@ def catalogo_nfse(tenant: Tenant, db: Db, busca: Annotated[str, Query(min_length
     return _cadastro(db, lambda: fiscal_servicos_nfse.buscar_catalogo(tenant, busca))
 
 
+def _consulta_aliquota_permitida(db, tenant):
+    if fiscal_nfse_conexao.consulta_aliquota_disponivel(db, tenant):
+        try:
+            autorizar(db, tenant)
+        except PermissionError:
+            pass
+        else:
+            return True
+    return False
+
+
 @router.get("/nfse/servicos/{servico_id}", response_model=PerfilServicoNfse)
 def consultar_perfil_servico(servico_id: Venda, db: Db, tenant: Tenant):
-    return _cadastro(db, lambda: fiscal_servicos_nfse.ler_perfil(db, tenant, servico_id))
+    def acao():
+        perfil = fiscal_servicos_nfse.ler_perfil(db, tenant, servico_id)
+        return {**perfil, "consulta_aliquota_disponivel": _consulta_aliquota_permitida(db, tenant)}
+    return _cadastro(db, acao)
 
 
 @router.put("/nfse/servicos/{servico_id}", response_model=PerfilServicoNfse)
 def salvar_perfil_servico(servico_id: Venda, dados: PerfilServicoInput, db: Db, tenant: Tenant):
-    return _cadastro(db, lambda: fiscal_servicos_nfse.salvar_perfil(db, tenant, servico_id, dados))
+    def acao():
+        consulta = _consulta_aliquota_permitida(db, tenant)
+        perfil = fiscal_servicos_nfse.salvar_perfil(db, tenant, servico_id, dados)
+        return {**perfil, "consulta_aliquota_disponivel": consulta}
+    return _cadastro(db, acao)
 
 
 @router.post("/vendas/{pedido_id}/nfse/dps-previa", response_model=DpsPrevia)
@@ -165,3 +184,8 @@ def diagnosticar_conexao_nfse(dados: DiagnosticoConexaoNfseInput, db: Db, tenant
 @router.post("/nfse/consultar-dps-homologacao", response_model=ConsultaDpsNfse)
 def consultar_dps_homologacao(dados: ConsultaDpsNfseInput, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_conexao.consultar_dps(db, tenant, dados))
+
+
+@router.post("/nfse/servicos/{servico_id}/consultar-aliquota-homologacao", response_model=ConsultaAliquotaNfse)
+def consultar_aliquota_nfse(servico_id: Venda, dados: ConsultaAliquotaNfseInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_conexao.consultar_aliquota(db, tenant, servico_id, dados))

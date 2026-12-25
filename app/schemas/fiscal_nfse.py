@@ -51,6 +51,7 @@ class PerfilServicoNfse(DadosFiscais):
     codigo_nbs: str | None = None
     versao_catalogo: str
     referencia: str
+    consulta_aliquota_disponivel: bool = False
 
 
 class PerfilItemNfse(PerfilServicoNfse):
@@ -219,6 +220,36 @@ class ConsultaDpsNfse(DadosFiscais):
     disponibilidade_confirmada: Literal[False] = False
     dps_enviada: Literal[False] = False
     numero_reservado: Literal[False] = False
+
+
+class ConsultaAliquotaNfseInput(DadosFiscais):
+    codigo_tributacao_nacional: str = Field(pattern=r"^[0-9]{6}$")
+    desdobramento_municipal: str = Field(pattern=r"^[0-9]{3}$")
+    competencia: str = Field(pattern=r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
+    confirmacao_consulta_homologacao: Literal[True]
+
+
+class ParametroAliquotaNfse(DadosFiscais):
+    incidencia: Literal["SIM", "NAO"] | None = None
+    aliquota_parametrizada: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=4)
+    vigencia_inicio: date
+    vigencia_fim: date | None = None
+
+
+class ConsultaAliquotaNfse(DadosFiscais):
+    empresa_id: int
+    servico_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    municipio: str
+    codigo_completo: str
+    competencia: date
+    status: Literal["PARAMETRO_ENCONTRADO", "SEM_PARAMETRO", "SEM_RESPOSTA",
+                    "HTTP_NAO_OK", "RESPOSTA_INCOMPATIVEL"]
+    codigo_http: int | None = Field(default=None, ge=100, le=599)
+    parametro: ParametroAliquotaNfse | None = None
+    classificacao_confirmada: Literal[False] = False
+    persistido: Literal[False] = False
+    dps_enviada: Literal[False] = False
 
 
 class ControleNfse(DadosFiscais):

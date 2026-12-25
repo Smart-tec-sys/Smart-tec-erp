@@ -306,3 +306,26 @@ intacto. O resultado HTTP permanece informativo e sem reserva.
 Referências desta correção:
 - [Manual nacional de API ADN, seção DPS](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/manual-municipios-api-adn-snnfse-v2.0-20251125.pdf)
 - [Relato de integração open-nfse, consulta em produção restrita de 09/12/2026](https://github.com/Fm-s/open-nfse/blob/main/CHANGELOG.md)
+
+### Consulta de ISS por serviço e data (homologação)
+
+No perfil de um serviço, somente após selecionar o código nacional, a
+consulta apresenta o desdobramento de três dígitos (000 para o código geral)
+e a data da competência. O botão faz somente uma chamada GET
+`/parametrizacao/{municipio}/{codigoServico}/{competencia}/aliquota` no ADN
+de produção restrita, usando o município cadastrado do prestador, código
+completo pontuado e data ISO. O retorno é verificado pelo contrato público
+`ResultadoConsultaAliquotas` e somente o código e a única vigência
+compatíveis são exibidos. Respostas ambíguas, códigos diferentes, timeout
+e HTTP não-200 não geram alíquota; nulo não é zero.
+
+Flag `SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_ALIQUOTA=1` exclusivamente no
+staging autorizado. Reutiliza escopo de banco, tenant, admin ativo, A1
+ICP-Brasil/cofre e TLS, transporte limitado sem redirects e sem expor corpo
+ou mensagem externa. Não grava perfil, alíquota, tributação, numeração ou
+DPS. Não confunde alíquota municipal com estimativa do Simples; não verifica
+o município de incidência de uma futura venda. O responsável fiscal precisa
+confirmar a classificação; nenhum resultado assinala essa confirmação.
+O campo municipal continua a ser conferido por venda. Não altera o layout
+XML nem habilita emissão. Fonte: Manual dos Municípios API Emissor Público
+v1.2 (23/11/2026) e cópia pública do OpenAPI ADN Parâmetros Municipais.

@@ -4,9 +4,12 @@ GET de convênio municipal e HEAD de identificador DPS com flags separados.
 Não gera, assina, envia DPS nem recupera documentos fiscais. Resposta HTTP/JSON não comprova
 a habilitação individual do prestador nem a aceitação de uma DPS.
 """
+from datetime import date, datetime
+from decimal import Decimal
 import http.client
 import json
 import os
+import re
 import socket
 import ssl
 
@@ -14,7 +17,9 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from fastapi import HTTPException
 from sqlalchemy import inspect
 
-from app.schemas.fiscal_nfse import ConsultaDpsNfse, ConsultaMunicipalNfse, DiagnosticoConexaoNfse
+from app.schemas.fiscal_nfse import (ConsultaAliquotaNfse, ConsultaDpsNfse, ConsultaMunicipalNfse,
+                                    DiagnosticoConexaoNfse, ParametroAliquotaNfse)
+from app.services import fiscal_servicos_nfse
 from app.services.fiscal_cadastros import _empresa
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_cofre_a1 import CofreIndisponivel, abrir_a1_interno
@@ -38,6 +43,7 @@ TIMEOUT_TLS = 10
 HOST_ADN_TESTE = "adn.producaorestrita.nfse.gov.br"
 MAX_CONVENIO_BYTES = 128 * 1024
 FLAG_CONSULTA_MUNICIPAL = "SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_MUNICIPAL"
+FLAG_CONSULTA_ALIQUOTA = "SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_ALIQUOTA"
 FLAG_CONSULTA_DPS = "SMARTTEC_NFSE_HOMOLOGACAO_CONSULTA_DPS"
 # Manual oficial HEAD /dps/{id}; prefixo corroborado pela referência pública
 # do cliente nfse-php e documentação fiscalapi (produção restrita).
@@ -89,13 +95,21 @@ def _consulta_habilitada():
     return os.getenv(FLAG_CONSULTA_MUNICIPAL) == "1"
 
 
-def _consultar_municipio(contexto, municipio):
-    """GET somente no destino documentado. Não segue redirects nem usa proxy."""
+def _get_json_adn(contexto, municipio, *, codigo_servico=None, competencia=None):
+    """GET de convênio ou alíquota; destino fixo, sem proxy ou redirect."""
+    if codigo_servico is None and competencia is None:
+        sufixo = "convenio"
+    elif (isinstance(codigo_servico, str)
+          and re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[0-9]{3}", codigo_servico)
+          and type(competencia) is date and 2000 <= competencia.year <= 2099):
+        sufixo = f"{codigo_servico}/{competencia.isoformat()}/aliquota"
+    else:
+        raise ValueError("Código de serviço ou competência incompatível.")
     municipio = _municipio(municipio)
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("Contexto TLS sem verificação obrigatória.")
     # Nenhum CNPJ, documento, credencial em header, payload ou caminho dinâmico
-    # além do código IBGE validado. A chave privada permanece no SSLContext.
+    # além do código IBGE, do serviço e da data validados. A chave privada fica no SSLContext.
     conexao = http.client.HTTPSConnection(
         HOST_ADN_TESTE, 443, context=contexto, timeout=TIMEOUT_TLS,
     )
@@ -104,44 +118,47 @@ def _consultar_municipio(contexto, municipio):
         conexao.connect()
         tls = conexao.sock
         if tls is None or tls.version() not in ("TLSv1.2", "TLSv1.3") or not tls.getpeercert():
-            return ConsultaMunicipalNfse(status="SEM_RESPOSTA")
+            return ConsultaMunicipalNfse(status="SEM_RESPOSTA"), None
         conexao.request(
-            "GET", f"/parametrizacao/{municipio}/convenio",
+            "GET", f"/parametrizacao/{municipio}/{sufixo}",
             headers={"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close"},
         )
         with conexao.getresponse() as resposta:
             codigo = resposta.status
             if type(codigo) is not int or not 100 <= codigo <= 599:
-                return ConsultaMunicipalNfse(status="SEM_RESPOSTA")
+                return ConsultaMunicipalNfse(status="SEM_RESPOSTA"), None
             if codigo != 200:
                 # Não interpretar 401/403/404 como erro cadastral e não ler
                 # ou devolver o corpo de erro ou cabeçalhos de terceiros.
-                return ConsultaMunicipalNfse(status="HTTP_NAO_OK", codigo_http=codigo)
+                return ConsultaMunicipalNfse(status="HTTP_NAO_OK", codigo_http=codigo), None
             tipo = (resposta.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
             codificacao = (resposta.getheader("Content-Encoding") or "identity").strip().lower()
             if (tipo != "application/json" and not tipo.endswith("+json")) or codificacao != "identity":
-                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo)
+                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo), None
             conteudo = resposta.read(MAX_CONVENIO_BYTES + 1)
             if not 0 < len(conteudo) <= MAX_CONVENIO_BYTES:
-                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo)
+                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo), None
             try:
-                dados = json.loads(conteudo)
-            except (ValueError, UnicodeError, RecursionError):
-                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo)
+                dados = json.loads(conteudo, parse_float=Decimal)
+            except (ValueError, UnicodeError, RecursionError, ArithmeticError):
+                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo), None
             if not isinstance(dados, (dict, list)) or not dados:
-                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo)
-            # Não se conhece ainda o schema oficial de resposta do Swagger.
-            # Confirmar apenas que houve retorno HTTP 200 de JSON estruturado;
-            # nunca persistir seu corpo, deduzir convênio ativo ou credenciamento.
-            return ConsultaMunicipalNfse(status="JSON_RECEBIDO", codigo_http=codigo)
+                return ConsultaMunicipalNfse(status="RESPOSTA_INCOMPATIVEL", codigo_http=codigo), None
+            return ConsultaMunicipalNfse(status="JSON_RECEBIDO", codigo_http=codigo), dados
     except (OSError, http.client.HTTPException):
         # Erro de transporte sem detalhes de certificado ou resposta externa.
         return ConsultaMunicipalNfse(
             status="RESPOSTA_INCOMPATIVEL" if codigo == 200 else "SEM_RESPOSTA",
             codigo_http=200 if codigo == 200 else None,
-        )
+        ), None
     finally:
         conexao.close()
+
+
+def _consultar_municipio(contexto, municipio):
+    # Preserva o contrato anterior: nunca expor o corpo de convênio.
+    status, _ = _get_json_adn(contexto, municipio)
+    return status
 
 
 def consulta_dps_disponivel(db, tenant):
@@ -246,4 +263,91 @@ def consultar_dps(db, tenant, dados):
         empresa_id=empresa.id, serie=dados.serie, numero=str(dados.numero),
         status="HTTP_RECEBIDO" if codigo is not None else "SEM_RESPOSTA",
         codigo_http=codigo,
+    )
+
+
+def consulta_aliquota_disponivel(db, tenant):
+    return os.getenv(FLAG_CONSULTA_ALIQUOTA) == "1" and disponivel(db, tenant)
+
+
+def _data_adn(valor):
+    if not isinstance(valor, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?", valor
+    ):
+        raise ValueError("Data municipal incompatível.")
+    return datetime.fromisoformat(valor.replace("Z", "+00:00")).date() if "T" in valor else date.fromisoformat(valor)
+
+
+def _parametro_aliquota(dados, codigo, competencia):
+    """Interpretar somente o código exato e uma única vigência aplicável.
+    Não usar alíquota de outro código nem inferir zero a partir de campo ausente.
+    """
+    if not isinstance(dados, dict) or "aliquotas" not in dados:
+        raise ValueError("Resposta de alíquota incompatível.")
+    mapa = dados["aliquotas"]
+    if mapa is None:
+        return None
+    if not isinstance(mapa, dict):
+        raise ValueError("Resposta de alíquota incompatível.")
+    if codigo not in mapa:
+        return None
+    itens = mapa[codigo]
+    if not isinstance(itens, list):
+        raise ValueError("Resposta de alíquota incompatível.")
+    aplicaveis = []
+    for item in itens:
+        if not isinstance(item, dict) or "DtIni" not in item:
+            raise ValueError("Resposta de alíquota incompatível.")
+        inicio = _data_adn(item["DtIni"])
+        fim = _data_adn(item["DtFim"]) if item.get("DtFim") is not None else None
+        if fim is not None and fim < inicio:
+            raise ValueError("Vigência municipal incompatível.")
+        if not inicio <= competencia or (fim is not None and competencia > fim):
+            continue
+        incidencia = item.get("Incidencia")
+        if incidencia not in (None, "SIM", "NAO", "NÃO", "1", "2"):
+            raise ValueError("Incidência municipal incompatível.")
+        incidencia = {"SIM": "SIM", "1": "SIM", "NAO": "NAO", "NÃO": "NAO", "2": "NAO"}.get(incidencia)
+        valor = item.get("Aliq")
+        if valor is not None and (type(valor) not in (int, Decimal)
+                                   or not Decimal(valor).is_finite()
+                                   or not 0 <= Decimal(valor) <= 100):
+            raise ValueError("Alíquota municipal incompatível.")
+        # Mesmo um 0 explícito é apenas parâmetro municipal, não taxa do Simples.
+        if valor is None and incidencia is None:
+            raise ValueError("Resposta municipal sem parâmetro utilizável.")
+        aplicaveis.append(ParametroAliquotaNfse(incidencia=incidencia,
+                                               aliquota_parametrizada=valor,
+                                               vigencia_inicio=inicio, vigencia_fim=fim))
+    if len(aplicaveis) > 1:
+        raise ValueError("Vigências municipais conflitantes.")
+    return aplicaveis[0] if aplicaveis else None
+
+
+def consultar_aliquota(db, tenant, servico_id, dados):
+    if not consulta_aliquota_disponivel(db, tenant):
+        raise HTTPException(404, "Consulta de alíquota de homologação indisponível.")
+    autorizar(db, tenant)
+    # Serviço deve pertencer à empresa; validar antes de abrir o cofre.
+    fiscal_servicos_nfse.ler_perfil(db, tenant, servico_id)
+    fiscal_servicos_nfse.validar_codigos(dados.codigo_tributacao_nacional, None)
+    competencia = date.fromisoformat(dados.competencia)
+    nacional = dados.codigo_tributacao_nacional
+    codigo = f"{nacional[:2]}.{nacional[2:4]}.{nacional[4:6]}.{dados.desdobramento_municipal}"
+    empresa, _, _, contexto = _preparar_contexto(db, tenant)
+    municipio = _municipio(_configuracao(empresa).endereco.codigo_municipio)
+    consulta, resposta = _get_json_adn(contexto, municipio, codigo_servico=codigo, competencia=competencia)
+    parametro = None
+    status = consulta.status
+    if status == "JSON_RECEBIDO":
+        try:
+            parametro = _parametro_aliquota(resposta, codigo, competencia)
+        except (ValueError, TypeError, ArithmeticError):
+            status = "RESPOSTA_INCOMPATIVEL"
+        else:
+            status = "PARAMETRO_ENCONTRADO" if parametro is not None else "SEM_PARAMETRO"
+    return ConsultaAliquotaNfse(
+        empresa_id=empresa.id, servico_id=servico_id, municipio=municipio,
+        codigo_completo=codigo, competencia=competencia, status=status,
+        codigo_http=consulta.codigo_http, parametro=parametro,
     )

@@ -95,6 +95,7 @@ export type FiscalServiceProfile = {
   codigo_nbs: string | null
   versao_catalogo: string
   referencia: string
+  consulta_aliquota_disponivel?: boolean
 }
 export type NfseClassification = {
   estado: 'INDISPONIVEL' | 'PENDENTE' | 'DIVERGENTE' | 'CONFIRMADO'
@@ -132,7 +133,8 @@ async function nfseProfileRequest<T>(path: string, companyId: number, payload?: 
 }
 export async function getFiscalServiceProfile(serviceId: number, companyId: number, payload?: FiscalServiceInput) {
   const profile = await nfseProfileRequest<FiscalServiceProfile>(`servicos/${serviceId}`, companyId, payload)
-  if (profile.empresa_id !== companyId || profile.servico_id !== serviceId) throw new Error('Perfil incompatível com o serviço e empresa ativos.')
+  if (profile.empresa_id !== companyId || profile.servico_id !== serviceId ||
+      (profile.consulta_aliquota_disponivel !== undefined && typeof profile.consulta_aliquota_disponivel !== 'boolean')) throw new Error('Perfil incompatível com o serviço e empresa ativos.')
   return profile
 }
 export const searchNfseCatalog = (search: string, companyId: number) =>
@@ -379,6 +381,43 @@ export async function queryNfseDps(companyId: number, serie: number, numero: num
         (data.status === 'HTTP_RECEBIDO' && typeof code === 'number' &&
          Number.isInteger(code) && code >= 100 && code <= 599))) {
     throw new Error('Resposta incompatível com a consulta da DPS de homologação.')
+  }
+  return data
+}
+
+
+export type NfseAliquotaMunicipal = {
+  empresa_id: number; servico_id: number; ambiente: 'HOMOLOGACAO'
+  municipio: string; codigo_completo: string; competencia: string
+  status: 'PARAMETRO_ENCONTRADO' | 'SEM_PARAMETRO' | 'SEM_RESPOSTA' | 'HTTP_NAO_OK' | 'RESPOSTA_INCOMPATIVEL'
+  codigo_http: number | null
+  parametro: { incidencia: 'SIM' | 'NAO' | null; aliquota_parametrizada: string | null; vigencia_inicio: string; vigencia_fim: string | null } | null
+  classificacao_confirmada: false; persistido: false; dps_enviada: false
+}
+
+export async function queryNfseAliquota(companyId: number, serviceId: number, nacional: string, municipal: string, competencia: string): Promise<NfseAliquotaMunicipal> {
+  const data = await localRequest<NfseAliquotaMunicipal>(companyId, `nfse/servicos/${serviceId}/consultar-aliquota-homologacao`, 'POST', {
+    codigo_tributacao_nacional: nacional, desdobramento_municipal: municipal, competencia,
+    confirmacao_consulta_homologacao: true,
+  })
+  const completo = `${nacional.slice(0,2)}.${nacional.slice(2,4)}.${nacional.slice(4,6)}.${municipal}`
+  const p = data?.parametro, code = data?.codigo_http
+  const isoDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+  const val = p?.aliquota_parametrizada
+  if (data?.empresa_id !== companyId || data.servico_id !== serviceId || data.ambiente !== 'HOMOLOGACAO' ||
+      data.codigo_completo !== completo || data.competencia !== competencia || !/^[0-9]{7}$/.test(data.municipio) ||
+      data.classificacao_confirmada !== false || data.persistido !== false || data.dps_enviada !== false ||
+      !['PARAMETRO_ENCONTRADO','SEM_PARAMETRO','SEM_RESPOSTA','HTTP_NAO_OK','RESPOSTA_INCOMPATIVEL'].includes(data.status) ||
+      (data.status === 'SEM_RESPOSTA' ? code !== null : typeof code !== 'number' || !Number.isInteger(code) || code < 100 || code > 599) ||
+      (data.status === 'HTTP_NAO_OK' ? code === 200 : data.status !== 'SEM_RESPOSTA' && code !== 200) ||
+      (data.status === 'PARAMETRO_ENCONTRADO' ? !p ||
+        ![null,'SIM','NAO'].includes(p.incidencia) ||
+        (val !== null && (typeof val !== 'string' || !/^[0-9]+(\.[0-9]{1,4})?$/.test(val) || Number(val) > 100)) ||
+        (val === null && p.incidencia === null) ||
+        !isoDate(p.vigencia_inicio) || p.vigencia_inicio > competencia ||
+        (p.vigencia_fim !== null && (!isoDate(p.vigencia_fim) || p.vigencia_fim < competencia))
+        : p !== null)) {
+    throw new Error('Resposta incompatível com a consulta de ISS municipal.')
   }
   return data
 }

@@ -19,9 +19,9 @@ try {
   server=await createServer({server:{host:'127.0.0.1',port:4178,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height] of [[1280,900],[390,844]]){
+  for(const [width,height,code] of [[1280,900,null],[390,844,null],[1280,900,200],[390,844,200],[390,844,404]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
-    let profile={...empty}, saves=0
+    let profile={...empty,consulta_aliquota_disponivel:code!==null}, saves=0, queries=0
     const errors=[],unexpected=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.route('**/*',async route=>{
@@ -33,6 +33,12 @@ try {
       if(url.pathname==='/mock/fiscal/nfse/catalogo' && req.method()==='GET'){
         assert.equal(url.searchParams.get('busca'),'010101')
         return route.fulfill({json:{versao:'1.01-20260122',fonte:'https://www.gov.br/nfse',total:1,resultados:[{codigo:'010101',descricao:'Análise e desenvolvimento de sistemas.'}]}})
+      }
+      if(url.pathname==='/mock/fiscal/nfse/servicos/1/consultar-aliquota-homologacao'){
+        assert.equal(req.method(),'POST')
+        assert.deepEqual(req.postDataJSON(),{codigo_tributacao_nacional:'010101',desdobramento_municipal:'005',competencia:'2026-12-25',confirmacao_consulta_homologacao:true})
+        queries++
+        return route.fulfill({json:{empresa_id:1,servico_id:1,ambiente:'HOMOLOGACAO',municipio:'3550308',codigo_completo:'01.01.01.005',competencia:'2026-12-25',status:code===200?'PARAMETRO_ENCONTRADO':'HTTP_NAO_OK',codigo_http:code,parametro:code===200?{incidencia:'SIM',aliquota_parametrizada:'4.321',vigencia_inicio:'2026-01-01',vigencia_fim:null}:null,classificacao_confirmada:false,persistido:false,dps_enviada:false}})
       }
       if(url.pathname==='/mock/fiscal/nfse/servicos/1'){
         if(req.method()==='GET')return route.fulfill({json:profile})
@@ -57,6 +63,19 @@ try {
       await dialog.getByRole('button',{name:'010101 · Análise e desenvolvimento de sistemas.'}).click()
       assert.equal(await dialog.getByLabel('Código selecionado').inputValue(),'010101')
       assert.equal(await save.isDisabled(),true)
+      const consulta=dialog.getByRole('button',{name:'Consultar ISS municipal'})
+      if(code!==null){
+        await dialog.getByLabel('Desdobramento municipal',{exact:false}).fill('005')
+        await dialog.getByLabel('Data da consulta municipal').fill('2026-12-25')
+        await consulta.click()
+        await dialog.getByText(code===200?'Alíquota municipal parametrizada: 4,321%':'HTTP 404: parâmetros não confirmados.',{exact:false}).waitFor()
+        assert.equal(queries,1)
+        assert.equal(saves,0)
+        assert.equal(await save.isDisabled(),true)
+        assert.equal(await dialog.getByRole('checkbox').isChecked(),false)
+        await dialog.getByLabel('Desdobramento municipal',{exact:false}).fill('006')
+        assert.equal(await dialog.getByText('01.01.01.005 · IBGE',{exact:false}).count(),0)
+      }else assert.equal(await consulta.count(),0)
       await dialog.getByRole('checkbox').check()
       await save.click()
       await dialog.getByText('Classificação fiscal salva.',{exact:false}).waitFor()
@@ -67,7 +86,7 @@ try {
       await page.getByRole('button',{name:'Dados fiscais de Serviço de ensaio'}).click()
       await dialog.getByText('Classificação confirmada no cadastro').waitFor()
       assert.equal(await dialog.getByLabel('Código selecionado').inputValue(),'010101')
-      assert.equal(saves,1);assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[])
+      assert.equal(saves,1);assert.equal(queries,code===null?0:1);assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[])
       console.log(width+': busca, confirmação, gravação e reabertura verificadas')
     }finally{await page.close()}
   }

@@ -377,3 +377,141 @@ def test_head_dps_timeout_sem_detalhes(consulta, monkeypatch):
     assert "NAO_EXIBIR" not in r.text
     http.return_value.request.assert_not_called()
     http.return_value.close.assert_called_once()
+
+
+ROTA_ALIQUOTA = "/fiscal/nfse/servicos/1/consultar-aliquota-homologacao"
+CONSULTA_ALIQUOTA = {
+    "codigo_tributacao_nacional": "140101", "desdobramento_municipal": "009",
+    "competencia": "2026-12-25", "confirmacao_consulta_homologacao": True,
+}
+
+
+@pytest.fixture
+def aliquota(consulta, monkeypatch):
+    import json
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_ALIQUOTA, "1")
+    diagnostico, http, resposta = consulta
+    resposta.read.return_value = json.dumps({"mensagem": "NAO_EXIBIR_MENSAGEM", "aliquotas": {
+        "14.01.01.009": [{"Incidencia": "SIM", "Aliq": 4.321, "DtIni": "2026-01-01T00:00:00", "DtFim": None}],
+        "14.01.01.005": [{"Incidencia": "SIM", "Aliq": 2, "DtIni": "2026-01-01", "DtFim": None}],
+    }}).encode()
+    return consulta
+
+
+def test_consulta_aliquota_reutiliza_cofre_adn_e_nao_grava(aliquota):
+    from app.models.fiscal_servico import FiscalServicoDB
+    ((db, _, _, _, client), abertura, tls), http, externa = aliquota
+    counts = [db.query(c).count() for c in (FiscalServicoDB, DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    perfil = client.get("/fiscal/nfse/servicos/1").json()
+    assert perfil["consulta_aliquota_disponivel"] is True
+    assert perfil["estado"] == "NAO_CONFIGURADO"
+    abertura.assert_not_called()
+    http.assert_not_called()
+    r = client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    dados = r.json()
+    assert dados["empresa_id"] == 1 and dados["servico_id"] == 1 and dados["ambiente"] == "HOMOLOGACAO"
+    assert dados["municipio"] == "3550308" and dados["codigo_completo"] == "14.01.01.009"
+    assert dados["competencia"] == "2026-12-25" and dados["codigo_http"] == 200
+    assert dados["status"] == "PARAMETRO_ENCONTRADO"
+    assert dados["parametro"] == {"incidencia":"SIM","aliquota_parametrizada":"4.321","vigencia_inicio":"2026-01-01","vigencia_fim":None}
+    assert not any(dados[k] for k in ("classificacao_confirmada", "persistido", "dps_enviada"))
+    assert counts == [db.query(c).count() for c in (FiscalServicoDB, DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
+    assert client.get("/fiscal/nfse/servicos/1").json()["estado"] == "NAO_CONFIGURADO"
+    assert "NAO_EXIBIR_MENSAGEM" not in r.text
+    http.assert_called_once()
+    assert http.call_args.args == (conexao.HOST_ADN_TESTE, 443)
+    assert http.call_args.kwargs["context"].check_hostname
+    http.return_value.request.assert_called_once_with(
+        "GET", "/parametrizacao/3550308/14.01.01.009/2026-12-25/aliquota",
+        headers={"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close"},
+    )
+    externa.read.assert_called_once_with(conexao.MAX_CONVENIO_BYTES + 1)
+    abertura.assert_called_once_with(1)
+    tls.assert_not_called()
+
+
+@pytest.mark.parametrize("codigo", [301, 400, 401, 403, 404, 429, 500])
+def test_aliquota_sem_retorno_http_valido_nao_inventa_parametro(aliquota, codigo):
+    ((_, _, _, _, client), _, _), http, externa = aliquota
+    externa.status = codigo
+    r = client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "HTTP_NAO_OK" and r.json()["codigo_http"] == codigo
+    assert r.json()["parametro"] is None
+    externa.read.assert_not_called()
+    http.return_value.request.assert_called_once()
+    http.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("body, status", [
+    (b'{"aliquotas":{"14.01.01.005":[{"Aliq":5,"DtIni":"2026-01-01"}]}}', "SEM_PARAMETRO"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":5,"DtIni":"2027-01-01"}]}}', "SEM_PARAMETRO"),
+    (b'{"aliquotas":{}}', "SEM_PARAMETRO"),
+    (b'{"aliquotas":null}', "SEM_PARAMETRO"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":5,"DtIni":"2026-01-01","DtFim":"2026-12-24"}]}}', "SEM_PARAMETRO"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":-1,"DtIni":"2026-01-01"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":101,"DtIni":"2026-01-01"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":true,"DtIni":"2026-01-01"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":5,"DtIni":"2026-01-01"},{"Aliq":4,"DtIni":"2026-06-01"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"aliquotas":{"14.01.01.009":[{"Aliq":5,"DtIni":"2026-02-30"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"aliquotas":{"14.01.01.009":[{"DtIni":"2026-01-01"}]}}', "RESPOSTA_INCOMPATIVEL"),
+    (b'{"mensagem":"ok"}', "RESPOSTA_INCOMPATIVEL"),
+])
+def test_aliquota_apenas_codigo_e_vigencia_exatos(aliquota, body, status):
+    ((_, _, _, _, client), _, _), _, externa = aliquota
+    externa.read.return_value = body
+    r = client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == status
+    assert r.json()["parametro"] is None
+
+
+@pytest.mark.parametrize("aliq,esperado", [("null", None), ("0", "0")])
+def test_aliquota_nao_converte_ausencia_em_zero(aliquota, aliq, esperado):
+    ((_, _, _, _, client), _, _), _, externa = aliquota
+    externa.read.return_value = ('{"aliquotas":{"14.01.01.009":[{"Incidencia":"NAO","Aliq":'+aliq+',"DtIni":"2026-01-01"}]}}').encode()
+    r = client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA)
+    assert r.status_code == 200, r.text
+    assert r.json()["parametro"]["aliquota_parametrizada"] == esperado
+    assert r.json()["parametro"]["incidencia"] == "NAO"
+    assert not r.json()["classificacao_confirmada"]
+
+
+@pytest.mark.parametrize("flag,valor", [(conexao.FLAG_CONSULTA_ALIQUOTA, "0"),
+                                        ("SMARTTEC_ENV", "production"),
+                                        ("SMARTTEC_NFSE_HOMOLOGACAO_EMPRESA_ID", "2")])
+def test_aliquota_restrita_ao_ambiente_autorizado(aliquota, monkeypatch, flag, valor):
+    ((_, _, _, _, client), abertura, _), http, _ = aliquota
+    monkeypatch.setenv(flag, valor)
+    assert client.get("/fiscal/nfse/servicos/1").json()["consulta_aliquota_disponivel"] is False
+    assert client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA).status_code == 404
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("payload,status", [
+    ({"codigo_tributacao_nacional":"999999"},409),
+    ({"desdobramento_municipal":"../"},422),
+    ({"competencia":"2026-02-30"},409),
+    ({"competencia":"2026-12"},422),
+    ({"confirmacao_consulta_homologacao":False},422),
+    ({"municipio":"1234567"},422),
+])
+def test_aliquota_nao_abre_cofre_com_dados_invalidos(aliquota, payload, status):
+    ((_, _, _, _, client), abertura, _), http, _ = aliquota
+    assert client.post(ROTA_ALIQUOTA, json={**CONSULTA_ALIQUOTA, **payload}).status_code == status
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+def test_aliquota_servico_inexistente_e_nao_admin_bloqueados(aliquota):
+    ((db, _, _, _, client), abertura, _), http, _ = aliquota
+    assert client.post(ROTA_ALIQUOTA.replace("/1/", "/999/"), json=CONSULTA_ALIQUOTA).status_code == 404
+    db.query(EmpresaUsuarioDB).update({"papel": "USUARIO"})
+    db.commit()
+    assert client.get("/fiscal/nfse/servicos/1").json()["consulta_aliquota_disponivel"] is False
+    assert client.post(ROTA_ALIQUOTA, json=CONSULTA_ALIQUOTA).status_code == 403
+    abertura.assert_not_called()
+    http.assert_not_called()
