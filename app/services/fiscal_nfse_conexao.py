@@ -212,7 +212,9 @@ def _head_dps(contexto, municipio, cnpj, serie, numero):
             or type(numero) is not int or not 1 <= numero <= 999999999999999
             or not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED):
         raise ValueError("Dados da consulta DPS incompatíveis.")
-    identificador = f"DPS{municipio}2{cnpj}{serie:05d}{numero:015d}"
+    # O parâmetro da consulta recebe 42 dígitos, sem o literal DPS do
+    # atributo Id do XML (45 caracteres). Não alterar a montagem do XML.
+    identificador = f"{municipio}2{cnpj}{serie:05d}{numero:015d}"
     conexao = http.client.HTTPSConnection(
         HOST_SEFIN_TESTE, 443, context=contexto, timeout=TIMEOUT_TLS,
     )

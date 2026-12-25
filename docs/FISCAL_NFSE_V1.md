@@ -294,3 +294,15 @@ enquanto o resultado estiver associado à entrada. Nenhum retorno
 confirma automaticamente disponibilidade, credenciamento ou emissão.
 Configuração manual exige confirmação separada; a consulta não a marca.
 A numeração da NFS-e municipal anterior não define a série/número da DPS.
+
+
+Correção após consulta real de homologação (série 1, número 1): o HEAD
+com o literal DPS (45 caracteres do atributo XML) retornou HTTP 400.
+Segundo o manual nacional de consulta e relatos de integração da SEFIN
+atual, o parâmetro da URL é composto pelos 42 dígitos do identificador,
+sem o literal DPS. Corrigir exclusivamente o HEAD; conservar o Id XML
+intacto. O resultado HTTP permanece informativo e sem reserva.
+
+Referências desta correção:
+- [Manual nacional de API ADN, seção DPS](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/manual-municipios-api-adn-snnfse-v2.0-20251125.pdf)
+- [Relato de integração open-nfse, consulta em produção restrita de 09/12/2026](https://github.com/Fm-s/open-nfse/blob/main/CHANGELOG.md)

@@ -321,7 +321,7 @@ def test_head_dps_sem_envio_reserva_ou_confirmacao_de_disponibilidade(consulta, 
     assert http.call_args.kwargs["context"].check_hostname
     cnpj = conexao._documento(db.get(EmpresaDB, 1).documento)
     http.return_value.request.assert_called_once_with(
-        "HEAD", "/SefinNacional/dps/DPS35503082" + cnpj + "00001" + "000000000000001",
+        "HEAD", "/SefinNacional/dps/35503082" + cnpj + "00001" + "000000000000001",
         headers={"Connection": "close"},
     )
     externa.read.assert_not_called()
