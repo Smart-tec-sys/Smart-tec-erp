@@ -407,6 +407,44 @@ export async function testNfseConnection(companyId: number): Promise<NfseConnect
 }
 
 
+export type NfseApiContract = {
+  empresa_id: number; ambiente: 'HOMOLOGACAO'
+  status: 'SEM_RESPOSTA' | 'HTTP_NAO_OK' | 'DOCUMENTACAO_SEM_OPENAPI' | 'OPENAPI_IDENTIFICADO'
+  codigo_http_docs: number | null; codigo_http_openapi: number | null
+  formato: 'SWAGGER_2' | 'OPENAPI_3' | null
+  base_documentada: string | null
+  rota_post_documentada: string | null
+  rota_head_documentada: string | null
+  campo_dps_gzip_documentado: boolean
+  algoritmo_api_confirmado: false; credenciamento_verificado: false
+  transmissao_habilitada: false; dps_enviada: false; persistido: false
+}
+
+export async function queryNfseApiContract(companyId: number): Promise<NfseApiContract> {
+  const data = await localRequest<NfseApiContract>(companyId, 'nfse/diagnostico-contrato-homologacao', 'POST', {
+    confirmacao_consulta_documentacao: true,
+  })
+  const validCode = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 100 && v <= 599)
+  const validPath = (v: unknown, re: RegExp) => v === null || (typeof v === 'string' && v.length <= 240 && re.test(v))
+  if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
+      !['SEM_RESPOSTA', 'HTTP_NAO_OK', 'DOCUMENTACAO_SEM_OPENAPI', 'OPENAPI_IDENTIFICADO'].includes(data.status) ||
+      !validCode(data.codigo_http_docs) || !validCode(data.codigo_http_openapi) ||
+      !validPath(data.base_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/) ||
+      !validPath(data.rota_post_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*nfse\/?$/i) ||
+      !validPath(data.rota_head_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*dps\/\{[A-Za-z][A-Za-z0-9_]*\}\/?$/i) ||
+      (data.formato !== null && !['SWAGGER_2', 'OPENAPI_3'].includes(data.formato)) ||
+      typeof data.campo_dps_gzip_documentado !== 'boolean' ||
+      data.algoritmo_api_confirmado !== false || data.credenciamento_verificado !== false ||
+      data.transmissao_habilitada !== false || data.dps_enviada !== false || data.persistido !== false ||
+      (data.status === 'OPENAPI_IDENTIFICADO' ? data.formato === null : data.formato !== null ||
+        data.base_documentada !== null || data.rota_post_documentada !== null ||
+        data.rota_head_documentada !== null || data.campo_dps_gzip_documentado)) {
+    throw new Error('Resposta incompatível com o diagnóstico do contrato NFS-e.')
+  }
+  return data
+}
+
+
 export type NfseDpsQuery = {
   empresa_id: number; ambiente: 'HOMOLOGACAO'; serie: number; numero: string
   status: 'HTTP_RECEBIDO' | 'SEM_RESPOSTA'; codigo_http: number | null

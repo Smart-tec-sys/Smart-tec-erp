@@ -10,11 +10,13 @@ from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
 from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput, ConsultaAliquotaNfse, ConsultaAliquotaNfseInput
 from app.schemas.fiscal_nfse import EnsaioNfse, EnsaioNfseInput, EnsaioAssinaturaA1Nfse, EnsaioAssinaturaA1NfseInput
+from app.schemas.fiscal_nfse import ContratoApiNfse, ContratoApiNfseInput
 from app.services.fiscal_nfse_retorno_lab import executar_ensaio
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
+from app.services import fiscal_nfse_contrato
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -186,6 +188,11 @@ def ensaiar_assinatura_a1_nfse(pedido_id: Venda, dados: EnsaioAssinaturaA1NfseIn
 @router.post("/nfse/diagnostico-conexao", response_model=DiagnosticoConexaoNfse)
 def diagnosticar_conexao_nfse(dados: DiagnosticoConexaoNfseInput, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_conexao.diagnosticar(db, tenant))
+
+
+@router.post("/nfse/diagnostico-contrato-homologacao", response_model=ContratoApiNfse)
+def diagnosticar_contrato_nfse(dados: ContratoApiNfseInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_contrato.consultar_contrato(db, tenant))
 
 
 @router.post("/nfse/ensaio-assinatura-retorno", response_model=EnsaioNfse)

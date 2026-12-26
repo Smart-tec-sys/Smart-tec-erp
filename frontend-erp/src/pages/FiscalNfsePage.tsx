@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, queryNfseApiContract, type NfseApiContract, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -28,6 +28,43 @@ function dpsResult(query: NfseDpsQuery): string {
   if (query.codigo_http === 404) return prefix + 'HTTP 404; a API não localizou o recurso consultado. Isso não confirma número livre.'
   return prefix + `HTTP ${query.codigo_http}; disponibilidade não confirmada.`
 }
+
+function NfseContractDiagnostic({ companyId }: { companyId: number }) {
+  const [busy, setBusy] = useState(false)
+  const [data, setData] = useState<NfseApiContract | null>(null)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+
+  async function run() {
+    if (submitting.current) return
+    submitting.current = true
+    setBusy(true); setData(null); setError('')
+    try { setData(await queryNfseApiContract(companyId)) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Documentação da API indisponível.') }
+    finally { submitting.current = false; setBusy(false) }
+  }
+
+  return <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
+    <summary>Contrato da API de homologação</summary>
+    <button type="button" className="fiscal-v1-add" disabled={busy} onClick={run}>
+      {busy ? 'Consultando documentação…' : 'Verificar documentação oficial'}
+    </button>
+    {error && <p role="alert" className="fiscal-v1-error">{error}</p>}
+    {data && <div role="status">
+      <p>Documentação: {data.codigo_http_docs === null ? 'sem resposta' : 'HTTP ' + data.codigo_http_docs}.
+        {data.codigo_http_openapi !== null && ' Especificação: HTTP ' + data.codigo_http_openapi + '.'}</p>
+      {data.status === 'OPENAPI_IDENTIFICADO' ? <>
+        <p>Contrato {data.formato === 'OPENAPI_3' ? 'OpenAPI 3' : 'Swagger 2'} identificado.</p>
+        <p>Base declarada: {data.base_documentada ?? 'não confirmada'}.</p>
+        <p>Emissão: {data.rota_post_documentada ? 'POST ' + data.rota_post_documentada : 'rota não identificada'}.</p>
+        <p>Consulta: {data.rota_head_documentada ? 'HEAD ' + data.rota_head_documentada : 'rota não identificada'}.</p>
+        <p>Campo dpsXmlGZipB64: {data.campo_dps_gzip_documentado ? 'identificado no contrato' : 'não confirmado'}.</p>
+      </> : <p>Não foi possível identificar o contrato OpenAPI.</p>}
+      <small>Informação documental; algoritmo, credenciamento e aceitação da DPS ainda não confirmados. Nenhuma DPS enviada.</small>
+    </div>}
+  </details>
+}
+
 
 function NfseDpsRemoteQuery({ record }: { record: NfseLocalDps }) {
   const [busy, setBusy] = useState(false)
@@ -301,6 +338,8 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <small>Credenciamento individual e autorização de emissão ainda não verificados. Nenhuma DPS enviada.</small>
         </>}
       </div>}
+      {canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
+        <NfseContractDiagnostic key={companyId} companyId={companyId} />}
       {canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
         <summary>Ensaio de assinatura e retorno</summary>
         <p>Teste local com dados fictícios. Não usa o A1 real, não envia DPS nem reserva números.</p>

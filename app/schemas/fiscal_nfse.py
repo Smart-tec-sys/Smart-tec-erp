@@ -208,6 +208,28 @@ class DiagnosticoConexaoNfse(DadosFiscais):
     dps_enviada: Literal[False] = False
 
 
+class ContratoApiNfseInput(DadosFiscais):
+    confirmacao_consulta_documentacao: Literal[True]
+
+
+class ContratoApiNfse(DadosFiscais):
+    empresa_id: int
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    status: Literal["SEM_RESPOSTA", "HTTP_NAO_OK", "DOCUMENTACAO_SEM_OPENAPI", "OPENAPI_IDENTIFICADO"]
+    codigo_http_docs: int | None = Field(default=None, ge=100, le=599)
+    codigo_http_openapi: int | None = Field(default=None, ge=100, le=599)
+    formato: Literal["SWAGGER_2", "OPENAPI_3"] | None = None
+    base_documentada: str | None = Field(default=None, max_length=240, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*$")
+    rota_post_documentada: str | None = Field(default=None, max_length=240, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[Nn][Ff][Ss][Ee]/?$")
+    rota_head_documentada: str | None = Field(default=None, max_length=240, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[Dd][Pp][Ss]/\{[A-Za-z][A-Za-z0-9_]*\}/?$")
+    campo_dps_gzip_documentado: bool = False
+    algoritmo_api_confirmado: Literal[False] = False
+    credenciamento_verificado: Literal[False] = False
+    transmissao_habilitada: Literal[False] = False
+    dps_enviada: Literal[False] = False
+    persistido: Literal[False] = False
+
+
 class EnsaioNfseInput(DadosFiscais):
     confirmacao_ensaio_local: Literal[True]
 
