@@ -29,6 +29,34 @@ function dpsResult(query: NfseDpsQuery): string {
   return prefix + `HTTP ${query.codigo_http}; disponibilidade não confirmada.`
 }
 
+function NfseDpsRemoteQuery({ record }: { record: NfseLocalDps }) {
+  const [busy, setBusy] = useState(false)
+  const [query, setQuery] = useState<NfseDpsQuery | null>(null)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+
+  async function run() {
+    if (submitting.current) return
+    submitting.current = true
+    setBusy(true); setQuery(null); setError('')
+    try {
+      setQuery(await queryNfseDps(record.empresa_id, record.serie, Number(record.numero)))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Consulta de DPS indisponível.')
+    } finally {
+      submitting.current = false; setBusy(false)
+    }
+  }
+
+  return <div style={{display:'grid',gap:8,marginTop:8}}>
+    <button type="button" className="fiscal-v1-add" disabled={busy} onClick={run}>
+      {busy ? 'Consultando DPS…' : 'Consultar DPS na homologação'}
+    </button>
+    {error && <p role="alert" className="fiscal-v1-error">{error}</p>}
+    {query && <p role="status">{dpsResult(query)}</p>}
+  </div>
+}
+
 function NfseA1Lab({ record }: { record: NfseLocalDps }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(false)
@@ -314,6 +342,10 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
         {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small>
           {canEdit && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
+          {canEdit && control.contexto_valido && control.cofre_a1_armazenado === true &&
+            (control.consulta_dps_disponivel === true
+              ? <NfseDpsRemoteQuery record={r} />
+              : <small>Consulta externa de homologação indisponível.</small>)}
         </div>)}
       </div> : <p>Nenhuma DPS local registrada.</p>}
       <a className="fiscal-v1-add" href="#/vendas">Ir para vendas</a>
