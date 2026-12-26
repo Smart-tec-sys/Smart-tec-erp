@@ -33,6 +33,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [data, setData] = useState<NfseParameters | null>(null)
   const [month, setMonth] = useState(currentCompetence)
   const [percent, setPercent] = useState('')
+  const [semEstimativa, setSemEstimativa] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -81,6 +82,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
 
   useEffect(() => {
     setPercent(current?.percentual_total_tributos_sn?.replace('.', ',') || '')
+    setSemEstimativa(current?.sem_estimativa_tributos === true)
     setConfirmed(false)
   }, [month, data])
 
@@ -88,14 +90,15 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
     event.preventDefault()
     if (!data || !companyId || !canEdit || !confirmed || !supported) return
     const normalized = percent.trim().replace(',', '.')
-    if (!mei && (!/^\d{1,2}(\.\d{1,2})?$/.test(normalized) || Number(normalized) > 99.99)) {
+    if (!mei && !semEstimativa && (!/^\d{1,2}(\.\d{1,2})?$/.test(normalized) || Number(normalized) > 99.99)) {
       setError('Informe a estimativa percentual confirmada, com até duas casas decimais.'); return
     }
     setBusy(true); setError(''); setMessage('')
     try {
       const result = await getNfseParameters(companyId, {
         referencia: data.referencia, competencia: month,
-        percentual_total_tributos_sn: mei ? null : normalized,
+        percentual_total_tributos_sn: mei || semEstimativa ? null : normalized,
+        ...(!mei && semEstimativa ? { sem_estimativa_tributos: true } : {}),
         confirmacao_responsavel: true,
       })
       setData(result); setMessage('Parâmetros salvos para esta competência. Serão recuperados automaticamente na venda.')
@@ -180,7 +183,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
       </div>
       <h2>Parâmetros fiscais por competência</h2>
-      <p>Confirme com o responsável fiscal. O ERP recupera esses dados nas vendas do mesmo mês, sem recalcular tributos.</p>
+      <p>Configure a modalidade aplicável à empresa. O ERP recupera essa escolha nas vendas do mesmo mês.</p>
       <div className="fiscal-v1-tabs">
         <a className="fiscal-v1-add" href="#/cadastros/servicos">Classificar serviços</a>
         <a className="fiscal-v1-add" href="#/fiscal/nfe">Dados fiscais da empresa</a>
@@ -192,10 +195,19 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         <form onSubmit={save}>
           <div className="fiscal-v1-grid">
             <label>Competência<input type="month" value={month} required disabled={busy} min="2000-01" max="2099-12" onChange={e => { setMonth(e.target.value); setMessage(''); setError('') }} /></label>
-            {!mei && supported && <label>Estimativa aproximada dos tributos do Simples (%)
-              <input value={percent} required disabled={!canEdit || busy} inputMode="decimal" maxLength={5}
-                placeholder="Percentual informado pelo contador" onChange={e => { setPercent(e.target.value); setConfirmed(false); setMessage('') }} />
-            </label>}
+            {!mei && supported && <>
+              <label>Informação dos tributos aproximados
+                <select value={semEstimativa ? 'SEM_ESTIMATIVA' : 'PERCENTUAL'} disabled={!canEdit || busy} onChange={e => { setSemEstimativa(e.target.value === 'SEM_ESTIMATIVA'); setConfirmed(false); setMessage('') }}>
+                  <option value="PERCENTUAL">Informar alíquota nominal do Simples Nacional</option>
+                  <option value="SEM_ESTIMATIVA">Não informar estimativa, quando permitido</option>
+                </select>
+              </label>
+              {!semEstimativa && <label>Estimativa aproximada dos tributos do Simples (%)
+                <input value={percent} required disabled={!canEdit || busy} inputMode="decimal" maxLength={5}
+                  placeholder="Alíquota nominal aplicável à empresa" onChange={e => { setPercent(e.target.value); setConfirmed(false); setMessage('') }} />
+              </label>}
+              {semEstimativa && <p>Esta escolha não significa alíquota zero nem dispensa as obrigações de transparência tributária.</p>}
+            </>}
           </div>
           <p role="status" className={fiscalReady ? 'fiscal-v1-success' : 'fiscal-v1-muted'}>
             {fiscalReady ? 'Parâmetros confirmados nesta competência.' : current ? 'Revisão necessária: dados da empresa alterados.' : 'Competência ainda não configurada.'}
@@ -203,9 +215,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           {supported && canEdit && <>
             <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
               <input type="checkbox" style={{width:'auto',marginTop:3}} checked={confirmed} required disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
-              Confirmo que o responsável fiscal conferiu os parâmetros desta competência.
+              {semEstimativa && !mei ? 'Confirmo que a modalidade sem estimativa é aplicável à empresa nesta competência, observadas as obrigações de transparência tributária.' : 'Confirmo que os parâmetros informados são aplicáveis à empresa nesta competência.'}
             </label>
-            <button className="fiscal-v1-save" type="submit" disabled={busy || !confirmed || !month || (!mei && !percent.trim())}>{busy ? 'Salvando…' : 'Salvar parâmetros'}</button>
+            <button className="fiscal-v1-save" type="submit" disabled={busy || !confirmed || !month || (!mei && !semEstimativa && !percent.trim())}>{busy ? 'Salvando…' : 'Salvar parâmetros'}</button>
           </>}
           {!canEdit && <p>Somente administrador pode confirmar os parâmetros fiscais.</p>}
           {!supported && <p>Confira o regime e os dados da empresa antes de configurar a NFS-e.</p>}

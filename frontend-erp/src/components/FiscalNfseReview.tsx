@@ -152,6 +152,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
             <strong>Parâmetros fiscais confirmados · {monthLabel(competence)}</strong>
             {confirmedPeriod.regime_tributario === 'SIMPLES_NACIONAL' && confirmedPeriod.percentual_total_tributos_sn != null &&
               <p>Estimativa de tributos do Simples: {Number(confirmedPeriod.percentual_total_tributos_sn).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}% (não é a alíquota do ISS).</p>}
+            {confirmedPeriod.regime_tributario === 'SIMPLES_NACIONAL' && confirmedPeriod.sem_estimativa_tributos === true &&
+              <p>Modalidade sem estimativa confirmada para a competência.</p>}
             {confirmedPeriod.regime_tributario === 'MEI' && <p>Perfil MEI confirmado para a competência.</p>}
           </> : <>
             <strong>Parâmetros fiscais não confirmados · {monthLabel(competence)}</strong>

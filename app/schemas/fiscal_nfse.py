@@ -72,6 +72,7 @@ class ParametrosNfsePeriodoInput(DadosFiscais):
     percentual_total_tributos_sn: Decimal | None = Field(
         default=None, ge=0, le=Decimal("99.99"), decimal_places=2,
     )
+    sem_estimativa_tributos: bool = Field(default=False, strict=True)
     confirmacao_responsavel: Literal[True]
 
 
@@ -80,6 +81,7 @@ class ParametrosNfsePeriodo(DadosFiscais):
     estado: Literal["CONFIRMADO", "REVISAR"]
     regime_tributario: Literal["SIMPLES_NACIONAL", "MEI"]
     percentual_total_tributos_sn: Decimal | None = None
+    sem_estimativa_tributos: bool = False
 
 
 class ParametrosNfseEmpresa(DadosFiscais):

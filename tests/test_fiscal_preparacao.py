@@ -931,6 +931,49 @@ def test_nfse_parametros_somente_admin_mes_valido_sem_percentual_inventado(fisca
     assert client.put("/fiscal/nfse/parametros", json=payload).status_code == 403
 
 
+def test_nfse_sem_estimativa_exige_escolha_explicita_e_preserva_xml_homologacao(fiscal, monkeypatch):
+    from lxml import etree
+    from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
+    from app.services.fiscal_nfse_dps import _schema, NS
+    instalar_controle_nfse(fiscal, monkeypatch)
+    db, _, _, _, client = fiscal
+    path = "/fiscal/nfse/parametros"
+    atual = client.get(path).json()
+    escolha = {"referencia": atual["referencia"], "competencia": "2026-12",
+               "percentual_total_tributos_sn": None, "confirmacao_responsavel": True}
+    assert client.put(path, json=escolha).status_code == 409
+    assert client.put(path, json={**escolha, "sem_estimativa_tributos": True,
+                                  "percentual_total_tributos_sn": "8.50"}).status_code == 409
+    r = client.put(path, json={**escolha, "sem_estimativa_tributos": True})
+    assert r.status_code == 200, r.text
+    periodo = r.json()["periodos"][0]
+    assert periodo["estado"] == "CONFIRMADO"
+    assert periodo["sem_estimativa_tributos"] is True
+    assert periodo["percentual_total_tributos_sn"] is None
+    assert client.get(path).json() == r.json()
+    assert numerar_nfse(client).status_code == 200
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    payload = {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True}
+    prev = client.post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
+    assert prev.status_code == 200, prev.text
+    assert prev.json()["parametros_recuperados"] is True
+    assert prev.json()["transmitido"] is False
+    assert not any("grupo de tributação omitido" in p for p in prev.json()["pendencias_fiscais"])
+    local = "/fiscal/vendas/1/nfse/dps-local"
+    payload["confirmacao_reserva_homologacao"] = True
+    assert client.post(local, json={**payload, "percentual_total_tributos_sn": "8.50"}).status_code == 409
+    resp = client.post(local, json=payload)
+    assert resp.status_code == 200, resp.text
+    assert client.post(local, json=payload).json() == resp.json()
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 8
+    root = etree.fromstring(db.query(DpsLocalDB).one().xml)
+    assert _schema().validate(root)
+    assert root.findtext(f".//{{{NS}}}indTotTrib") == "0"
+    assert root.find(f".//{{{NS}}}pTotTribSN") is None
+    assert root.findtext(f".//{{{NS}}}tpAmb") == "2"
+    assert resp.json()["transmitido"] is False
+
+
 def test_nfse_assinatura_laboratorio_recusa_xml_adulterado(fiscal):
     from datetime import datetime
     from zoneinfo import ZoneInfo

@@ -215,13 +215,17 @@ export type NfsePeriod = {
   estado: 'CONFIRMADO' | 'REVISAR'
   regime_tributario: 'SIMPLES_NACIONAL' | 'MEI'
   percentual_total_tributos_sn: string | null
+  sem_estimativa_tributos?: boolean
 }
 function validPreparationPeriod(period: NfsePeriod) {
   if (!period || typeof period.competencia !== 'string' || !/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(period.competencia) ||
       !['CONFIRMADO','REVISAR'].includes(period.estado) || !['SIMPLES_NACIONAL','MEI'].includes(period.regime_tributario)) return false
   const value = period.percentual_total_tributos_sn
   if (value !== null && (typeof value !== 'string' || !/^[0-9]{1,2}(\.[0-9]{1,2})?$/.test(value))) return false
-  return period.estado !== 'CONFIRMADO' || (period.regime_tributario === 'MEI' ? value === null : value !== null)
+  const semEstimativa = period.sem_estimativa_tributos
+  if (semEstimativa !== undefined && typeof semEstimativa !== 'boolean') return false
+  return period.estado !== 'CONFIRMADO' || (period.regime_tributario === 'MEI'
+    ? value === null && !semEstimativa : (value === null) === (semEstimativa === true))
 }
 export type NfseParameters = {
   empresa_id: number
@@ -235,6 +239,7 @@ type NfseParametersInput = {
   referencia: string
   competencia: string
   percentual_total_tributos_sn: string | null
+  sem_estimativa_tributos?: boolean
   confirmacao_responsavel: true
 }
 

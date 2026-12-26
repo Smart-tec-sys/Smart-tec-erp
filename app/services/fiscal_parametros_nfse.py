@@ -44,6 +44,9 @@ def parametros_empresa(empresa):
             if not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", mes) or not isinstance(registro, dict):
                 raise ValueError()
             percentual = registro.get("percentual_total_tributos_sn")
+            sem_estimativa = registro.get("sem_estimativa_tributos", False)
+            if not isinstance(sem_estimativa, bool):
+                raise ValueError()
             if percentual is not None:
                 percentual = Decimal(str(percentual))
                 if (not percentual.is_finite() or not 0 <= percentual <= Decimal("99.99")
@@ -52,12 +55,14 @@ def parametros_empresa(empresa):
             confirmado = (registro.get("cadastro_referencia") == cadastro_ref
                           and registro.get("regime_tributario") == regime
                           and registro.get("confirmacao_responsavel") is True
-                          and ((regime == "MEI" and percentual is None)
-                               or (regime == "SIMPLES_NACIONAL" and percentual is not None)))
+                          and ((regime == "MEI" and percentual is None and not sem_estimativa)
+                               or (regime == "SIMPLES_NACIONAL"
+                                   and (percentual is None) == sem_estimativa)))
             periodos.append(ParametrosNfsePeriodo(
                 competencia=mes, estado="CONFIRMADO" if confirmado else "REVISAR",
                 regime_tributario=registro.get("regime_tributario"),
                 percentual_total_tributos_sn=percentual,
+                sem_estimativa_tributos=sem_estimativa,
             ))
     except (ValueError, TypeError, ArithmeticError, ValidationError) as exc:
         raise ValueError("Parâmetros NFS-e inválidos. Confira o cadastro fiscal.") from exc
@@ -82,10 +87,12 @@ def salvar_parametros(db, tenant, dados):
         if regime not in _REGIMES:
             raise ValueError("Configure o regime do Simples Nacional ou MEI no cadastro fiscal da empresa.")
         percentual = dados.percentual_total_tributos_sn
-        if regime == "SIMPLES_NACIONAL" and percentual is None:
-            raise ValueError("Informe a estimativa percentual de tributos confirmada para essa competência.")
-        if regime == "MEI" and percentual is not None:
-            raise ValueError("Não informe percentual de tributos do Simples para o perfil de MEI.")
+        sem_estimativa = dados.sem_estimativa_tributos
+        if regime == "SIMPLES_NACIONAL":
+            if (percentual is None) != sem_estimativa:
+                raise ValueError("Escolha explicitamente uma estimativa percentual ou a modalidade sem estimativa, quando aplicável.")
+        if regime == "MEI" and (percentual is not None or sem_estimativa):
+            raise ValueError("Não informe percentual ou modalidade adicional de tributos do Simples para o perfil de MEI.")
         registros = dict(_registros(empresa))
         if dados.competencia not in registros and len(registros) >= 120:
             raise ValueError("Limite de competências cadastradas atingido.")
@@ -95,6 +102,8 @@ def salvar_parametros(db, tenant, dados):
             "confirmacao_responsavel": True, "confirmado_por": tenant.user_id,
             "confirmado_em": datetime.now(timezone.utc).isoformat(),
         }
+        if sem_estimativa:
+            registros[dados.competencia]["sem_estimativa_tributos"] = True
         configuracoes = dict(empresa.configuracoes or {})
         configuracoes[_CHAVE] = registros
         empresa.configuracoes = configuracoes

@@ -175,21 +175,27 @@ def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: dateti
     _tag(codigo, "xDescServ", rev.discriminacao)
     valores = _tag(inf, "valores")
     _tag(_tag(valores, "vServPrest"), "vServ", valor)
-    # O grupo tributário é opcional no XSD, mas não necessariamente nas regras
-    # de negócio. Sem estimativa confirmada do SN, não inventamos indTotTrib=0.
-    if mei or dados.percentual_total_tributos_sn is not None:
+    # Para SN, indTotTrib=0 exige escolha explícita no cadastro da competência,
+    # recuperada no servidor. Ausência de configuração continua sendo pendência.
+    periodo = periodo_confirmado(preparacao.parametros_nfse, rev.competencia)
+    sem_estimativa = (not mei and periodo is not None and periodo.sem_estimativa_tributos)
+    if sem_estimativa and dados.percentual_total_tributos_sn is not None:
+        raise ValueError("Percentual incompatível com a modalidade sem estimativa.")
+    if mei or sem_estimativa or dados.percentual_total_tributos_sn is not None:
         trib = _tag(valores, "trib")
         mun = _tag(trib, "tribMun")
         _tag(mun, "tribISSQN", "1")
         _tag(mun, "tpRetISSQN", "1")
         tot = _tag(trib, "totTrib")
-        if mei:
+        if mei or sem_estimativa:
             _tag(tot, "indTotTrib", "0")
         else:
             _tag(tot, "pTotTribSN", format(dados.percentual_total_tributos_sn, ".2f"))
     else:
         pendencias.append("Estimativa de tributos do Simples Nacional não informada; grupo de tributação omitido nesta prévia.")
     impeditivas = list(pendencias)
+    if sem_estimativa:
+        pendencias.append("Modalidade sem estimativa selecionada para esta competência; observe as obrigações de transparência tributária.")
     pendencias.extend([
         "Conferência fiscal de incidência, alíquotas, código municipal, retenções e IBS/CBS antes da emissão.",
         "Validar regras de negócio no Emissor Nacional em ambiente de homologação.",
