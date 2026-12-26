@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from lxml import etree
@@ -79,11 +80,17 @@ def _dinheiro(valor):
 def _endereco_tomador(toma, tomador, prestador, pendencias):
     # O cliente ainda não possui IBGE próprio armazenado. Só reaproveitamos
     # o código do prestador quando cidade e UF coincidem expressamente.
-    def igual(a, b):
-        return bool(a and b and a.strip().casefold() == b.strip().casefold())
+    def chave_cidade(valor):
+        texto = unicodedata.normalize("NFD", (valor or "").strip().casefold())
+        return "".join(c for c in texto if not unicodedata.combining(c))
 
+    cidade_tomador = chave_cidade(tomador.cidade)
+    cidade_prestador = chave_cidade(prestador.cidade)
+    uf_tomador = (tomador.uf or "").strip().casefold()
+    uf_prestador = (prestador.uf or "").strip().casefold()
     municipio = tomador.municipio_codigo_ibge
-    if not municipio and igual(tomador.cidade, prestador.cidade) and igual(tomador.uf, prestador.uf):
+    if (not municipio and cidade_tomador and cidade_tomador == cidade_prestador
+            and uf_tomador and uf_tomador == uf_prestador):
         municipio = prestador.municipio_codigo_ibge
     cep = re.sub(r"[^0-9]", "", tomador.cep or "")
     if not municipio or len(cep) != 8 or not all([tomador.logradouro, tomador.numero, tomador.bairro]):
