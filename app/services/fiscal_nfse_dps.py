@@ -8,8 +8,6 @@ from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
-import json
-from pathlib import Path
 import re
 import unicodedata
 from zoneinfo import ZoneInfo
@@ -21,13 +19,8 @@ from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_parametros_nfse import periodo_confirmado
 from app.services.fiscal_nfse_assinatura_lab import ensaiar_pacote_api
 from app.services.fiscal_nfe_preparacao import _valid_document
+from app.services.fiscal_nfse_xml import NS, SCHEMAS, ARQUIVOS, carregar_schema
 
-NS = "http://www.sped.fazenda.gov.br/nfse"
-SCHEMAS = Path(__file__).resolve().parent / "schemas" / "nfse-v102-20261208"
-ARQUIVOS = frozenset({
-    "DPS_v1.02.xsd", "tiposComplexos_v1.02.xsd",
-    "tiposSimples_v1.02.xsd", "xmldsig-core-schema.xsd",
-})
 # Estes valores nunca entram em fiscal_documentos nem nas sequências fiscais.
 SERIE_ENSAIO = "80000"
 NUMERO_ENSAIO = "1"
@@ -35,17 +28,7 @@ NUMERO_ENSAIO = "1"
 
 @lru_cache(maxsize=1)
 def _schema():
-    try:
-        manifesto = json.loads((SCHEMAS / "manifest.json").read_text(encoding="utf-8"))
-        if manifesto["versao"] != "1.02" or set(manifesto["arquivos"]) != ARQUIVOS:
-            raise ValueError()
-        for nome, esperado in manifesto["arquivos"].items():
-            if sha256((SCHEMAS / nome).read_bytes()).hexdigest() != esperado:
-                raise ValueError()
-        parser = etree.XMLParser(no_network=True, resolve_entities=False, load_dtd=False)
-        return etree.XMLSchema(etree.parse(str(SCHEMAS / "DPS_v1.02.xsd"), parser))
-    except (OSError, ValueError, KeyError, TypeError, etree.XMLSyntaxError, etree.XMLSchemaParseError) as exc:
-        raise RuntimeError("Pacote local de validação da DPS indisponível ou alterado.") from exc
+    return carregar_schema("DPS_v1.02.xsd", diretorio=SCHEMAS)
 
 
 def _tag(pai, nome, valor=None):

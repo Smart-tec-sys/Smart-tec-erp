@@ -1,1 +1,3 @@
 *.xsd -text
+# Preservar o XSD original com CRLF e espaços do pacote oficial.
+NFSe_v1.02.xsd -diff

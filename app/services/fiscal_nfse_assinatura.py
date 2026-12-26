@@ -15,6 +15,7 @@ from signxml import XMLSigner, XMLVerifier, SignatureConfiguration, SignatureMet
 from app.services.fiscal_crypto import validar_a1
 from app.services.fiscal_nfse_dps import NS, _schema
 from app.services.fiscal_nfse_assinatura_lab import DS
+from app.services.fiscal_nfse_xml import conteudo
 
 C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
 
@@ -32,14 +33,6 @@ def ler_xml(xml):
     if root.getroottree().docinfo.doctype or any(not isinstance(n.tag, str) for n in root.iter()):
         raise ValueError("XML DPS contém elementos não permitidos.")
     return root
-
-
-def conteudo(no):
-    """Compara dados XML pelos nomes expandidos, não pelos prefixos/namespace herdado."""
-    if not isinstance(no.tag, str):
-        raise ValueError("Elemento XML não permitido.")
-    return (no.tag, tuple(sorted(no.attrib.items())), no.text or "",
-            tuple((conteudo(filho), filho.tail or "") for filho in no))
 
 
 def _validar_local(row):
