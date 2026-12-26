@@ -411,6 +411,9 @@ export type NfseApiContract = {
   empresa_id: number; ambiente: 'HOMOLOGACAO'
   status: 'SEM_RESPOSTA' | 'HTTP_NAO_OK' | 'DOCUMENTACAO_SEM_OPENAPI' | 'OPENAPI_IDENTIFICADO'
   codigo_http_docs: number | null; codigo_http_openapi: number | null
+  codigo_http_inicializador: number | null
+  detalhe_documentacao: 'SEM_RESPOSTA' | 'HTTP_NAO_OK' | 'CONTEUDO_INCOMPATIVEL' | 'HTML_SEM_REFERENCIA' |
+    'INICIALIZADOR_SEM_REFERENCIA' | 'OPENAPI_NAO_IDENTIFICADO' | 'OPENAPI_IDENTIFICADO'
   formato: 'SWAGGER_2' | 'OPENAPI_3' | null
   base_documentada: string | null
   rota_post_documentada: string | null
@@ -429,6 +432,9 @@ export async function queryNfseApiContract(companyId: number): Promise<NfseApiCo
   if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
       !['SEM_RESPOSTA', 'HTTP_NAO_OK', 'DOCUMENTACAO_SEM_OPENAPI', 'OPENAPI_IDENTIFICADO'].includes(data.status) ||
       !validCode(data.codigo_http_docs) || !validCode(data.codigo_http_openapi) ||
+      !validCode(data.codigo_http_inicializador) ||
+      !['SEM_RESPOSTA', 'HTTP_NAO_OK', 'CONTEUDO_INCOMPATIVEL', 'HTML_SEM_REFERENCIA',
+        'INICIALIZADOR_SEM_REFERENCIA', 'OPENAPI_NAO_IDENTIFICADO', 'OPENAPI_IDENTIFICADO'].includes(data.detalhe_documentacao) ||
       !validPath(data.base_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/) ||
       !validPath(data.rota_post_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*nfse\/?$/i) ||
       !validPath(data.rota_head_documentada, /^\/(?:[A-Za-z0-9_-]+\/)*dps\/\{[A-Za-z][A-Za-z0-9_]*\}\/?$/i) ||

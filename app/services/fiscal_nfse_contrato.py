@@ -1,4 +1,6 @@
 """Inspecao de Swagger/OpenAPI oficial em homologacao. Nunca executa operacoes fiscais."""
+from html import unescape
+from html.parser import HTMLParser
 import http.client
 import json
 import re
@@ -21,12 +23,12 @@ _ROUTE_POST = re.compile(r"/(?:[A-Za-z0-9_-]+/)*nfse/?", re.I)
 _ROUTE_HEAD = re.compile(r"/(?:[A-Za-z0-9_-]+/)*dps/\{[A-Za-z][A-Za-z0-9_]*\}/?", re.I)
 
 
-def _path_especificacao(value):
+def _path_documentacao(value, pattern):
     if not isinstance(value, str) or not value or len(value) > 400:
         return None
     value = value.replace(r"\/", "/")
-    # Nao seguir redirecionamentos, percent encoding, query, fragment ou caminhos
-    # ascendentes. Host fixo, sem credenciais em URL.
+    # Caminhos relativos do Swagger podem conter ./ e ../. Normalizar e
+    # aceitar somente se o destino final continuar nas rotas de documentacao.
     if any(c in value for c in ("\\", "%", "?", "#", " ", "\r", "\n", "\t")):
         return None
     try:
@@ -37,35 +39,82 @@ def _path_especificacao(value):
             conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443",
         ):
             return None
-        if raw.path.startswith("//") or any(s in (".", "..") for s in raw.path.split("/")):
+        if raw.path.startswith("//") or ((raw.scheme or raw.netloc or raw.path.startswith("/"))
+                and any(s in (".", "..") for s in raw.path.split("/"))):
             return None
         url = urlsplit(urljoin("https://" + conexao.HOST_SEFIN_TESTE + DOC_PATH, value))
     except ValueError:
         return None
     if (url.scheme == "https" and url.netloc.lower() in (
         conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443"
-    ) and _SPEC_PATH.fullmatch(url.path)):
+    ) and not any(s in (".", "..") for s in url.path.split("/"))
+       and pattern.fullmatch(url.path)):
         return url.path
     return None
 
 
-def _url_anunciada(html):
+_INIT_PATH = re.compile(
+    r"/(?:API/)?SefinNacional/docs/(?:[A-Za-z0-9_.-]+/)*(?:swagger-initializer|swagger-ui-init|index)\.js",
+    re.I,
+)
+
+
+def _path_especificacao(value):
+    return _path_documentacao(value, _SPEC_PATH)
+
+
+def _path_inicializador(value):
+    return _path_documentacao(value, _INIT_PATH)
+
+
+class _ScriptsDocumentacao(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.paths = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            path = _path_inicializador(dict(attrs).get("src"))
+            if path:
+                self.paths.add(path)
+
+
+def _inicializador_anunciado(conteudo):
+    parser = _ScriptsDocumentacao()
+    try:
+        parser.feed(conteudo.decode("utf-8"))
+        parser.close()
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    return next(iter(parser.paths)) if len(parser.paths) == 1 else None
+
+
+def _urls_anunciadas(html):
     # Nao executar JS nem interpretar HTML. Apenas um URL literal e unico
     # no campo url de configuracao Swagger, restrito ao proprio host.
     try:
-        text = html.decode("utf-8")
+        text = unescape(html.decode("utf-8")).replace(r'\"', '"').replace(r"\'", "'")
     except UnicodeError:
-        return None
+        return set()
     encontrados = {
         caminho for m in re.finditer(
             r"""(?<![\w])["']?url["']?\s*:\s*["']([^"'\r\n]{1,400})["']""", text, re.I
         ) if (caminho := _path_especificacao(m.group(1)))
     }
+    return encontrados
+
+
+def _url_anunciada(conteudo):
+    encontrados = _urls_anunciadas(conteudo)
     return next(iter(encontrados)) if len(encontrados) == 1 else None
 
 
-def _get(contexto, path, *, spec=False):
-    if path != DOC_PATH and _path_especificacao(path) != path:
+def _get(contexto, path, *, spec=False, init=False):
+    if spec and init:
+        raise ValueError("Tipo de consulta incompatível.")
+    valido = (_path_especificacao(path) == path if spec else
+              _path_inicializador(path) == path if init else path == DOC_PATH)
+    if not isinstance(path, str) or not valido:
         raise ValueError("Caminho de documentação incompatível.")
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("Contexto TLS sem verificação obrigatória.")
@@ -80,7 +129,8 @@ def _get(contexto, path, *, spec=False):
         if tls is None or tls.version() not in ("TLSv1.2", "TLSv1.3") or not tls.getpeercert():
             return None, None, None
         sessao.request("GET", path, headers={
-            "Accept": "application/json" if spec else "text/html, application/json",
+            "Accept": ("application/json" if spec else "application/javascript, text/javascript" if init
+                       else "text/html, application/json"),
             "Accept-Encoding": "identity", "Connection": "close",
         })
         with sessao.getresponse() as resposta:
@@ -91,9 +141,10 @@ def _get(contexto, path, *, spec=False):
                 return codigo, None, None
             tipo = (resposta.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
             codificacao = (resposta.getheader("Content-Encoding") or "identity").strip().lower()
-            if codificacao != "identity" or not (
-                tipo == "application/json" or tipo.endswith("+json") or (not spec and tipo == "text/html")
-            ):
+            tipos_js = ("application/javascript", "text/javascript", "application/x-javascript")
+            permitido = (tipo in tipos_js if init else tipo == "application/json"
+                         or tipo.endswith("+json") or (not spec and tipo == "text/html"))
+            if codificacao != "identity" or not permitido:
                 return codigo, None, None
             conteudo = resposta.read(limite + 1)
             if not 0 < len(conteudo) <= limite:
@@ -216,17 +267,34 @@ def consultar_contrato(db, tenant):
         raise HTTPException(404, "Consulta de contrato de homologação indisponível.")
     empresa, _, _, contexto = conexao._preparar_contexto(db, tenant)
     codigo_docs, tipo, corpo = _get(contexto, DOC_PATH)
-    codigo_spec = None
+    codigo_spec = codigo_init = None
     dados = None
+    detalhe = ("SEM_RESPOSTA" if codigo_docs is None else
+               "HTTP_NAO_OK" if codigo_docs != 200 else "CONTEUDO_INCOMPATIVEL")
     if corpo is not None:
         if tipo == "text/html":
-            path = _url_anunciada(corpo)
+            detalhe = "HTML_SEM_REFERENCIA"
+            referencias = _urls_anunciadas(corpo)
+            path = next(iter(referencias)) if len(referencias) == 1 else None
+            if not referencias:
+                # Alguns Swaggers anunciam a configuracao em um script
+                # estatico. Ler no mesmo host, sem executar JavaScript.
+                init = _inicializador_anunciado(corpo)
+                if init is not None:
+                    detalhe = "INICIALIZADOR_SEM_REFERENCIA"
+                    codigo_init, _, script = _get(contexto, init, init=True)
+                    if script is not None:
+                        path = _url_anunciada(script)
             if path is not None:
+                detalhe = "OPENAPI_NAO_IDENTIFICADO"
                 codigo_spec, _, spec = _get(contexto, path, spec=True)
                 if spec is not None:
                     dados = _resumo_openapi(spec)
         else:
+            detalhe = "OPENAPI_NAO_IDENTIFICADO"
             dados = _resumo_openapi(corpo)
+    if dados is not None:
+        detalhe = "OPENAPI_IDENTIFICADO"
     status = (
         "OPENAPI_IDENTIFICADO" if dados is not None
         else "SEM_RESPOSTA" if codigo_docs is None
@@ -235,5 +303,6 @@ def consultar_contrato(db, tenant):
     )
     return ContratoApiNfse(
         empresa_id=empresa.id, status=status, codigo_http_docs=codigo_docs,
-        codigo_http_openapi=codigo_spec, **(dados or {}),
+        codigo_http_openapi=codigo_spec, codigo_http_inicializador=codigo_init,
+        detalhe_documentacao=detalhe, **(dados or {}),
     )

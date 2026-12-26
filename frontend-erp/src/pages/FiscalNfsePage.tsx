@@ -52,6 +52,7 @@ function NfseContractDiagnostic({ companyId }: { companyId: number }) {
     {error && <p role="alert" className="fiscal-v1-error">{error}</p>}
     {data && <div role="status">
       <p>Documentação: {data.codigo_http_docs === null ? 'sem resposta' : 'HTTP ' + data.codigo_http_docs}.
+        {data.codigo_http_inicializador !== null && ' Inicializador: HTTP ' + data.codigo_http_inicializador + '.'}
         {data.codigo_http_openapi !== null && ' Especificação: HTTP ' + data.codigo_http_openapi + '.'}</p>
       {data.status === 'OPENAPI_IDENTIFICADO' ? <>
         <p>Contrato {data.formato === 'OPENAPI_3' ? 'OpenAPI 3' : 'Swagger 2'} identificado.</p>
@@ -59,7 +60,14 @@ function NfseContractDiagnostic({ companyId }: { companyId: number }) {
         <p>Emissão: {data.rota_post_documentada ? 'POST ' + data.rota_post_documentada : 'rota não identificada'}.</p>
         <p>Consulta: {data.rota_head_documentada ? 'HEAD ' + data.rota_head_documentada : 'rota não identificada'}.</p>
         <p>Campo dpsXmlGZipB64: {data.campo_dps_gzip_documentado ? 'identificado no contrato' : 'não confirmado'}.</p>
-      </> : <p>Não foi possível identificar o contrato OpenAPI.</p>}
+      </> : <p>Contrato não identificado: {({
+        SEM_RESPOSTA: 'sem resposta', HTTP_NAO_OK: 'resposta HTTP não OK',
+        CONTEUDO_INCOMPATIVEL: 'formato ou conteúdo da documentação incompatível',
+        HTML_SEM_REFERENCIA: 'HTML sem referência única e permitida ao OpenAPI',
+        INICIALIZADOR_SEM_REFERENCIA: 'inicializador sem referência permitida ao OpenAPI',
+        OPENAPI_NAO_IDENTIFICADO: 'especificação não reconhecida ou indisponível',
+        OPENAPI_IDENTIFICADO: 'contrato identificado',
+      })[data.detalhe_documentacao]}.</p>}
       <small>Informação documental; algoritmo, credenciamento e aceitação da DPS ainda não confirmados. Nenhuma DPS enviada.</small>
     </div>}
   </details>

@@ -218,6 +218,10 @@ class ContratoApiNfse(DadosFiscais):
     status: Literal["SEM_RESPOSTA", "HTTP_NAO_OK", "DOCUMENTACAO_SEM_OPENAPI", "OPENAPI_IDENTIFICADO"]
     codigo_http_docs: int | None = Field(default=None, ge=100, le=599)
     codigo_http_openapi: int | None = Field(default=None, ge=100, le=599)
+    codigo_http_inicializador: int | None = Field(default=None, ge=100, le=599)
+    detalhe_documentacao: Literal["SEM_RESPOSTA", "HTTP_NAO_OK", "CONTEUDO_INCOMPATIVEL",
+        "HTML_SEM_REFERENCIA", "INICIALIZADOR_SEM_REFERENCIA", "OPENAPI_NAO_IDENTIFICADO",
+        "OPENAPI_IDENTIFICADO"]
     formato: Literal["SWAGGER_2", "OPENAPI_3"] | None = None
     base_documentada: str | None = Field(default=None, max_length=240, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*$")
     rota_post_documentada: str | None = Field(default=None, max_length=240, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[Nn][Ff][Ss][Ee]/?$")

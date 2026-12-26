@@ -214,3 +214,93 @@ def test_rota_exige_admin_e_confirmacao(consulta_contrato):
     assert client.post(ROTA, json=CONFIRMACAO).status_code == 403
     abertura.assert_not_called()
     get.assert_not_called()
+
+
+
+@pytest.mark.parametrize("url,esperado", [
+    ("./v1/swagger.json", SPEC_PATH),
+    ("../swagger/v1/swagger.json", "/API/SefinNacional/swagger/v1/swagger.json"),
+])
+def test_referencia_relativa_normalizada(url, esperado):
+    assert contrato._path_especificacao(url) == esperado
+
+
+@pytest.mark.parametrize("url", [
+    "../../../swagger.json",
+    "../nfse",
+    "https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional/../swagger.json",
+])
+def test_referencia_relativa_nao_escapa_escopo(url):
+    assert contrato._path_especificacao(url) is None
+
+
+def test_referencia_escapada_html_e_json():
+    assert contrato._url_anunciada(b'{&quot;url&quot;: &quot;./v1/swagger.json&quot;}') == SPEC_PATH
+    assert contrato._url_anunciada(br'{\"url\":\"./v1/swagger.json\"}') == SPEC_PATH
+
+
+def test_inicializador_apenas_script_explicitamente_anunciado():
+    html = b'<script src="./swagger-initializer.js"></script><script src="./swagger-ui-bundle.js"></script>'
+    assert contrato._inicializador_anunciado(html) == "/API/SefinNacional/docs/swagger-initializer.js"
+    assert contrato._inicializador_anunciado(b'<script src="https://outro.invalid/API/SefinNacional/docs/index.js"></script>') is None
+    assert contrato._inicializador_anunciado(b'<script src="../index.js"></script>') is None
+    assert contrato._inicializador_anunciado(b'<script src="./index.js"></script><script src="./swagger-initializer.js"></script>') is None
+
+
+def test_get_inicializador_sem_executar_js(monkeypatch):
+    http = MagicMock()
+    sessao = http.return_value
+    sessao.sock.version.return_value = "TLSv1.3"
+    sessao.sock.getpeercert.return_value = {"subject": "sintetico"}
+    resposta = sessao.getresponse.return_value.__enter__.return_value
+    resposta.status = 200
+    resposta.getheader.side_effect = lambda key: "application/javascript" if key == "Content-Type" else None
+    resposta.read.return_value = b'url: "./v1/swagger.json"'
+    monkeypatch.setattr(contrato.http.client, "HTTPSConnection", http)
+    ctx = SimpleNamespace(check_hostname=True, verify_mode=ssl.CERT_REQUIRED)
+    path = "/API/SefinNacional/docs/swagger-initializer.js"
+    assert contrato._get(ctx, path, init=True) == (200, "application/javascript", resposta.read.return_value)
+    assert sessao.request.call_args.args == ("GET", path)
+    sessao.close.assert_called_once()
+    with pytest.raises(ValueError):
+        contrato._get(ctx, path)
+    with pytest.raises(ValueError):
+        contrato._get(ctx, "/API/SefinNacional/nfse", init=True)
+    http.assert_called_once()
+
+
+def test_rota_le_inicializador_e_openapi_sem_executar_operacao_fiscal(consulta_contrato):
+    ((_, _, _, _, client), _, _), get, contexto = consulta_contrato
+    html = b'<script src="./swagger-initializer.js"></script>'
+    get.side_effect = [
+        (200, "text/html", html),
+        (200, "application/javascript", b'url: "../swagger/v1/swagger.json"'),
+        (200, "application/json", json.dumps(SPEC).encode()),
+    ]
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200, r.text
+    dados = r.json()
+    assert dados["status"] == dados["detalhe_documentacao"] == "OPENAPI_IDENTIFICADO"
+    assert dados["codigo_http_inicializador"] == 200 and dados["codigo_http_openapi"] == 200
+    assert dados["dps_enviada"] is False
+    assert get.call_count == 3
+    assert get.call_args_list[1].args == (contexto, "/API/SefinNacional/docs/swagger-initializer.js")
+    assert get.call_args_list[1].kwargs == {"init": True}
+    assert get.call_args_list[2].args == (contexto, "/API/SefinNacional/swagger/v1/swagger.json")
+    assert get.call_args_list[2].kwargs == {"spec": True}
+
+
+def test_rota_html_nao_identificado_e_conteudo_incompativel(consulta_contrato):
+    ((_, _, _, _, client), _, _), get, _ = consulta_contrato
+    get.side_effect = None
+    get.return_value = (200, None, None)
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200
+    assert r.json()["detalhe_documentacao"] == "CONTEUDO_INCOMPATIVEL"
+    get.assert_called_once()
+    get.reset_mock()
+    get.return_value = (200, "text/html", b"<html>sem configuracao</html>")
+    r = client.post(ROTA, json=CONFIRMACAO)
+    assert r.status_code == 200
+    assert r.json()["detalhe_documentacao"] == "HTML_SEM_REFERENCIA"
+    get.assert_called_once()
