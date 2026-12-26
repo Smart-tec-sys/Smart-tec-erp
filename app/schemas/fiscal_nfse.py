@@ -227,6 +227,26 @@ class EnsaioNfse(DadosFiscais):
     persistido: Literal[False] = False
 
 
+class EnsaioAssinaturaA1NfseInput(DadosFiscais):
+    confirmacao_ensaio_a1_sem_envio: Literal[True]
+
+
+class EnsaioAssinaturaA1Nfse(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    serie: int
+    numero: str
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    algoritmo: Literal["RSA_SHA256"] = "RSA_SHA256"
+    assinatura_verificada_localmente: Literal[True] = True
+    pacote_verificado_localmente: Literal[True] = True
+    a1_real_utilizado: Literal[True] = True
+    algoritmo_api_confirmado: Literal[False] = False
+    persistido: Literal[False] = False
+    transmitido: Literal[False] = False
+    autorizado: Literal[False] = False
+
+
 class ConsultaDpsNfseInput(DadosFiscais):
     serie: int = Field(ge=1, le=49999, strict=True)
     numero: int = Field(ge=1, le=999999999999999, strict=True)

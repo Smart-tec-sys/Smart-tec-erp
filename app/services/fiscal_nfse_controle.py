@@ -17,7 +17,8 @@ from sqlalchemy.orm import defer
 from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
 from app.models.fiscal_certificado_cofre import FiscalCertificadoCofreDB
 from app.models.pedido import PedidoDB
-from app.schemas.fiscal_nfse import ControleNfse, DpsLocal
+from app.schemas.fiscal_nfse import ControleNfse, DpsLocal, EnsaioAssinaturaA1Nfse
+from app.services.fiscal_nfse_assinatura_a1 import ensaiar_xml_a1, validar_dps_local
 from app.services import fiscal_cadastros, fiscal_nfse_conexao, fiscal_service
 from app.services.fiscal_nfse_dps import NS, _documento, _municipio, montar_dps_local
 from app.services.fiscal_nfse_preparacao import preparar_nfse
@@ -136,6 +137,38 @@ def consultar_venda(db, tenant, pedido_id):
         raise LookupError("Venda não encontrada na empresa ativa.")
     row = _registro(db, empresa.id, pedido_id)
     return _resumo(row) if row else None
+
+
+def ensaiar_assinatura_a1(db, tenant, pedido_id):
+    # Mesmo isolamento de banco, tenant, ambiente e flags do diagnostico A1.
+    if not fiscal_nfse_conexao.disponivel(db, tenant) or not disponivel(db):
+        raise LookupError("Ensaio A1 indisponível neste ambiente.")
+    _exigir(db, tenant)
+    empresa = fiscal_cadastros._empresa(db, tenant)
+    row = _registro(db, empresa.id, pedido_id, verificar_xml=True)
+    if row is None:
+        raise LookupError("DPS local não encontrada na empresa ativa.")
+    seq = _sequencia(db, empresa.id)
+    if (row.status != "PREPARADA_LOCAL" or seq is None
+            or (row.cnpj, row.municipio) != _contexto(empresa)
+            or (seq.cnpj, seq.municipio, seq.serie) != (row.cnpj, row.municipio, row.serie)
+            or not 1 <= row.numero < seq.proximo_numero):
+        raise ValueError("Contexto da DPS local divergente. Consulte o suporte.")
+    xml = bytes(row.xml)
+    if sha256(xml).hexdigest() != row.xml_sha256:
+        raise ValueError("Integridade do registro local inválida. Consulte o suporte.")
+    argumentos = dict(identificador=row.identificador, cnpj=row.cnpj, municipio=row.municipio,
+                      serie=row.serie, numero=row.numero)
+    validar_dps_local(xml, **argumentos)
+    # Apenas leitura. A chave e o certificado nunca sao devolvidos ao cliente;
+    # a assinatura de ensaio nao substitui o XML original nem vira documento fiscal.
+    with fiscal_nfse_conexao._a1_validado(db, tenant) as (titular, cnpj, pfx, senha, chave, certificado):
+        if titular.id != empresa.id or cnpj != row.cnpj:
+            raise ValueError("Identidade do A1 incompatível com a DPS local.")
+        if not ensaiar_xml_a1(xml, **argumentos, chave=chave, certificado=certificado):
+            raise ValueError("Ensaio de assinatura A1 não concluído.")
+    return EnsaioAssinaturaA1Nfse(empresa_id=empresa.id, pedido_id=row.pedido_id,
+                                serie=row.serie, numero=str(row.numero))
 
 
 def reservar(db, tenant, pedido_id, dados):

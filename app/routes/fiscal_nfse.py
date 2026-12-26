@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.database import get_db
 from app.routes.fiscal_infra import RotaFiscalProtegida
 from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput, ConsultaAliquotaNfse, ConsultaAliquotaNfseInput
-from app.schemas.fiscal_nfse import EnsaioNfse, EnsaioNfseInput
+from app.schemas.fiscal_nfse import EnsaioNfse, EnsaioNfseInput, EnsaioAssinaturaA1Nfse, EnsaioAssinaturaA1NfseInput
 from app.services.fiscal_nfse_retorno_lab import executar_ensaio
 from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_infra import autorizar
@@ -176,6 +176,11 @@ def reservar_dps_local(pedido_id: Venda, dados: DpsLocalInput, db: Db, tenant: T
 @router.get("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal | None)
 def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id))
+
+
+@router.post("/vendas/{pedido_id}/nfse/dps-local/ensaio-assinatura-a1", response_model=EnsaioAssinaturaA1Nfse)
+def ensaiar_assinatura_a1_nfse(pedido_id: Venda, dados: EnsaioAssinaturaA1NfseInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_controle.ensaiar_assinatura_a1(db, tenant, pedido_id))
 
 
 @router.post("/nfse/diagnostico-conexao", response_model=DiagnosticoConexaoNfse)

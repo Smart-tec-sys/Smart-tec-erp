@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 
 function currentCompetence() {
@@ -27,6 +27,32 @@ function dpsResult(query: NfseDpsQuery): string {
   if (query.codigo_http === 200) return prefix + 'HTTP 200, possível NFS-e existente. Não utilize este número sem conferência.'
   if (query.codigo_http === 404) return prefix + 'HTTP 404; a API não localizou o recurso consultado. Isso não confirma número livre.'
   return prefix + `HTTP ${query.codigo_http}; disponibilidade não confirmada.`
+}
+
+function NfseA1Lab({ record }: { record: NfseLocalDps }) {
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState(false)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+  async function run() {
+    if (submitting.current) return
+    submitting.current = true
+    setBusy(true); setResult(false); setError('')
+    try {
+      await testNfseA1Signature(record.empresa_id, record)
+      setResult(true)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Ensaio A1 indisponível.') }
+    finally { submitting.current = false; setBusy(false) }
+  }
+  return <details className="fiscal-v1-setup fiscal-v1-setup-compact">
+    <summary>Ensaio com certificado A1</summary>
+    <p>Teste SHA-256 da DPS reservada em memória. Não grava assinatura, não envia documento e não consome número.</p>
+    <button type="button" className="fiscal-v1-add" disabled={busy} onClick={run}>
+      {busy ? 'Verificando assinatura…' : 'Ensaiar assinatura A1 — sem envio'}
+    </button>
+    {error && <p role="alert" className="fiscal-v1-error">{error}</p>}
+    {result && <p role="status" className="fiscal-v1-success">A1 e assinatura SHA-256 verificados localmente, pacote preservado. Algoritmo da API ainda não confirmado. Nenhum XML assinado gravado ou enviado.</p>}
+  </details>
 }
 
 export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | undefined; canEdit: boolean }) {
@@ -286,7 +312,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
       <h3>DPS locais recentes</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
-        {control.registros.map(r => <div key={r.pedido_id}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small></div>)}
+        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small>
+          {canEdit && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
+        </div>)}
       </div> : <p>Nenhuma DPS local registrada.</p>}
       <a className="fiscal-v1-add" href="#/vendas">Ir para vendas</a>
     </section>}

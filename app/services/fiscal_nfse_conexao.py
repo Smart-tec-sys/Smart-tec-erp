@@ -4,6 +4,7 @@ GET de convênio municipal e HEAD de identificador DPS com flags separados.
 Não gera, assina, envia DPS nem recupera documentos fiscais. Resposta HTTP/JSON não comprova
 a habilitação individual do prestador nem a aceitação de uma DPS.
 """
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 import http.client
@@ -165,32 +166,39 @@ def consulta_dps_disponivel(db, tenant):
     return os.getenv(FLAG_CONSULTA_DPS) == "1" and disponivel(db, tenant)
 
 
-def _preparar_contexto(db, tenant):
+@contextmanager
+def _a1_validado(db, tenant):
+    """Reutiliza o cofre e a validacao ICP-Brasil; nao abre conexao fiscal."""
     autorizar(db, tenant)
     empresa = _empresa(db, tenant)
     cnpj = _documento(empresa.documento)
     if len(cnpj) != 14 or not cnpj.isascii() or not cnpj.isdigit():
         raise HTTPException(409, "Confira o CNPJ numérico da empresa.")
     try:
-        envelope = consultar_envelope_interno(db, tenant)
-        if envelope is None:
-            raise HTTPException(409, "Certificado A1 não cadastrado no cofre.")
-        pfx, senha = abrir_a1_interno(empresa.id, envelope, criar_provedor_kms_empresa(empresa.id))
-        # Reutiliza a validação já usada pela NF-e: CNPJ integral, chave,
-        # vigência, confiança ICP-Brasil e verificação de revogação (LCR).
-        chave, certificado, cadeia = validar_a1(pfx, senha.decode("utf-8"), cnpj)
-        validade = certificado.not_valid_after_utc.isoformat()
-        contexto = _contexto_tls(pfx, senha)
-    except (CofreIndisponivel, InfraFiscalIndisponivel):
-        raise HTTPException(503, "Cofre, cadeia ICP-Brasil ou LCR indisponível. Nenhuma conexão fiscal realizada.") from None
-    except (InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError, OSError):
-        raise HTTPException(422, "Não foi possível validar o A1 da empresa ou preparar o TLS. Nenhuma conexão fiscal realizada.") from None
+        try:
+            envelope = consultar_envelope_interno(db, tenant)
+            if envelope is None:
+                raise HTTPException(409, "Certificado A1 não cadastrado no cofre.")
+            pfx, senha = abrir_a1_interno(empresa.id, envelope, criar_provedor_kms_empresa(empresa.id))
+            chave, certificado, cadeia = validar_a1(pfx, senha.decode("utf-8"), cnpj)
+        except (CofreIndisponivel, InfraFiscalIndisponivel):
+            raise HTTPException(503, "Cofre, cadeia ICP-Brasil ou LCR indisponível. Nenhuma conexão fiscal realizada.") from None
+        except (InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError, OSError):
+            raise HTTPException(422, "Não foi possível validar o A1 da empresa. Nenhuma conexão fiscal realizada.") from None
+        yield empresa, cnpj, pfx, senha, chave, certificado
     finally:
-        # Reduz o tempo de vida das referências; não promete zerar bytes
-        # imutáveis do Python ou objetos internos do OpenSSL.
+        # Reduz o tempo de vida das referencias; nao promete zerar memoria.
         pfx = senha = chave = certificado = cadeia = envelope = None
-    return empresa, cnpj, validade, contexto
 
+
+def _preparar_contexto(db, tenant):
+    with _a1_validado(db, tenant) as (empresa, cnpj, pfx, senha, chave, certificado):
+        try:
+            validade = certificado.not_valid_after_utc.isoformat()
+            contexto = _contexto_tls(pfx, senha)
+        except (InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError, OSError):
+            raise HTTPException(422, "Não foi possível preparar o TLS. Nenhuma conexão fiscal realizada.") from None
+    return empresa, cnpj, validade, contexto
 
 def diagnosticar(db, tenant):
     if not disponivel(db, tenant):

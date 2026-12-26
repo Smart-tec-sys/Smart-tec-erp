@@ -333,6 +333,31 @@ export async function getNfseLocalDps(companyId: number, saleId: number) {
   return dps
 }
 
+export type NfseA1SignatureLab = {
+  empresa_id: number; pedido_id: number; serie: number; numero: string
+  ambiente: 'HOMOLOGACAO'; algoritmo: 'RSA_SHA256'
+  assinatura_verificada_localmente: true; pacote_verificado_localmente: true
+  a1_real_utilizado: true; algoritmo_api_confirmado: false
+  persistido: false; transmitido: false; autorizado: false
+}
+
+export async function testNfseA1Signature(companyId: number, record: NfseLocalDps): Promise<NfseA1SignatureLab> {
+  if (!validLocalDps(record, companyId)) throw new Error('DPS incompatível com a empresa ativa.')
+  const data = await localRequest<NfseA1SignatureLab>(
+    companyId, `vendas/${record.pedido_id}/nfse/dps-local/ensaio-assinatura-a1`, 'POST',
+    { confirmacao_ensaio_a1_sem_envio: true },
+  )
+  if (data?.empresa_id !== companyId || data.pedido_id !== record.pedido_id ||
+      data.serie !== record.serie || data.numero !== record.numero || data.ambiente !== 'HOMOLOGACAO' ||
+      data.algoritmo !== 'RSA_SHA256' || data.assinatura_verificada_localmente !== true ||
+      data.pacote_verificado_localmente !== true || data.a1_real_utilizado !== true ||
+      data.algoritmo_api_confirmado !== false || data.persistido !== false ||
+      data.transmitido !== false || data.autorizado !== false) {
+    throw new Error('Resposta de ensaio A1 incompatível.')
+  }
+  return data
+}
+
 export type NfseMunicipalQuery = {
   status: 'DESABILITADA' | 'TLS_PENDENTE' | 'MUNICIPIO_PENDENTE' | 'SEM_RESPOSTA' |
     'HTTP_NAO_OK' | 'RESPOSTA_INCOMPATIVEL' | 'JSON_RECEBIDO'
