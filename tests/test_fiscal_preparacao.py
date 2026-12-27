@@ -931,10 +931,15 @@ def test_nfse_parametros_somente_admin_mes_valido_sem_percentual_inventado(fisca
     assert client.put("/fiscal/nfse/parametros", json=payload).status_code == 403
 
 
-def test_nfse_sem_estimativa_exige_escolha_explicita_e_preserva_xml_homologacao(fiscal, monkeypatch):
+def test_nfse_e0712_rejeita_sem_estimativa_e_exige_revisao_legada(fiscal, monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
     from lxml import etree
     from app.models.fiscal_nfse_controle import DpsLocalDB, NumeracaoDpsDB
     from app.services.fiscal_nfse_dps import _schema, NS
+    from app.services.fiscal_nfse_assinatura import _validar_local
+    from app.services.fiscal_nfse_assinatura_a1 import validar_dps_local
+
     instalar_controle_nfse(fiscal, monkeypatch)
     db, _, _, _, client = fiscal
     path = "/fiscal/nfse/parametros"
@@ -942,36 +947,69 @@ def test_nfse_sem_estimativa_exige_escolha_explicita_e_preserva_xml_homologacao(
     escolha = {"referencia": atual["referencia"], "competencia": "2026-12",
                "percentual_total_tributos_sn": None, "confirmacao_responsavel": True}
     assert client.put(path, json=escolha).status_code == 409
-    assert client.put(path, json={**escolha, "sem_estimativa_tributos": True,
-                                  "percentual_total_tributos_sn": "8.50"}).status_code == 409
-    r = client.put(path, json={**escolha, "sem_estimativa_tributos": True})
-    assert r.status_code == 200, r.text
-    periodo = r.json()["periodos"][0]
-    assert periodo["estado"] == "CONFIRMADO"
-    assert periodo["sem_estimativa_tributos"] is True
-    assert periodo["percentual_total_tributos_sn"] is None
-    assert client.get(path).json() == r.json()
+    for percentual in (None, "8.50"):
+        r = client.put(path, json={**escolha, "sem_estimativa_tributos": True,
+                                  "percentual_total_tributos_sn": percentual})
+        assert r.status_code == 409 and "E0712" in r.text
+    assert client.get(path).json() == atual
+
+    # Simula uma competência já salva por versão anterior, sem apagar o histórico.
+    empresa = db.get(EmpresaDB, 1)
+    cfg = deepcopy(empresa.configuracoes)
+    registro = cfg["fiscal_nfse_parametros_v1"]["2026-12"]
+    registro.update(percentual_total_tributos_sn=None, sem_estimativa_tributos=True)
+    empresa.configuracoes = cfg
+    db.commit()
+    legado = client.get(path).json()
+    assert legado["periodos"][0]["estado"] == "REVISAR"
+    assert legado["periodos"][0]["sem_estimativa_tributos"] is True
+    assert db.get(EmpresaDB, 1).configuracoes["fiscal_nfse_parametros_v1"]["2026-12"] == registro
     assert numerar_nfse(client).status_code == 200
     prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
-    payload = {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True}
-    prev = client.post("/fiscal/vendas/1/nfse/dps-previa", json=payload)
-    assert prev.status_code == 200, prev.text
-    assert prev.json()["parametros_recuperados"] is True
-    assert prev.json()["transmitido"] is False
-    assert not any("grupo de tributação omitido" in p for p in prev.json()["pendencias_fiscais"])
     local = "/fiscal/vendas/1/nfse/dps-local"
-    payload["confirmacao_reserva_homologacao"] = True
-    assert client.post(local, json={**payload, "percentual_total_tributos_sn": "8.50"}).status_code == 409
+    payload = {"revisao": dados_revisao_nfse(prep), "confirmacao_cenario": True,
+               "confirmacao_reserva_homologacao": True}
+    assert client.post(local, json=payload).status_code == 409
+    assert db.query(DpsLocalDB).count() == 0
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 7
+
+    # Percentual estritamente fictício, usado apenas na fixture de teste.
+    r = client.put(path, json={**escolha, "referencia": legado["referencia"],
+                               "percentual_total_tributos_sn": "8.50"})
+    assert r.status_code == 200, r.text
+    assert r.json()["periodos"][0]["estado"] == "CONFIRMADO"
+    assert r.json()["periodos"][0]["sem_estimativa_tributos"] is False
+    prep = client.get("/fiscal/vendas/1/nfse/preparacao").json()
+    payload["revisao"] = dados_revisao_nfse(prep)
     resp = client.post(local, json=payload)
     assert resp.status_code == 200, resp.text
     assert client.post(local, json=payload).json() == resp.json()
     assert db.query(NumeracaoDpsDB).one().proximo_numero == 8
-    root = etree.fromstring(db.query(DpsLocalDB).one().xml)
+    row = db.query(DpsLocalDB).one()
+    original = bytes(row.xml)
+    root = etree.fromstring(original)
     assert _schema().validate(root)
-    assert root.findtext(f".//{{{NS}}}indTotTrib") == "0"
-    assert root.find(f".//{{{NS}}}pTotTribSN") is None
+    assert root.find(f".//{{{NS}}}indTotTrib") is None
+    percentual = root.find(f".//{{{NS}}}pTotTribSN")
+    assert percentual.text == "8.50"
     assert root.findtext(f".//{{{NS}}}tpAmb") == "2"
     assert resp.json()["transmitido"] is False
+    _validar_local(row)
+
+    # Uma DPS legada pode passar pelo XSD, mas não pode chegar à assinatura A1.
+    percentual.tag = f"{{{NS}}}indTotTrib"
+    percentual.text = "0"
+    assert _schema().validate(root)
+    xml = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+    identidade = {k: getattr(row, k) for k in ("identificador", "cnpj", "municipio", "serie", "numero")}
+    copia = SimpleNamespace(**identidade, ambiente=row.ambiente, status=row.status,
+                           xml=xml, xml_sha256=sha256(xml).hexdigest())
+    with pytest.raises(ValueError, match="E0712"):
+        _validar_local(copia)
+    with pytest.raises(ValueError, match="DPS local incompatível"):
+        validar_dps_local(xml, **identidade)
+    assert bytes(db.query(DpsLocalDB).one().xml) == original
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 8
 
 
 def test_nfse_assinatura_laboratorio_recusa_xml_adulterado(fiscal):

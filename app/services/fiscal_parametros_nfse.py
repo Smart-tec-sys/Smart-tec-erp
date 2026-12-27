@@ -57,7 +57,7 @@ def parametros_empresa(empresa):
                           and registro.get("confirmacao_responsavel") is True
                           and ((regime == "MEI" and percentual is None and not sem_estimativa)
                                or (regime == "SIMPLES_NACIONAL"
-                                   and (percentual is None) == sem_estimativa)))
+                                   and percentual is not None and not sem_estimativa)))
             periodos.append(ParametrosNfsePeriodo(
                 competencia=mes, estado="CONFIRMADO" if confirmado else "REVISAR",
                 regime_tributario=registro.get("regime_tributario"),
@@ -89,8 +89,11 @@ def salvar_parametros(db, tenant, dados):
         percentual = dados.percentual_total_tributos_sn
         sem_estimativa = dados.sem_estimativa_tributos
         if regime == "SIMPLES_NACIONAL":
-            if (percentual is None) != sem_estimativa:
-                raise ValueError("Escolha explicitamente uma estimativa percentual ou a modalidade sem estimativa, quando aplicável.")
+            # Anexo I SEFIN/ADN prodrestrita 1.02 (10/12/2026), RN E0712.
+            if sem_estimativa:
+                raise ValueError("Regra E0712: ME/EPP do Simples Nacional não pode usar a modalidade sem estimativa.")
+            if percentual is None:
+                raise ValueError("Informe a estimativa percentual de tributos do Simples Nacional para a competência.")
         if regime == "MEI" and (percentual is not None or sem_estimativa):
             raise ValueError("Não informe percentual ou modalidade adicional de tributos do Simples para o perfil de MEI.")
         registros = dict(_registros(empresa))
@@ -102,8 +105,6 @@ def salvar_parametros(db, tenant, dados):
             "confirmacao_responsavel": True, "confirmado_por": tenant.user_id,
             "confirmado_em": datetime.now(timezone.utc).isoformat(),
         }
-        if sem_estimativa:
-            registros[dados.competencia]["sem_estimativa_tributos"] = True
         configuracoes = dict(empresa.configuracoes or {})
         configuracoes[_CHAVE] = registros
         empresa.configuracoes = configuracoes

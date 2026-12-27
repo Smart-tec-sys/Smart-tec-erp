@@ -38,6 +38,14 @@ def _tag(pai, nome, valor=None):
     return elem
 
 
+def validar_tributos_dps_homologacao(inf):
+    """Bloqueia DPS legadas incompatíveis antes de usar qualquer certificado."""
+    ns = {"n": NS}
+    if (inf.findtext("n:prest/n:regTrib/n:opSimpNac", namespaces=ns) == "3"
+            and inf.find("n:valores/n:trib/n:totTrib/n:indTotTrib", namespaces=ns) is not None):
+        raise ValueError("Regra E0712: DPS de ME/EPP com modalidade sem estimativa incompatível. Preserve o registro local.")
+
+
 def _documento(valor):
     original = valor or ""
     if not re.fullmatch(r"[0-9./\- ]+", original):
@@ -165,27 +173,21 @@ def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: dateti
     _tag(codigo, "xDescServ", rev.discriminacao)
     valores = _tag(inf, "valores")
     _tag(_tag(valores, "vServPrest"), "vServ", valor)
-    # Para SN, indTotTrib=0 exige escolha explícita no cadastro da competência,
-    # recuperada no servidor. Ausência de configuração continua sendo pendência.
-    periodo = periodo_confirmado(preparacao.parametros_nfse, rev.competencia)
-    sem_estimativa = (not mei and periodo is not None and periodo.sem_estimativa_tributos)
-    if sem_estimativa and dados.percentual_total_tributos_sn is not None:
-        raise ValueError("Percentual incompatível com a modalidade sem estimativa.")
-    if mei or sem_estimativa or dados.percentual_total_tributos_sn is not None:
+    # RN E0712 do Anexo I prodrestrita 1.02: indTotTrib é vedado a ME/EPP.
+    # Neste escopo, MEI usa indTotTrib=0; SN usa pTotTribSN.
+    if mei or dados.percentual_total_tributos_sn is not None:
         trib = _tag(valores, "trib")
         mun = _tag(trib, "tribMun")
         _tag(mun, "tribISSQN", "1")
         _tag(mun, "tpRetISSQN", "1")
         tot = _tag(trib, "totTrib")
-        if mei or sem_estimativa:
+        if mei:
             _tag(tot, "indTotTrib", "0")
         else:
             _tag(tot, "pTotTribSN", format(dados.percentual_total_tributos_sn, ".2f"))
     else:
         pendencias.append("Estimativa de tributos do Simples Nacional não informada; grupo de tributação omitido nesta prévia.")
     impeditivas = list(pendencias)
-    if sem_estimativa:
-        pendencias.append("Modalidade sem estimativa selecionada para esta competência; observe as obrigações de transparência tributária.")
     pendencias.extend([
         "Conferência fiscal de incidência, alíquotas, código municipal, retenções e IBS/CBS antes da emissão.",
         "Validar regras de negócio no Emissor Nacional em ambiente de homologação.",

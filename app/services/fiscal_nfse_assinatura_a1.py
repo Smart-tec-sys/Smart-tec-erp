@@ -12,10 +12,12 @@ from cryptography.exceptions import InvalidSignature as CryptoInvalidSignature, 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from lxml import etree
-from signxml import XMLSigner, XMLVerifier, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
+from signxml import XMLSigner, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
 from signxml.exceptions import InvalidInput, InvalidSignature
 
-from app.services.fiscal_nfse_dps import NS, _schema
+from app.services.fiscal_nfse_dps import NS, _schema, validar_tributos_dps_homologacao
+
+from app.services.fiscal_nfse_xmlsig_dps import validar_namespaces_dps, VerificadorDpsSemPrefixos
 
 DS = "http://www.w3.org/2000/09/xmldsig#"
 
@@ -51,6 +53,8 @@ def validar_dps_local(xml, *, identificador, cnpj, municipio, serie, numero):
                 or inf.findtext(f"{{{NS}}}prest/{{{NS}}}CNPJ") != cnpj
                 or not _schema().validate(root)):
             raise ValueError("Conteúdo incompatível com a DPS local.")
+        validar_tributos_dps_homologacao(inf)
+        validar_namespaces_dps(root)
         return root
     except (ValueError, TypeError, AttributeError, RuntimeError, OSError, etree.XMLSyntaxError):
         raise ValueError("DPS local incompatível com o ensaio A1. Nenhum documento enviado.") from None
@@ -68,9 +72,8 @@ def ensaiar_xml_a1(xml, *, identificador, cnpj, municipio, serie, numero, chave,
         signer = XMLSigner(method=methods.enveloped, signature_algorithm=SignatureMethod.RSA_SHA256,
                            digest_algorithm=DigestAlgorithm.SHA256,
                            c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315")
-        # Mesmo formato com prefixo testado no laboratorio, ainda nao e
-        # uma escolha de interoperabilidade confirmada pela API.
-        signer.namespaces = {"ds": DS}
+        # E1228: namespace padrão sem prefixo; algoritmo segue sendo de ensaio.
+        signer.namespaces = {None: DS}
         assinado = signer.sign(root, key=chave, cert=pem, reference_uri="#" + esperado, id_attribute="Id")
         final = etree.tostring(assinado, encoding="UTF-8", xml_declaration=True)
         # Ida e volta do envelope em memoria; nenhuma chamada HTTP.
@@ -83,6 +86,7 @@ def ensaiar_xml_a1(xml, *, identificador, cnpj, municipio, serie, numero, chave,
                 or len(signed.xpath("//*[@Id or @id or @ID]")) != 1
                 or not _schema().validate(signed)):
             raise ValueError("XML assinado incompatível.")
+        validar_namespaces_dps(signed)
         certs = signed.findall(f".//{{{DS}}}X509Certificate")
         refs = signed.findall(f"{{{DS}}}Signature/{{{DS}}}SignedInfo/{{{DS}}}Reference")
         if (len(certs) != 1 or len(refs) != 1 or refs[0].get("URI") != "#" + esperado
@@ -94,7 +98,7 @@ def ensaiar_xml_a1(xml, *, identificador, cnpj, municipio, serie, numero, chave,
             digest_algorithms=frozenset({DigestAlgorithm.SHA256}),
             expect_references=1, location="./",
         )
-        verified = XMLVerifier().verify(recuperado, x509_cert=pem, id_attribute="Id", expect_config=config)
+        verified = VerificadorDpsSemPrefixos().verify(recuperado, x509_cert=pem, id_attribute="Id", expect_config=config)
         if verified.signed_xml.tag != inf.tag or verified.signed_xml.get("Id") != esperado:
             raise ValueError("Referência da assinatura local divergente.")
     except (ValueError, TypeError, AttributeError, RuntimeError, OSError, etree.XMLSyntaxError,

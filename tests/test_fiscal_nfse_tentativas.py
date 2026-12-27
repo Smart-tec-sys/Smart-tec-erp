@@ -63,6 +63,8 @@ def test_assinatura_persistente_idempotente_sem_consumir_numero(assinada):
     assinatura = _tent(db)
     xml = bytes(assinatura.xml_assinado)
     assert verificar_assinada(_row(db), xml, assinatura.certificado_sha256)
+    from app.services.fiscal_nfse_xmlsig_dps import validar_namespaces_dps
+    validar_namespaces_dps(etree.fromstring(xml))
     assert sha256(xml).hexdigest() == assinatura.xml_assinado_sha256
     assert t.preparar_assinatura(db, tenant, 1, dados) == t.ASSINADA
     assert cofre.call_count == 1

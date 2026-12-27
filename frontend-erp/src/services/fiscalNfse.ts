@@ -225,7 +225,7 @@ function validPreparationPeriod(period: NfsePeriod) {
   const semEstimativa = period.sem_estimativa_tributos
   if (semEstimativa !== undefined && typeof semEstimativa !== 'boolean') return false
   return period.estado !== 'CONFIRMADO' || (period.regime_tributario === 'MEI'
-    ? value === null && !semEstimativa : (value === null) === (semEstimativa === true))
+    ? value === null && !semEstimativa : value !== null && !semEstimativa)
 }
 export type NfseParameters = {
   empresa_id: number

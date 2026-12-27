@@ -10,12 +10,13 @@ import re
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from lxml import etree
-from signxml import XMLSigner, XMLVerifier, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
+from signxml import XMLSigner, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
 
 from app.services.fiscal_crypto import validar_a1
-from app.services.fiscal_nfse_dps import NS, _schema
+from app.services.fiscal_nfse_dps import NS, _schema, validar_tributos_dps_homologacao
 from app.services.fiscal_nfse_assinatura_lab import DS
 from app.services.fiscal_nfse_xml import conteudo
+from app.services.fiscal_nfse_xmlsig_dps import validar_namespaces_dps, VerificadorDpsSemPrefixos
 
 C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
 
@@ -55,6 +56,8 @@ def _validar_local(row):
             or inf.findtext(_tag("cLocEmi")) != row.municipio
             or inf.findtext(f"{_tag('prest')}/{_tag('CNPJ')}") != row.cnpj):
         raise ValueError("DPS não corresponde à reserva de homologação.")
+    validar_tributos_dps_homologacao(inf)
+    validar_namespaces_dps(raiz)
     return raiz, inf
 
 
@@ -75,6 +78,7 @@ def verificar_assinada(row, xml, certificado_sha256):
             or len(raiz.xpath("//*[@Id or @id or @ID]")) != 1
             or conteudo(inf) != conteudo(original)):
         raise ValueError("Conteúdo ou estrutura da DPS assinada inválido.")
+    validar_namespaces_dps(raiz)
     sig = raiz[1]
     certs = sig.findall(f".//{{{DS}}}X509Certificate")
     ref = sig.findall(f".//{{{DS}}}Reference")
@@ -92,7 +96,7 @@ def verificar_assinada(row, xml, certificado_sha256):
         signature_methods=frozenset({SignatureMethod.RSA_SHA1}),
         digest_algorithms=frozenset({DigestAlgorithm.SHA1}), expect_references=1, location="./",
     )
-    verificado = XMLVerifier().verify(
+    verificado = VerificadorDpsSemPrefixos().verify(
         xml, x509_cert=cert.public_bytes(serialization.Encoding.PEM),
         id_attribute="Id", expect_config=conf,
     )
@@ -111,7 +115,7 @@ def assinar_dps_local(row, pfx, senha):
         method=methods.enveloped, signature_algorithm=SignatureMethod.RSA_SHA1,
         digest_algorithm=DigestAlgorithm.SHA1, c14n_algorithm=C14N,
     )
-    signer.namespaces = {"ds": DS}
+    signer.namespaces = {None: DS}
     signed = signer.sign(raiz, key=chave, cert=cert.public_bytes(serialization.Encoding.PEM),
                          reference_uri="#" + inf.get("Id"), id_attribute="Id")
     xml = etree.tostring(signed, encoding="UTF-8", xml_declaration=True)

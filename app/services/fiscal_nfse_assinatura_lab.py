@@ -18,8 +18,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
 from lxml import etree
-from signxml import XMLSigner, XMLVerifier, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
+from signxml import XMLSigner, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
 from signxml.exceptions import InvalidInput, InvalidSignature
+
+from app.services.fiscal_nfse_xmlsig_dps import validar_namespaces_dps, VerificadorDpsSemPrefixos
 
 NS = "http://www.sped.fazenda.gov.br/nfse"
 DS = "http://www.w3.org/2000/09/xmldsig#"
@@ -81,6 +83,7 @@ def assinar_xml_laboratorio(xml, *, algoritmo="RSA_SHA1"):
     root, inf = _ler(xml)
     if len(root) != 1 or root.findall(f".//{{{DS}}}Signature"):
         raise ValueError("Esperada DPS de ensaio sem assinatura anterior.")
+    validar_namespaces_dps(root)
     pfx, senha = _pfx_temporario()
     chave, certificado, cadeia = pkcs12.load_key_and_certificates(pfx, senha)
     if not isinstance(chave, rsa.RSAPrivateKey) or certificado is None or cadeia:
@@ -92,8 +95,8 @@ def assinar_xml_laboratorio(xml, *, algoritmo="RSA_SHA1"):
         digest_algorithm=digest,
         c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
     )
-    # Prefixo XMLDSig explícito evita ambiguidades de C14N de namespaces.
-    signer.namespaces = {"ds": DS}
+    # E1228: assinatura com namespace padrão, sem prefixo.
+    signer.namespaces = {None: DS}
     assinado = signer.sign(root, key=chave, cert=pem, reference_uri="#" + inf.get("Id"), id_attribute="Id")
     result = etree.tostring(assinado, encoding="UTF-8", xml_declaration=True)
     verificar_xml_laboratorio(result, certificado, algoritmo=algoritmo)
@@ -104,6 +107,7 @@ def verificar_xml_laboratorio(xml, certificado, *, algoritmo="RSA_SHA1"):
     root, inf = _ler(xml)
     if [el.tag for el in root] != [f"{{{NS}}}infDPS", f"{{{DS}}}Signature"]:
         raise ValueError("Estrutura da assinatura de ensaio inválida.")
+    validar_namespaces_dps(root)
     nome = certificado.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
     if len(nome) != 1 or nome[0].value != CN_LAB or certificado.issuer != certificado.subject:
         raise ValueError("Não é certificado fictício de laboratório.")
@@ -117,7 +121,7 @@ def verificar_xml_laboratorio(xml, certificado, *, algoritmo="RSA_SHA1"):
         expect_references=1, location="./",
     )
     try:
-        verificado = XMLVerifier().verify(
+        verificado = VerificadorDpsSemPrefixos().verify(
             xml, x509_cert=certificado.public_bytes(serialization.Encoding.PEM),
             id_attribute="Id", expect_config=config,
         )
