@@ -51,6 +51,16 @@ def diagnostico(infra, a1, monkeypatch):
     monkeypatch.delenv(conexao.FLAG_CONSULTA_MUNICIPAL, raising=False)
     monkeypatch.setattr(conexao, "_banco_autorizado", lambda db: True)
     monkeypatch.setattr(conexao, "importacao_empresa_disponivel", lambda tenant: True)
+    if not hasattr(conexao.os, "memfd_create"):
+        monkeypatch.setattr(
+            conexao.os, "memfd_create",
+            Mock(side_effect=AssertionError("Memfd real proibido no teste")),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            conexao, "_contexto_tls",
+            Mock(side_effect=lambda pfx, senha: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)),
+        )
     abertura = Mock(return_value=kms)
     monkeypatch.setattr(conexao, "criar_provedor_kms_empresa", abertura)
     tls = Mock()
@@ -239,7 +249,7 @@ def test_http_nao_ok_nao_le_corpo_nem_segue_redirecionamento(consulta, status):
 @pytest.mark.parametrize("conteudo,tipo", [
     (b"<html></html>", "text/html"), (b"{}", "application/json"),
     (b"[]", "application/json"), (b"null", "application/json"),
-    (b"{malformado", "application/json"), (b"x" * (conexao.MAX_CONVENIO_BYTES + 1), "application/json"),
+    (b"{malformado", "application/json"), pytest.param(b"x" * (conexao.MAX_CONVENIO_BYTES + 1), "application/json", id="acima-do-limite"),
 ])
 def test_resposta_nao_comprovada(consulta, conteudo, tipo):
     ((_, _, _, _, client), _, _), http, externa = consulta
@@ -313,7 +323,8 @@ def test_head_dps_sem_envio_reserva_ou_confirmacao_de_disponibilidade(consulta, 
     assert r.headers["cache-control"] == "no-store"
     assert r.json() == {"empresa_id": 1, "ambiente": "HOMOLOGACAO", "serie": 1, "numero": "1",
                         "status": "HTTP_RECEBIDO", "codigo_http": codigo,
-                        "disponibilidade_confirmada": False, "dps_enviada": False, "numero_reservado": False}
+                        "disponibilidade_confirmada": False, "dps_enviada": False, "numero_reservado": False,
+                         "sondagens_rotas": []}
     assert counts == [db.query(c).count() for c in (DpsLocalDB, NumeracaoDpsDB, PedidoDB)]
     http.assert_called_once()
     host, port = http.call_args.args
@@ -547,4 +558,52 @@ def test_ensaio_local_protegido(diagnostico, monkeypatch):
     db.commit()
     assert client.post(ROTA_LAB, json={"confirmacao_ensaio_local": True}).status_code == 403
     abertura.assert_not_called()
+    tls.assert_not_called()
+
+
+def test_sondagem_get_requer_registro_local_antes_do_cofre(consulta, monkeypatch):
+    ((_, _, _, _, client), abertura, _), http, _ = consulta
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    r = client.post(ROTA_DPS, json={**CONSULTA_DPS, "sondar_rotas": True})
+    assert r.status_code == 404
+    abertura.assert_not_called()
+    http.assert_not_called()
+
+
+def test_sondagem_get_apenas_dps_local_e_mostra_metadados(consulta, monkeypatch):
+    ((db, _, _, _, client), abertura, tls), http, externa = consulta
+    from hashlib import sha256
+    monkeypatch.setenv(conexao.FLAG_CONSULTA_DPS, "1")
+    cnpj = conexao._documento(db.get(EmpresaDB, 1).documento)
+    ident = "35503082" + cnpj + "00001" + "000000000000001"
+    db.add(NumeracaoDpsDB(empresa_id=1, ambiente="HOMOLOGACAO", cnpj=cnpj,
+                          municipio="3550308", serie=1, proximo_numero=2, usuario_id=1))
+    db.flush()
+    pedido = db.query(PedidoDB).filter_by(empresa_id=1).first()
+    assert pedido is not None
+    xml = b"FICTICIO-NAO-TRANSMITIR"
+    db.add(DpsLocalDB(empresa_id=1, pedido_id=pedido.id, usuario_id=1, ambiente="HOMOLOGACAO",
+                     cnpj=cnpj, municipio="3550308", serie=1, numero=1, identificador="DPS"+ident,
+                     referencia_preparacao="a"*64, requisicao_hash="b"*64,
+                     xml_sha256=sha256(xml).hexdigest(), xml=xml, total_servicos=1,
+                     status="PREPARADA_LOCAL"))
+    db.commit()
+    externa.status = 404
+    externa.read.return_value = b'{"tipoAmbiente":2,"erros":[{"codigo":"E0001","descricao":"NAO_EXIBIR"}]}'
+    r = client.post(ROTA_DPS, json={**CONSULTA_DPS, "sondar_rotas": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["sondagens_rotas"] == [
+        {"base": base, "codigo_http": 404, "estado": "ERRO_FISCAL", "codigos_erro": ["E0001"]}
+        for base in ("/SefinNacional", "/API/SefinNacional")
+    ]
+    assert r.json()["disponibilidade_confirmada"] is False
+    assert r.json()["dps_enviada"] is False
+    assert r.json()["numero_reservado"] is False
+    assert "NAO_EXIBIR" not in r.text and ident not in r.text and cnpj not in r.text
+    assert [c.args for c in http.return_value.request.call_args_list] == [
+        ("GET", base + "/dps/" + ident) for base in ("/SefinNacional", "/API/SefinNacional")
+    ]
+    assert db.query(NumeracaoDpsDB).one().proximo_numero == 2
+    assert bytes(db.query(DpsLocalDB).one().xml) == xml
+    abertura.assert_called_once_with(1)
     tls.assert_not_called()

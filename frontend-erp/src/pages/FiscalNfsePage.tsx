@@ -85,7 +85,7 @@ function NfseDpsRemoteQuery({ record }: { record: NfseLocalDps }) {
     submitting.current = true
     setBusy(true); setQuery(null); setError('')
     try {
-      setQuery(await queryNfseDps(record.empresa_id, record.serie, Number(record.numero)))
+      setQuery(await queryNfseDps(record.empresa_id, record.serie, Number(record.numero), true))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Consulta de DPS indisponível.')
     } finally {
@@ -98,7 +98,18 @@ function NfseDpsRemoteQuery({ record }: { record: NfseLocalDps }) {
       {busy ? 'Consultando DPS…' : 'Consultar DPS na homologação'}
     </button>
     {error && <p role="alert" className="fiscal-v1-error">{error}</p>}
-    {query && <p role="status">{dpsResult(query)}</p>}
+    {query && <div role="status">
+      <p>{dpsResult(query)}</p>
+      {query.sondagens_rotas.map(s => <p key={s.base}>
+        <strong>{s.base}</strong> · {s.codigo_http == null ? 'sem resposta' : `HTTP ${s.codigo_http}`} · {
+          s.estado === 'ERRO_FISCAL' ? 'JSON fiscal com erro' :
+          s.estado === 'POSSIVEL_NFSE' ? 'possível NFS-e existente' :
+          s.estado === 'JSON_RECEBIDO' ? 'JSON recebido, não confirmado' :
+          s.estado === 'HTTP_SEM_JSON' ? 'sem JSON utilizável' : 'sem resposta'
+        }{s.codigos_erro.length ? ' · ' + s.codigos_erro.join(', ') : ''}
+      </p>)}
+      <small>Consulta GET somente de leitura. Não confirma a rota de emissão nem autoriza reenvio.</small>
+    </div>}
   </div>
 }
 

@@ -1,7 +1,7 @@
 """Diagnóstico A1, TLS e consulta municipal da NFS-e em homologação.
 
-GET de convênio municipal e HEAD de identificador DPS com flags separados.
-Não gera, assina, envia DPS nem recupera documentos fiscais. Resposta HTTP/JSON não comprova
+GET de convênio municipal, HEAD de DPS e sondagem GET de rotas em homologação.
+Não gera, assina ou envia DPS. Resposta HTTP/JSON não comprova
 a habilitação individual do prestador nem a aceitação de uma DPS.
 """
 from contextlib import contextmanager
@@ -20,7 +20,9 @@ from sqlalchemy import inspect
 
 from app.schemas.fiscal_nfse import (ConsultaAliquotaNfse, ConsultaDpsNfse, ConsultaMunicipalNfse,
                                     DiagnosticoConexaoNfse, ParametroAliquotaNfse)
-from app.services import fiscal_servicos_nfse
+from app.models.fiscal_nfse_controle import DpsLocalDB
+from app.services import fiscal_servicos_nfse, fiscal_nfse_transporte
+from app.services.fiscal_nfse_transporte import HOST_SEFIN_TESTE, TIMEOUT_TLS
 from app.services.fiscal_cadastros import _empresa
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_cofre_a1 import CofreIndisponivel, abrir_a1_interno
@@ -37,8 +39,6 @@ from app.tenant.context import TenantOrigin
 
 # Fonte: portal oficial de APIs, produção restrita; sem URL configurável.
 # Não inferir rotas HTTP a partir do endereço da documentação interativa.
-HOST_SEFIN_TESTE = "sefin.producaorestrita.nfse.gov.br"
-TIMEOUT_TLS = 10
 # Host do portal oficial de APIs de produção restrita e método GET do
 # Manual dos Municípios API Emissor Público v1.2 (23/11/2026).
 HOST_ADN_TESTE = "adn.producaorestrita.nfse.gov.br"
@@ -262,15 +262,38 @@ def _head_dps(contexto, municipio, cnpj, serie, numero):
 def consultar_dps(db, tenant, dados):
     if not consulta_dps_disponivel(db, tenant):
         raise HTTPException(404, "Consulta de DPS de homologação indisponível.")
+    registro = None
+    if dados.sondar_rotas:
+        # Sondar GET somente para uma DPS já reservada nesta empresa, jamais
+        # para números arbitrários ou para configurar a sequência.
+        autorizar(db, tenant)
+        registro = db.query(DpsLocalDB).filter_by(
+            empresa_id=tenant.empresa_id, ambiente="HOMOLOGACAO",
+            serie=dados.serie, numero=dados.numero,
+        ).one_or_none()
+        if registro is None:
+            raise HTTPException(404, "DPS local não encontrada nesta empresa.")
     empresa, cnpj, _, contexto = _preparar_contexto(db, tenant)
     municipio = _municipio(_configuracao(empresa).endereco.codigo_municipio)
-    codigo = _head_dps(contexto, municipio, cnpj, dados.serie, dados.numero)
-    # 404 pode significar rota ausente; HEAD não retorna corpo para distingui-lo.
+    sondagens = []
+    if registro is not None:
+        ident = f"{municipio}2{cnpj}{dados.serie:05d}{dados.numero:015d}"
+        if (registro.identificador != "DPS" + ident or registro.cnpj != cnpj
+                or registro.municipio != municipio):
+            raise HTTPException(409, "Contexto da DPS local divergente.")
+        for base in fiscal_nfse_transporte.BASES_TESTE:
+            resposta = fiscal_nfse_transporte.consultar_dps(contexto, base, ident)
+            sondagens.append(fiscal_nfse_transporte.resumo_sondagem(base, ident, resposta))
+        codigos = [s["codigo_http"] for s in sondagens if s["codigo_http"] is not None]
+        codigo = 200 if 200 in codigos else next(iter(codigos), None)
+    else:
+        codigo = _head_dps(contexto, municipio, cnpj, dados.serie, dados.numero)
+    # Nenhum código confirma número livre ou autorização de emissão.
     # Não concluir disponibilidade, não reservar, não atualizar a sequência.
     return ConsultaDpsNfse(
         empresa_id=empresa.id, serie=dados.serie, numero=str(dados.numero),
         status="HTTP_RECEBIDO" if codigo is not None else "SEM_RESPOSTA",
-        codigo_http=codigo,
+        codigo_http=codigo, sondagens_rotas=sondagens,
     )
 
 

@@ -451,17 +451,36 @@ export async function queryNfseApiContract(companyId: number): Promise<NfseApiCo
 }
 
 
+export type NfseDpsRoute = {
+  base: '/SefinNacional' | '/API/SefinNacional'
+  codigo_http: number | null
+  estado: 'SEM_RESPOSTA' | 'HTTP_SEM_JSON' | 'JSON_RECEBIDO' | 'ERRO_FISCAL' | 'POSSIVEL_NFSE'
+  codigos_erro: string[]
+}
+
 export type NfseDpsQuery = {
   empresa_id: number; ambiente: 'HOMOLOGACAO'; serie: number; numero: string
   status: 'HTTP_RECEBIDO' | 'SEM_RESPOSTA'; codigo_http: number | null
   disponibilidade_confirmada: false; dps_enviada: false; numero_reservado: false
+  sondagens_rotas: NfseDpsRoute[]
 }
 
-export async function queryNfseDps(companyId: number, serie: number, numero: number): Promise<NfseDpsQuery> {
+export async function queryNfseDps(companyId: number, serie: number, numero: number, sondarRotas = false): Promise<NfseDpsQuery> {
   const data = await localRequest<NfseDpsQuery>(companyId, 'nfse/consultar-dps-homologacao', 'POST', {
     serie, numero, confirmacao_consulta_homologacao: true,
+    ...(sondarRotas ? { sondar_rotas: true } : {}),
   })
   const code = data?.codigo_http
+  const sondagens = data?.sondagens_rotas ?? []
+  if (!Array.isArray(sondagens) || sondagens.length !== (sondarRotas ? 2 : 0) ||
+      new Set(sondagens.map(s => s.base)).size !== sondagens.length ||
+      sondagens.some(s => !['/SefinNacional', '/API/SefinNacional'].includes(s.base) ||
+        !['SEM_RESPOSTA', 'HTTP_SEM_JSON', 'JSON_RECEBIDO', 'ERRO_FISCAL', 'POSSIVEL_NFSE'].includes(s.estado) ||
+        (s.codigo_http !== null && (!Number.isInteger(s.codigo_http) || s.codigo_http < 100 || s.codigo_http > 599)) ||
+        !Array.isArray(s.codigos_erro) || s.codigos_erro.length > 8 ||
+        s.codigos_erro.some(c => typeof c !== 'string' || !/^E[0-9]{3,5}$/.test(c)))) {
+    throw new Error('Resposta incompatível com a sondagem de rotas.')
+  }
   if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
       data.serie !== serie || data.numero !== String(numero) ||
       data.disponibilidade_confirmada !== false || data.dps_enviada !== false ||
@@ -471,7 +490,7 @@ export async function queryNfseDps(companyId: number, serie: number, numero: num
          Number.isInteger(code) && code >= 100 && code <= 599))) {
     throw new Error('Resposta incompatível com a consulta da DPS de homologação.')
   }
-  return data
+  return { ...data, sondagens_rotas: sondagens }
 }
 
 

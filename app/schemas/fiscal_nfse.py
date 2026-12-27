@@ -277,6 +277,14 @@ class ConsultaDpsNfseInput(DadosFiscais):
     serie: int = Field(ge=1, le=49999, strict=True)
     numero: int = Field(ge=1, le=999999999999999, strict=True)
     confirmacao_consulta_homologacao: Literal[True]
+    sondar_rotas: bool = Field(default=False, strict=True)
+
+
+class SondagemRotaDps(DadosFiscais):
+    base: Literal["/SefinNacional", "/API/SefinNacional"]
+    codigo_http: int | None = Field(default=None, ge=100, le=599)
+    estado: Literal["SEM_RESPOSTA", "HTTP_SEM_JSON", "JSON_RECEBIDO", "ERRO_FISCAL", "POSSIVEL_NFSE"]
+    codigos_erro: list[str] = Field(default_factory=list, max_length=8)
 
 
 class ConsultaDpsNfse(DadosFiscais):
@@ -289,6 +297,7 @@ class ConsultaDpsNfse(DadosFiscais):
     disponibilidade_confirmada: Literal[False] = False
     dps_enviada: Literal[False] = False
     numero_reservado: Literal[False] = False
+    sondagens_rotas: list[SondagemRotaDps] = Field(default_factory=list, max_length=2)
 
 
 class ConsultaAliquotaNfseInput(DadosFiscais):
