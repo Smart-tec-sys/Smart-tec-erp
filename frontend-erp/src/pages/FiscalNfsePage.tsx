@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, queryNfseApiContract, type NfseApiContract, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
+import { NfseHomologEmission } from '../components/NfseHomologEmission'
 
 function currentCompetence() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -68,7 +69,7 @@ function NfseContractDiagnostic({ companyId }: { companyId: number }) {
         OPENAPI_NAO_IDENTIFICADO: 'especificação não reconhecida ou indisponível',
         OPENAPI_IDENTIFICADO: 'contrato identificado',
       })[data.detalhe_documentacao]}.</p>}
-      <small>Informação documental; algoritmo, credenciamento e aceitação da DPS ainda não confirmados. Nenhuma DPS enviada.</small>
+      <small>Informação documental; algoritmo, credenciamento e aceitação da DPS ainda não confirmados. Este diagnóstico não envia DPS.</small>
     </div>}
   </details>
 }
@@ -342,7 +343,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
             A1 validado (ICP-Brasil e revogação). {diagnostic.tls_estabelecido ? 'Conexão TLS estabelecida.' : 'Conexão TLS indisponível.'}
           </p>
           {diagnostic.consulta_municipal && <p role="status">{municipalResult(diagnostic.consulta_municipal)}</p>}
-          <small>Credenciamento individual e autorização de emissão ainda não verificados. Nenhuma DPS enviada.</small>
+          <small>Credenciamento individual e autorização de emissão ainda não verificados. Este diagnóstico não envia DPS.</small>
         </>}
       </div>}
       {canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
@@ -357,7 +358,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         {lab?.empresa_id === companyId && <>
           <p role="status" className="fiscal-v1-success">Ensaio concluído: assinaturas SHA-1 e SHA-256 e pacote da DPS verificados com certificado fictício.</p>
           <p>Retorno compatível, rejeição e resultado incerto simulados. Resultado incerto exige consulta antes de qualquer reenvio.</p>
-          <small>O padrão de assinatura da API ainda precisa ser confirmado. Nenhuma NFS-e autorizada.</small>
+          <small>O padrão de assinatura da API ainda precisa ser confirmado. Este ensaio não autoriza NFS-e.</small>
         </>}
       </details>}
       {control.serie != null ? <>
@@ -386,9 +387,10 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
       <h3>DPS locais recentes</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
-        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Preparada localmente · Não enviada</small>
-          {canEdit && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
-          {canEdit && control.contexto_valido && control.cofre_a1_armazenado === true &&
+        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Reserva local de homologação</small>
+          {canEdit && control.envio_teste_disponivel === true && <NfseHomologEmission record={r} />}
+          {canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
+          {canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.cofre_a1_armazenado === true &&
             (control.consulta_dps_disponivel === true
               ? <NfseDpsRemoteQuery record={r} />
               : <small>Consulta externa de homologação indisponível.</small>)}

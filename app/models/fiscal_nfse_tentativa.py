@@ -36,3 +36,27 @@ class TentativaNfseDB(Base):
     retorno_sha256 = Column(String(64))
     criado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     atualizado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class ResultadoNfseDB(Base):
+    """Rota fixada antes do POST e retorno correlacionado, sem autorização presumida."""
+    __tablename__ = "fiscal_nfse_resultados_homolog"
+    __table_args__ = (
+        ForeignKeyConstraint(["empresa_id", "pedido_id", "ambiente"],
+                             ["fiscal_nfse_tentativas.empresa_id", "fiscal_nfse_tentativas.pedido_id",
+                              "fiscal_nfse_tentativas.ambiente"], name="fk_nfse_resultado_tentativa"),
+        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_nfse_resultado_ambiente"),
+        CheckConstraint("base = '/SefinNacional' OR base = '/API/SefinNacional'", name="ck_nfse_resultado_base"),
+        CheckConstraint("(chave_acesso IS NULL AND xml_retorno IS NULL AND xml_sha256 IS NULL) OR "
+                        "(chave_acesso IS NOT NULL AND xml_retorno IS NOT NULL AND xml_sha256 IS NOT NULL)",
+                        name="ck_nfse_resultado_xml"),
+    )
+    empresa_id = Column(Integer, primary_key=True)
+    pedido_id = Column(Integer, primary_key=True)
+    ambiente = Column(String(20), primary_key=True)
+    base = Column(String(32), nullable=False)
+    chave_acesso = Column(String(50))
+    xml_retorno = Column(LargeBinary)
+    xml_sha256 = Column(String(64))
+    codigos_erro = Column(String(80))
+    criado_em = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

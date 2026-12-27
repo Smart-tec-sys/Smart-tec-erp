@@ -17,7 +17,7 @@ HOST = "dpg-dbst1l6i0phs73e2goc0-a"
 BANCO = "smart_tec_fiscal_v1_homolog_db"
 SQL_DIR = Path(__file__).resolve().parents[2] / "migrations"
 ARQUIVOS = ("20261224_fiscal_servicos_nfse_up.sql", "20261224_fiscal_nfse_controle_up.sql",
-            "20261225_fiscal_nfse_tentativas_up.sql")
+            "20261225_fiscal_nfse_tentativas_up.sql", "20261227_fiscal_nfse_resultados_up.sql")
 # Nome, tipo e nulabilidade esperados. O código nunca corrige tabelas
 # preexistentes divergentes de forma implícita.
 COLUNAS = {
@@ -51,6 +51,12 @@ COLUNAS = {
         "xml_assinado": "bytea", "status": "character varying(24)", "tentativas_envio": "integer",
         "codigo_http": "integer?", "retorno_sha256": "character varying(64)?",
         "criado_em": "timestamp with time zone", "atualizado_em": "timestamp with time zone",
+    },
+    "fiscal_nfse_resultados_homolog": {
+        "empresa_id": "integer", "pedido_id": "integer", "ambiente": "character varying(20)",
+        "base": "character varying(32)", "chave_acesso": "character varying(50)?",
+        "xml_retorno": "bytea?", "xml_sha256": "character varying(64)?", "codigos_erro": "character varying(80)?",
+        "criado_em": "timestamp with time zone",
     },
 }
 RESTRICOES = {
@@ -89,6 +95,13 @@ RESTRICOES = {
         "ck_nfse_tentativa_estado": "CHECK (status = 'ASSINADA_LOCAL' OR status = 'ENVIO_INICIADO' OR status = 'CONSULTA_NECESSARIA' OR status = 'REJEICAO_INFORMADA' OR status = 'RETORNO_COMPATIVEL')",
         "ck_nfse_tentativa_contagem": "CHECK (tentativas_envio = CASE WHEN status = 'ASSINADA_LOCAL' THEN 0 ELSE 1 END)",
         "ck_nfse_tentativa_http": "CHECK (codigo_http >= 100 AND codigo_http <= 599)",
+    },
+    "fiscal_nfse_resultados_homolog": {
+        "fiscal_nfse_resultados_homolog_pkey": "PRIMARY KEY (empresa_id, pedido_id, ambiente)",
+        "fk_nfse_resultado_tentativa": "FOREIGN KEY (empresa_id, pedido_id, ambiente) REFERENCES fiscal_nfse_tentativas(empresa_id, pedido_id, ambiente)",
+        "ck_nfse_resultado_ambiente": "CHECK (ambiente = 'HOMOLOGACAO')",
+        "ck_nfse_resultado_base": "CHECK (base = '/SefinNacional' OR base = '/API/SefinNacional')",
+        "ck_nfse_resultado_xml": "CHECK ((chave_acesso IS NULL AND xml_retorno IS NULL AND xml_sha256 IS NULL) OR (chave_acesso IS NOT NULL AND xml_retorno IS NOT NULL AND xml_sha256 IS NOT NULL))",
     },
 }
 

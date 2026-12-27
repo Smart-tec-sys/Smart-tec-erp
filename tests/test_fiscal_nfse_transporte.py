@@ -27,6 +27,27 @@ class TestTransporteRestrito(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_sondagem_sem_documento_e_reconhecimento_da_rota(self):
+        self.resposta.status = 400
+        self.resposta.read.return_value = b'{"errors":{"dpsXmlGZipB64":["required"]}}'
+        r = t.sondar_emissao(self.contexto, t.BASES_TESTE[1])
+        self.assertTrue(t.rota_reconhecida(r))
+        self.cliente.request.assert_called_once_with(
+            "POST", t.BASES_TESTE[1] + "/nfse", body=b"{}",
+            headers={"Accept": "application/json", "Accept-Encoding": "identity",
+                     "Connection": "close", "Content-Type": "application/json"})
+        self.assertFalse(t.rota_reconhecida(t.RespostaLeitura(404, r.dados)))
+        self.assertFalse(t.rota_reconhecida(t.RespostaLeitura(400, {"error": "generic"})))
+        with self.assertRaises(ValueError):
+            t.sondar_emissao(self.contexto, "https://example.invalid")
+
+    def test_sondagem_rejeita_redirect_e_nao_reenvia(self):
+        self.resposta.status = 302
+        r = t.sondar_emissao(self.contexto, t.BASES_TESTE[0])
+        self.assertFalse(t.rota_reconhecida(r))
+        self.cliente.request.assert_called_once()
+        self.resposta.read.assert_not_called()
+
     def test_get_dps_duas_bases_sem_post(self):
         for base in t.BASES_TESTE:
             resposta = t.consultar_dps(self.contexto, base, IDENT)

@@ -84,12 +84,16 @@ def controle(db, tenant):
     if "fiscal_certificados_cofre" in inspect(db.connection()).get_table_names():
         cofre = db.query(FiscalCertificadoCofreDB.empresa_id).filter_by(empresa_id=empresa.id).first() is not None
     rows = db.query(DpsLocalDB).options(defer(DpsLocalDB.xml)).filter_by(empresa_id=empresa.id, ambiente=AMBIENTE).order_by(DpsLocalDB.id.desc()).limit(50).all()
+    from app.services import fiscal_nfse_emissao
+    envio = fiscal_nfse_emissao.disponivel(db, tenant)
     return ControleNfse(empresa_id=empresa.id, disponivel=True,
+                        envio_teste_disponivel=envio,
                         serie=seq.serie if seq else None, proximo_numero=str(seq.proximo_numero) if seq else None,
                         contexto_valido=contexto_valido, cofre_a1_armazenado=cofre,
                         diagnostico_conexao_disponivel=fiscal_nfse_conexao.disponivel(db, tenant),
                         consulta_dps_disponivel=fiscal_nfse_conexao.consulta_dps_disponivel(db, tenant), registros=[_resumo(r) for r in rows],
-                        aviso="Somente controle local de homologação; transmissão indisponível.")
+                        aviso=("Somente homologação; envio de teste habilitado." if envio else
+                               "Somente controle local de homologação; transmissão indisponível."))
 
 
 def pode_reservar(db, tenant):

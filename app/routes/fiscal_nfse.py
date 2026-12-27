@@ -1,4 +1,4 @@
-"""Rotas de preparação e controle local de homologação NFS-e. Sem transmissão."""
+"""Preparação, controle e transmissão controlada de homologação da NFS-e."""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -16,7 +16,8 @@ from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_infra import autorizar
 from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
-from app.services import fiscal_nfse_contrato
+from app.services import fiscal_nfse_contrato, fiscal_nfse_emissao
+from app.schemas.fiscal_nfse import EmissaoNfseHomolog, EmissaoNfseHomologInput
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -32,6 +33,7 @@ def _consultar(db, pedido_id, tenant, revisao=None):
         preparacao = preparar_nfse(db, pedido_id, tenant, revisao)
         if fiscal_nfse_controle.disponivel(db):
             preparacao.controle_homologacao = True
+            preparacao.envio_teste_disponivel = fiscal_nfse_emissao.disponivel(db, tenant)
             preparacao.dps_local = fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id)
             preparacao.pode_reservar_dps_local = fiscal_nfse_controle.pode_reservar(db, tenant) and preparacao.dps_local is None
         return preparacao
@@ -216,3 +218,13 @@ def consultar_dps_homologacao(dados: ConsultaDpsNfseInput, db: Db, tenant: Tenan
 @router.post("/nfse/servicos/{servico_id}/consultar-aliquota-homologacao", response_model=ConsultaAliquotaNfse)
 def consultar_aliquota_nfse(servico_id: Venda, dados: ConsultaAliquotaNfseInput, db: Db, tenant: Tenant):
     return _controle_local(db, lambda: fiscal_nfse_conexao.consultar_aliquota(db, tenant, servico_id, dados))
+
+
+@router.get("/vendas/{pedido_id}/nfse/emissao-homologacao", response_model=EmissaoNfseHomolog)
+def consultar_emissao_homologacao(pedido_id: Venda, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_emissao.status(db, tenant, pedido_id))
+
+
+@router.post("/vendas/{pedido_id}/nfse/emissao-homologacao", response_model=EmissaoNfseHomolog)
+def processar_emissao_homologacao(pedido_id: Venda, dados: EmissaoNfseHomologInput, db: Db, tenant: Tenant):
+    return _controle_local(db, lambda: fiscal_nfse_emissao.processar(db, tenant, pedido_id, dados))

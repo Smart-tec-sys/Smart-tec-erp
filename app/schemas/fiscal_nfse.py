@@ -109,6 +109,7 @@ class PreparacaoNfse(DadosFiscais):
     revisao: RevisaoNfseInput | None = None
     pode_revisar: bool
     controle_homologacao: bool = False
+    envio_teste_disponivel: bool = False
     pode_reservar_dps_local: bool = False
     dps_local: "DpsLocal | None" = None
     ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
@@ -180,7 +181,7 @@ class DpsLocal(DadosFiscais):
     assinado: Literal[False] = False
     transmitido: Literal[False] = False
     autorizado: Literal[False] = False
-    aviso: str = "DPS preparada localmente para homologação. Não é uma NFS-e, não foi assinada nem enviada."
+    aviso: str = "Reserva local de homologação, sem valor fiscal. Consulte a situação de envio separadamente."
 
 
 class DiagnosticoConexaoNfseInput(DadosFiscais):
@@ -339,6 +340,7 @@ class ControleNfse(DadosFiscais):
     cofre_a1_armazenado: bool | None = None
     diagnostico_conexao_disponivel: bool = False
     consulta_dps_disponivel: bool = False
+    envio_teste_disponivel: bool = False
     registros: list[DpsLocal] = Field(default_factory=list)
     transmissao_habilitada: Literal[False] = False
     aviso: str
@@ -346,3 +348,32 @@ class ControleNfse(DadosFiscais):
 
 ParametrosNfseEmpresa.model_rebuild()
 PreparacaoNfse.model_rebuild()
+
+
+class EmissaoNfseHomologInput(DadosFiscais):
+    serie: int = Field(ge=1, le=49999, strict=True)
+    numero: str = Field(pattern=r"^[1-9][0-9]{0,14}$")
+    acao: Literal["ENVIAR", "CONSULTAR"]
+    confirmacao_exclusiva_homologacao: Literal[True]
+
+
+class SondagemEmissaoNfse(DadosFiscais):
+    base: Literal["/SefinNacional", "/API/SefinNacional"]
+    codigo_http: int | None = None
+
+
+class EmissaoNfseHomolog(DadosFiscais):
+    empresa_id: int
+    pedido_id: int
+    serie: int
+    numero: str
+    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    status: Literal["PREPARADA_LOCAL", "ASSINADA_LOCAL", "ENVIO_INICIADO",
+                    "CONSULTA_NECESSARIA", "REJEICAO_INFORMADA", "RETORNO_COMPATIVEL",
+                    "ROTA_PENDENTE", "CONSULTA_PREVIA_PENDENTE"]
+    tentativas_envio: Literal[0, 1]
+    codigo_http: int | None = None
+    codigos_erro: list[str] = Field(default_factory=list)
+    xml_retorno_preservado: bool = False
+    sondagens: list[SondagemEmissaoNfse] = Field(default_factory=list)
+    autorizado: Literal[False] = False

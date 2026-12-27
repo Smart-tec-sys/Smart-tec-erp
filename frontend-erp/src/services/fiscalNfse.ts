@@ -34,6 +34,7 @@ export type NfsePreparation = {
   revisao: NfseReview | null
   pode_revisar: boolean
   controle_homologacao?: boolean
+  envio_teste_disponivel?: boolean
   pode_reservar_dps_local?: boolean
   dps_local?: NfseLocalDps | null
   ambiente: 'DESENVOLVIMENTO'
@@ -279,6 +280,7 @@ export type NfseLocalControl = {
   cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
   diagnostico_conexao_disponivel?: boolean
   consulta_dps_disponivel?: boolean
+  envio_teste_disponivel?: boolean
   transmissao_habilitada: false; aviso: string
 }
 function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
@@ -550,4 +552,30 @@ export async function testNfseSignatureResponse(companyId: number): Promise<Nfse
     throw new Error('Resposta de laboratório incompatível.')
   }
   return data
+}
+
+
+export type NfseEmissionStatus = {
+  empresa_id: number; pedido_id: number; serie: number; numero: string
+  ambiente: 'HOMOLOGACAO'; autorizado: false; tentativas_envio: 0 | 1
+  status: 'PREPARADA_LOCAL' | 'ASSINADA_LOCAL' | 'ENVIO_INICIADO' | 'CONSULTA_NECESSARIA'
+    | 'REJEICAO_INFORMADA' | 'RETORNO_COMPATIVEL' | 'ROTA_PENDENTE' | 'CONSULTA_PREVIA_PENDENTE'
+  codigo_http: number | null; codigos_erro: string[]; xml_retorno_preservado: boolean
+  sondagens: { base: string; codigo_http: number | null }[]
+}
+export async function nfseHomologEmission(record: NfseLocalDps, action?: 'ENVIAR' | 'CONSULTAR') {
+  const result = await localRequest<NfseEmissionStatus>(record.empresa_id,
+    'vendas/' + record.pedido_id + '/nfse/emissao-homologacao', action ? 'POST' : 'GET',
+    action ? { serie: record.serie, numero: record.numero, acao: action, confirmacao_exclusiva_homologacao: true } : undefined)
+  const semEnvio = ['PREPARADA_LOCAL','ASSINADA_LOCAL','ROTA_PENDENTE','CONSULTA_PREVIA_PENDENTE']
+  const comEnvio = ['ENVIO_INICIADO','CONSULTA_NECESSARIA','REJEICAO_INFORMADA','RETORNO_COMPATIVEL']
+  if (!result || result.empresa_id !== record.empresa_id || result.pedido_id !== record.pedido_id ||
+      result.serie !== record.serie || result.numero !== record.numero || result.ambiente !== 'HOMOLOGACAO' ||
+      result.autorizado !== false ||
+      !(result.tentativas_envio === 0 && semEnvio.includes(result.status) ||
+        result.tentativas_envio === 1 && comEnvio.includes(result.status)) ||
+      !Array.isArray(result.codigos_erro) || !result.codigos_erro.every(c => typeof c === 'string' && /^E[0-9]{3,5}$/.test(c)) ||
+      !Array.isArray(result.sondagens) || typeof result.xml_retorno_preservado !== 'boolean')
+    throw new Error('Resposta de homologação incompatível. Consulte a situação antes de qualquer ação.')
+  return result
 }

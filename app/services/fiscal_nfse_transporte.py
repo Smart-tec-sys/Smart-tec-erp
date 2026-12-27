@@ -1,10 +1,12 @@
-"""Transporte de leitura Sefin Nacional (somente produção restrita).
+"""Transporte restrito Sefin Nacional (somente produção restrita).
 
 Manual do Contribuinte v1.2: GET /dps/{id} e GET /nfse/{chaveAcesso}.
 As duas bases são candidatas a verificar; não pressupõem contrato confirmado.
-Nenhum POST, redirecionamento, proxy, log de payload ou autorização fiscal.
+Sem redirecionamento, proxy, log de payload ou autorização fiscal.
 """
 from dataclasses import dataclass
+import base64
+import gzip
 import http.client
 import json
 import re
@@ -39,6 +41,10 @@ def _get(contexto, base, recurso, valor):
             or not isinstance(valor, str)
             or not (ID if recurso == "dps" else CHAVE).fullmatch(valor)):
         raise ValueError("Caminho de consulta inválido.")
+    return _request(contexto, "GET", f"{base}/{recurso}/{valor}")
+
+
+def _request(contexto, metodo, caminho, corpo=None):
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("Contexto TLS sem verificação obrigatória.")
     sessao = http.client.HTTPSConnection(
@@ -50,9 +56,12 @@ def _get(contexto, base, recurso, valor):
         tls = sessao.sock
         if tls is None or tls.version() not in ("TLSv1.2", "TLSv1.3") or not tls.getpeercert():
             return RespostaLeitura(None)
-        sessao.request("GET", f"{base}/{recurso}/{valor}", headers={
-            "Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close",
-        })
+        headers = {"Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close"}
+        if metodo == "POST":
+            headers["Content-Type"] = "application/json"
+            sessao.request(metodo, caminho, body=corpo, headers=headers)
+        else:
+            sessao.request(metodo, caminho, headers=headers)
         with sessao.getresponse() as resposta:
             status = resposta.status
             if type(status) is not int or not 100 <= status <= 599:
@@ -111,3 +120,46 @@ def resumo_sondagem(base, identificador, resposta):
             elif erros:
                 estado = "ERRO_FISCAL"
     return dict(base=base, codigo_http=codigo, estado=estado, codigos_erro=erros)
+
+
+def _post(contexto, base, corpo):
+    if base not in BASES_TESTE or not isinstance(corpo, bytes) or not 0 < len(corpo) <= MAX_BODY:
+        raise ValueError("Destino ou pacote de homologação inválido.")
+    return _request(contexto, "POST", base + "/nfse", corpo)
+
+
+def sondar_emissao(contexto, base):
+    """Sonda sem documento. HTTP 404/200 isolado não confirma a rota."""
+    return _post(contexto, base, b"{}")
+
+
+def codigos_fiscais(obj):
+    candidatos = obj.get("erros", obj.get("erro")) if isinstance(obj, dict) else None
+    if isinstance(candidatos, dict):
+        candidatos = [candidatos]
+    if not isinstance(candidatos, list):
+        return []
+    return sorted({v for e in candidatos[:100] if isinstance(e, dict)
+                   for v in [e.get("codigo", e.get("Codigo"))]
+                   if isinstance(v, str) and ERRO.fullmatch(v)})[:8]
+
+
+def rota_reconhecida(resposta):
+    if resposta.codigo_http not in (400, 422) or not isinstance(resposta.dados, dict):
+        return False
+    obj = resposta.dados
+    erros = obj.get("errors")
+    return (isinstance(erros, dict) and any(k.lstrip("$.").casefold() == "dpsxmlgzipb64" for k in erros)
+            or type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == 2 and bool(codigos_fiscais(obj)))
+
+
+def enviar_dps(contexto, base, xml_assinado):
+    """Um único POST; somente o orquestrador durável deve chamar."""
+    from app.services.fiscal_nfse_assinatura import ler_xml
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    raiz = ler_xml(xml_assinado)
+    if raiz.tag != ns + "DPS" or raiz.findtext(ns + "infDPS/" + ns + "tpAmb") != "2":
+        raise ValueError("DPS não pertence à homologação.")
+    corpo = json.dumps({"dpsXmlGZipB64": base64.b64encode(gzip.compress(xml_assinado, mtime=0)).decode("ascii")},
+                       separators=(",", ":")).encode("ascii")
+    return _post(contexto, base, corpo)

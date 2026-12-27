@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { NfseHomologEmission } from './NfseHomologEmission'
 import { formatCurrency } from '../types/budget'
 import { prepareNfse, validateNfseDps, reserveNfseLocalDps, getNfseLocalDps, type NfseLocalDps, type NfseDpsPreview, type NfseParty, type NfsePreparation, type NfseReview } from '../services/fiscalNfse'
 
@@ -238,7 +239,8 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
     {local && <section className="sale-fiscal-stage">
       <h4>DPS local de homologação</h4>
       <p><strong>Número {local.numero} / Série {local.serie}</strong> · {money(local.total_servicos)}</p>
-      <p role="status">Preparada localmente. Não assinada, não enviada e sem valor fiscal. Não gere outra DPS para esta venda.</p>
+      <p role="status">Reserva de homologação, sem valor fiscal. Não gere outra DPS para esta venda.</p>
+      {data.envio_teste_disponivel === true && <NfseHomologEmission record={local} />}
       {dps && <details className="sale-fiscal-disclosure">
         <summary>Validações e pendências para emitir</summary>
         <p>Estrutura da DPS validada · leiaute {dps.leiaute}. Assinatura fictícia e pacote de laboratório verificados.</p>
@@ -253,7 +255,7 @@ export function FiscalNfseReview({ initial }: { initial: NfsePreparation }) {
       {localError && <p role="alert" className="api-message error">{localError}</p>}
     </section>}
     <p className="sale-fiscal-notice">{local
-      ? 'A integração de emissão ainda não está habilitada.'
+      ? (data.envio_teste_disponivel ? 'Somente homologação. Emissão fiscal de produção indisponível.' : 'A integração de emissão ainda não está habilitada.')
       : fast
         ? 'Validação e reserva locais de homologação. Nenhuma nota fiscal será emitida.'
         : data.aviso + ' A integração de emissão ainda não está habilitada. Ao fechar, a revisão não será gravada.'}</p>
