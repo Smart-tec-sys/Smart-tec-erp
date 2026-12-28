@@ -133,5 +133,16 @@ def test_conciliacao_cep_oficial_sem_reenvio_preserva_bytes(emissao, monkeypatch
     assert r.validacao_retorno == "XSD_CEP_EMITENTE_SEM_ZERO"
     assert r.xml_retorno_preservado and r.autorizado is False and r.tentativas_envio == 1
     assert bytes(db.query(ResultadoNfseDB).one().xml_retorno) == xml
+    assert r.assinatura_retorno == "NAO_CONFIRMADA" and r.numero_nfse is None
     assert executar(db, tenant, "CONSULTAR").validacao_retorno == r.validacao_retorno
+    # Simula confirmação criptográfica do mesmo XML armazenado; não faz nova
+    # consulta SEFIN, não transmite e não altera os bytes nem a numeração.
+    verificar = Mock(return_value=("VALIDADA", "1"))
+    monkeypatch.setattr(e, "verificar_retorno_oficial", verificar)
+    conciliada = executar(db, tenant, "CONSULTAR")
+    assert conciliada.assinatura_retorno == "VALIDADA" and conciliada.numero_nfse == "1"
+    assert conciliada.autorizado is False and conciliada.tentativas_envio == 1
+    assert bytes(db.query(ResultadoNfseDB).one().xml_retorno) == xml
+    verificar.assert_called_once()
+    assert verificar.call_args.args[0] == xml
     assert enviar.call_count == 1 and consulta_nfse.call_count == 1 and sondar.call_count == 1

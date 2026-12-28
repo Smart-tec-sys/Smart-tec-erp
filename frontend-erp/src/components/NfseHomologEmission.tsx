@@ -7,7 +7,7 @@ const messages: Record<NfseEmissionStatus['status'], string> = {
   ENVIO_INICIADO: 'Tentativa registrada. Consulte o retorno; não reenvie.',
   CONSULTA_NECESSARIA: 'Resultado inconclusivo. Consulte o retorno; não reenvie.',
   REJEICAO_INFORMADA: 'Rejeição informada pela API de teste. Nenhum reenvio permitido.',
-  RETORNO_COMPATIVEL: 'XML de retorno recebido e DPS correlacionada. Assinatura oficial do retorno pendente de validação.',
+  RETORNO_COMPATIVEL: 'XML de retorno recebido e DPS correlacionada.',
   ROTA_PENDENTE: 'Rota de transmissão não confirmada. Nenhuma DPS enviada.',
   CONSULTA_PREVIA_PENDENTE: 'Consulta prévia inconclusiva ou possível documento existente. Nenhuma DPS enviada.',
 }
@@ -45,6 +45,12 @@ export function NfseHomologEmission({ record }: { record: NfseLocalDps }) {
   return <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
     <strong>Emissão de teste · sem valor fiscal</strong>
     {busy ? <p role="status">Verificando…</p> : status && <p role="status">{messages[status.status]}</p>}
+    {status?.assinatura_retorno === 'VALIDADA' &&
+      <strong role="status">NFS-e de teste nº {status.numero_nfse} — assinatura oficial validada (ICP-Brasil e revogação).</strong>}
+    {status?.status === 'RETORNO_COMPATIVEL' && status.assinatura_retorno !== 'VALIDADA' &&
+      <p role="status">{status.assinatura_retorno === 'NAO_CONFIRMADA'
+        ? 'Assinatura oficial não confirmada. Preserve o XML; não reenvie.'
+        : 'Cadeia oficial ou revogação pendente de validação. Preserve o XML; não reenvie.'}</p>}
     {status?.codigo_http != null && <small>HTTP {status.codigo_http}</small>}
     {!!status?.codigos_erro.length && <small>Códigos: {status.codigos_erro.join(', ')}</small>}
     {!!status?.sondagens.length && <small>{status.sondagens.map(s => s.base + ': ' + (s.codigo_http ?? 'sem resposta')).join(' · ')}</small>}
@@ -56,7 +62,7 @@ export function NfseHomologEmission({ record }: { record: NfseLocalDps }) {
     {podeEnviar ? <button type="button" className="fiscal-v1-save" disabled={busy} onClick={() => void run('ENVIAR')}>Enviar NFS-e de teste</button>
       : status?.tentativas_envio === 1 && status.status !== 'RETORNO_COMPATIVEL' ?
         <button type="button" className="fiscal-v1-add" disabled={busy} onClick={() => void run('CONSULTAR')}>Consultar retorno em homologação</button>
-        : status?.status !== 'RETORNO_COMPATIVEL' &&
+        : (status?.status !== 'RETORNO_COMPATIVEL' || status?.assinatura_retorno !== 'VALIDADA') &&
         <button type="button" className="fiscal-v1-add" disabled={busy} onClick={() => void run()}>Consultar situação</button>}
   </div>
 }

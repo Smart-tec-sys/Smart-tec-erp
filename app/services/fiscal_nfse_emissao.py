@@ -22,6 +22,7 @@ from app.services.fiscal_nfse_assinatura import _validar_local, assinar_dps_loca
 from app.services.fiscal_nfse_dps import NS
 from app.services.fiscal_nfse_retorno_lab import _descompactar
 from app.services.fiscal_nfse_retorno_xml import conferir_retorno_nfse_homologacao
+from app.services.fiscal_nfse_retorno_oficial import verificar_retorno_oficial
 
 FLAG = "SMARTTEC_NFSE_HOMOLOGACAO_ENVIO"
 
@@ -60,7 +61,7 @@ def _resumo(db, filtro, *, sondagens=None, estado=None):
         raise LookupError("DPS local não encontrada na empresa ativa.")
     tentativa = db.query(TentativaNfseDB).options(defer(TentativaNfseDB.xml_assinado)).filter_by(**filtro).one_or_none()
     resultado = db.query(ResultadoNfseDB).options(defer(ResultadoNfseDB.xml_retorno)).filter_by(**filtro).one_or_none()
-    perfil = None
+    perfil = assinatura = numero_nfse = None
     if tentativa is not None and tentativa.status == t.COMPATIVEL:
         if (resultado is None or not resultado.xml_retorno or not resultado.chave_acesso
                 or sha256(bytes(resultado.xml_retorno)).hexdigest() != resultado.xml_sha256
@@ -71,6 +72,9 @@ def _resumo(db, filtro, *, sondagens=None, estado=None):
             chave_acesso=resultado.chave_acesso, id_dps=row.identificador)
         if perfil is None:
             raise ValueError("Integridade do retorno armazenado inválida.")
+        assinatura, numero_nfse = verificar_retorno_oficial(
+            bytes(resultado.xml_retorno), dps_original=bytes(row.xml),
+            chave_acesso=resultado.chave_acesso, id_dps=row.identificador)
     return EmissaoNfseHomolog(
         empresa_id=row.empresa_id, pedido_id=row.pedido_id, serie=row.serie, numero=str(row.numero),
         status=estado or (tentativa.status if tentativa is not None else "PREPARADA_LOCAL"),
@@ -78,6 +82,7 @@ def _resumo(db, filtro, *, sondagens=None, estado=None):
         codigo_http=tentativa.codigo_http if tentativa is not None else None,
         codigos_erro=resultado.codigos_erro.split(",") if resultado is not None and resultado.codigos_erro else [],
         xml_retorno_preservado=perfil is not None, validacao_retorno=perfil,
+        assinatura_retorno=assinatura, numero_nfse=numero_nfse,
         sondagens=sondagens or [])
 
 
