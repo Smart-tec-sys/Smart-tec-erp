@@ -2,6 +2,9 @@ import { apiConfig } from './api'
 import { getApiAuthHeaders } from './auth'
 import type { FiscalPreparation } from './fiscal'
 
+export type NfseEnvironment = 'HOMOLOGACAO' | 'PRODUCAO'
+const environmentOf = (value: NfseEnvironment | 'DESENVOLVIMENTO' | undefined): NfseEnvironment => value === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO'
+
 export type NfseParty = {
   nome: string | null; documento: string | null; inscricao_municipal: string | null
   logradouro: string | null; numero: string | null; complemento: string | null
@@ -37,14 +40,14 @@ export type NfsePreparation = {
   envio_teste_disponivel?: boolean
   pode_reservar_dps_local?: boolean
   dps_local?: NfseLocalDps | null
-  ambiente: 'DESENVOLVIMENTO'
-  emissao_habilitada: false
+  ambiente: NfseEnvironment | 'DESENVOLVIMENTO'
+  emissao_habilitada: boolean
   persistido: false
   transmitido: false
   aviso: string
 }
 
-export async function prepareNfse(saleId: number, review?: NfseReview, expectedCompanyId?: number): Promise<NfsePreparation> {
+export async function prepareNfse(saleId: number, review?: NfseReview, expectedCompanyId?: number, expectedEnvironment?: NfseEnvironment): Promise<NfsePreparation> {
   if (!Number.isSafeInteger(saleId) || saleId <= 0) throw new Error('Venda inválida.')
   const headers = await getApiAuthHeaders()
   const companyId = Number(headers['X-Empresa-ID'])
@@ -77,16 +80,18 @@ export async function prepareNfse(saleId: number, review?: NfseReview, expectedC
       prep.pedido_id !== saleId || prep.tipo_documento !== 'NFSE' ||
       prep.modelo !== null || prep.status !== 'PREPARACAO_CONSULTIVA' ||
       prep.numero_reservado !== null || prep.persistido !== false || prep.autorizado !== false ||
-      prep.apto_transmissao !== false || data.ambiente !== 'DESENVOLVIMENTO' ||
-      data.emissao_habilitada !== false || data.persistido !== false || data.transmitido !== false ||
+      prep.apto_transmissao !== false || !['DESENVOLVIMENTO', 'HOMOLOGACAO', 'PRODUCAO'].includes(data.ambiente) ||
+      (expectedEnvironment !== undefined && environmentOf(data.ambiente) !== expectedEnvironment) ||
+      typeof data.emissao_habilitada !== 'boolean' || data.persistido !== false || data.transmitido !== false ||
       (data.data_venda != null && (typeof data.data_venda !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.data_venda))) ||
       (data.parametros_nfse != null && (data.parametros_nfse.empresa_id !== companyId ||
         data.parametros_nfse.regime_tributario !== data.regime_tributario ||
         !Array.isArray(data.parametros_nfse.periodos) ||
         !data.parametros_nfse.periodos.every(validPreparationPeriod) ||
         new Set(data.parametros_nfse.periodos.map(p => p.competencia)).size !== data.parametros_nfse.periodos.length ||
-        data.parametros_nfse.emissao_habilitada !== false)) ||
-      (data.dps_local != null && (!data.controle_homologacao || !validLocalDps(data.dps_local, companyId, saleId))) ||
+        typeof data.parametros_nfse.emissao_habilitada !== 'boolean' ||
+        (data.ambiente === 'PRODUCAO' && data.parametros_nfse.ambiente !== 'PRODUCAO'))) ||
+      (data.dps_local != null && !validLocalDps(data.dps_local, companyId, saleId, environmentOf(data.ambiente))) ||
       !prep.itens.every(item => item.tipo_item === 'SERVICO') ||
       (review ? data.revisao?.referencia_preparacao !== review.referencia_preparacao : data.revisao !== null)) {
     throw new Error('Resposta incompatível com a preparação consultiva da NFS-e.')
@@ -233,8 +238,10 @@ export type NfseParameters = {
   regime_tributario: string | null
   referencia: string
   periodos: NfsePeriod[]
+  ambiente?: NfseEnvironment
   controle_homologacao?: NfseLocalControl | null
-  emissao_habilitada: false
+  controle_producao?: NfseLocalControl | null
+  emissao_habilitada: boolean
 }
 type NfseParametersInput = {
   referencia: string
@@ -260,43 +267,47 @@ export async function getNfseParameters(companyId: number, payload?: NfseParamet
     throw new Error(typeof data?.detail === 'string' ? data.detail : 'Não foi possível consultar ou salvar os parâmetros fiscais.')
   }
   const data = await response.json() as NfseParameters
-  if (data.empresa_id !== companyId || data.emissao_habilitada !== false ||
+  if (data.empresa_id !== companyId || typeof data.emissao_habilitada !== 'boolean' ||
+      (data.ambiente !== undefined && !['HOMOLOGACAO', 'PRODUCAO'].includes(data.ambiente)) ||
       !/^[a-f0-9]{64}$/.test(data.referencia) || !Array.isArray(data.periodos) ||
-      (data.controle_homologacao != null && !validControl(data.controle_homologacao, companyId))) {
+      (data.controle_homologacao != null && !validControl(data.controle_homologacao, companyId, 'HOMOLOGACAO')) ||
+      (data.controle_producao != null && !validControl(data.controle_producao, companyId, 'PRODUCAO'))) {
     throw new Error('Parâmetros fiscais incompatíveis com a empresa ativa.')
   }
   return data
 }
 
 export type NfseLocalDps = {
-  empresa_id: number; pedido_id: number; ambiente: 'HOMOLOGACAO'
+  empresa_id: number; pedido_id: number; ambiente: NfseEnvironment
   status: 'PREPARADA_LOCAL'; serie: number; numero: string
   total_servicos: string; criado_em: string; aviso: string
   assinado: false; transmitido: false; autorizado: false
 }
 export type NfseLocalControl = {
-  empresa_id: number; disponivel: boolean; serie: number | null
+  empresa_id: number; ambiente?: NfseEnvironment; disponivel: boolean; serie: number | null
   proximo_numero: string | null; contexto_valido: boolean
   cofre_a1_armazenado: boolean | null; registros: NfseLocalDps[]
   diagnostico_conexao_disponivel?: boolean
   consulta_dps_disponivel?: boolean
   envio_teste_disponivel?: boolean
-  transmissao_habilitada: false; aviso: string
+  emissao_habilitada?: boolean
+  transmissao_habilitada: boolean; aviso: string
 }
-function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number) {
+function validLocalDps(data: NfseLocalDps, companyId: number, saleId?: number, environment: NfseEnvironment = 'HOMOLOGACAO') {
   return data?.empresa_id === companyId && (saleId === undefined || data.pedido_id === saleId) &&
     Number.isSafeInteger(data.pedido_id) && data.pedido_id > 0 &&
-    data.ambiente === 'HOMOLOGACAO' && data.status === 'PREPARADA_LOCAL' &&
+    data.ambiente === environment && data.status === 'PREPARADA_LOCAL' &&
     Number.isInteger(data.serie) && data.serie >= 1 && data.serie <= 49999 &&
     /^[1-9]\d{0,14}$/.test(data.numero) && Number.isFinite(Number(data.total_servicos)) &&
     Number(data.total_servicos) > 0 && data.assinado === false && data.transmitido === false && data.autorizado === false
 }
-function validControl(data: NfseLocalControl, companyId: number) {
-  return data?.empresa_id === companyId && data.transmissao_habilitada === false &&
+function validControl(data: NfseLocalControl, companyId: number, environment: NfseEnvironment = 'HOMOLOGACAO') {
+  return data?.empresa_id === companyId && typeof data.transmissao_habilitada === 'boolean' &&
+    (data.ambiente === undefined ? environment === 'HOMOLOGACAO' : data.ambiente === environment) &&
     typeof data.disponivel === 'boolean' && typeof data.contexto_valido === 'boolean' &&
     (data.diagnostico_conexao_disponivel === undefined || typeof data.diagnostico_conexao_disponivel === 'boolean') &&
     (data.consulta_dps_disponivel === undefined || typeof data.consulta_dps_disponivel === 'boolean') &&
-    Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId))
+    Array.isArray(data.registros) && data.registros.every(r => validLocalDps(r, companyId, undefined, environment))
 }
 async function localRequest<T>(companyId: number, path: string, method = 'GET', payload?: object): Promise<T> {
   const headers = await getApiAuthHeaders()
@@ -313,25 +324,28 @@ async function localRequest<T>(companyId: number, path: string, method = 'GET', 
   }
   return await response.json() as T
 }
-export async function saveNfseSequence(companyId: number, serie: number, numero: number) {
-  const result = await localRequest<NfseLocalControl>(companyId, 'nfse/numeracao-homologacao', 'PUT', {
-    serie, proximo_numero: numero, confirmacao_exclusiva_homologacao: true,
+export async function saveNfseSequence(companyId: number, serie: number, numero: number, environment: NfseEnvironment = 'HOMOLOGACAO') {
+  const production = environment === 'PRODUCAO'
+  const result = await localRequest<NfseLocalControl>(companyId, production ? 'nfse/numeracao-producao' : 'nfse/numeracao-homologacao', 'PUT', {
+    serie, proximo_numero: numero, ...(production ? { ambiente: 'PRODUCAO', confirmacao_producao: true } : { confirmacao_exclusiva_homologacao: true }),
   })
-  if (!validControl(result, companyId) || !result.disponivel) throw new Error('Resposta de numeração incompatível.')
+  if (!validControl(result, companyId, environment) || !result.disponivel) throw new Error('Resposta de numeração incompatível.')
   return result
 }
-export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview, expectedTotal: string) {
-  const dps = await localRequest<NfseLocalDps>(companyId, `vendas/${saleId}/nfse/dps-local`, 'POST', {
-    revisao: review, confirmacao_cenario: true, confirmacao_reserva_homologacao: true,
+export async function reserveNfseLocalDps(companyId: number, saleId: number, review: NfseReview, expectedTotal: string, environment: NfseEnvironment = 'HOMOLOGACAO') {
+  const production = environment === 'PRODUCAO'
+  const dps = await localRequest<NfseLocalDps>(companyId, `vendas/${saleId}/nfse/${production ? 'dps-local-producao' : 'dps-local'}`, 'POST', {
+    revisao: review, confirmacao_cenario: true,
+    ...(production ? { ambiente: 'PRODUCAO', confirmacao_reserva_producao: true } : { confirmacao_reserva_homologacao: true }),
   })
-  if (!validLocalDps(dps, companyId, saleId) || Number(dps.total_servicos) !== Number(expectedTotal)) {
+  if (!validLocalDps(dps, companyId, saleId, environment) || Number(dps.total_servicos) !== Number(expectedTotal)) {
     throw new Error('Resposta de DPS local incompatível.')
   }
   return dps
 }
-export async function getNfseLocalDps(companyId: number, saleId: number) {
-  const dps = await localRequest<NfseLocalDps | null>(companyId, `vendas/${saleId}/nfse/dps-local`)
-  if (dps !== null && !validLocalDps(dps, companyId, saleId)) throw new Error('Resposta de consulta incompatível.')
+export async function getNfseLocalDps(companyId: number, saleId: number, environment: NfseEnvironment = 'HOMOLOGACAO') {
+  const dps = await localRequest<NfseLocalDps | null>(companyId, `vendas/${saleId}/nfse/${environment === 'PRODUCAO' ? 'dps-local-producao' : 'dps-local'}`)
+  if (dps !== null && !validLocalDps(dps, companyId, saleId, environment)) throw new Error('Resposta de consulta incompatível.')
   return dps
 }
 
@@ -557,7 +571,7 @@ export async function testNfseSignatureResponse(companyId: number): Promise<Nfse
 
 export type NfseEmissionStatus = {
   empresa_id: number; pedido_id: number; serie: number; numero: string
-  ambiente: 'HOMOLOGACAO'; autorizado: false; tentativas_envio: 0 | 1
+  ambiente: NfseEnvironment; autorizado: false; tentativas_envio: 0 | 1
   status: 'PREPARADA_LOCAL' | 'ASSINADA_LOCAL' | 'ENVIO_INICIADO' | 'CONSULTA_NECESSARIA'
     | 'REJEICAO_INFORMADA' | 'RETORNO_COMPATIVEL' | 'ROTA_PENDENTE' | 'CONSULTA_PREVIA_PENDENTE'
   codigo_http: number | null; codigos_erro: string[]; xml_retorno_preservado: boolean
@@ -566,14 +580,17 @@ export type NfseEmissionStatus = {
   numero_nfse?: string | null
   sondagens: { base: string; codigo_http: number | null }[]
 }
-export async function nfseHomologEmission(record: NfseLocalDps, action?: 'ENVIAR' | 'CONSULTAR') {
+export async function nfseEmission(record: NfseLocalDps, action?: 'ENVIAR' | 'CONSULTAR') {
+  if (!validLocalDps(record, record.empresa_id, record.pedido_id, record.ambiente)) throw new Error('Registro fiscal incompatível.')
+  const production = record.ambiente === 'PRODUCAO'
   const result = await localRequest<NfseEmissionStatus>(record.empresa_id,
-    'vendas/' + record.pedido_id + '/nfse/emissao-homologacao', action ? 'POST' : 'GET',
-    action ? { serie: record.serie, numero: record.numero, acao: action, confirmacao_exclusiva_homologacao: true } : undefined)
+    'vendas/' + record.pedido_id + '/nfse/' + (production ? 'emissao-producao' : 'emissao-homologacao'), action ? 'POST' : 'GET',
+    action ? { serie: record.serie, numero: record.numero, acao: action,
+      ...(production ? { ambiente: 'PRODUCAO', confirmacao_emissao_producao: true } : { confirmacao_exclusiva_homologacao: true }) } : undefined)
   const semEnvio = ['PREPARADA_LOCAL','ASSINADA_LOCAL','ROTA_PENDENTE','CONSULTA_PREVIA_PENDENTE']
   const comEnvio = ['ENVIO_INICIADO','CONSULTA_NECESSARIA','REJEICAO_INFORMADA','RETORNO_COMPATIVEL']
   if (!result || result.empresa_id !== record.empresa_id || result.pedido_id !== record.pedido_id ||
-      result.serie !== record.serie || result.numero !== record.numero || result.ambiente !== 'HOMOLOGACAO' ||
+      result.serie !== record.serie || result.numero !== record.numero || result.ambiente !== record.ambiente ||
       result.autorizado !== false ||
       !(result.tentativas_envio === 0 && semEnvio.includes(result.status) ||
         result.tentativas_envio === 1 && comEnvio.includes(result.status)) ||
@@ -586,6 +603,146 @@ export async function nfseHomologEmission(record: NfseLocalDps, action?: 'ENVIAR
       (result.assinatura_retorno === 'VALIDADA' ?
         typeof result.numero_nfse !== 'string' || !/^[1-9][0-9]{0,12}$/.test(result.numero_nfse) :
         result.numero_nfse != null))
-    throw new Error('Resposta de homologação incompatível. Consulte a situação antes de qualquer ação.')
+    throw new Error('Resposta de emissão incompatível. Consulte a situação antes de qualquer ação.')
   return result
+}
+
+// Mantém os consumidores do fluxo aprovado de homologação.
+export const nfseHomologEmission = nfseEmission
+
+
+export async function downloadNfseXml(
+  record: NfseLocalDps,
+  status: NfseEmissionStatus,
+): Promise<void> {
+  if (!validLocalDps(record, record.empresa_id, record.pedido_id, record.ambiente) ||
+      status.empresa_id !== record.empresa_id ||
+      status.pedido_id !== record.pedido_id ||
+      status.ambiente !== record.ambiente ||
+      status.serie !== record.serie ||
+      status.numero !== record.numero ||
+      status.assinatura_retorno !== 'VALIDADA' ||
+      !status.xml_retorno_preservado ||
+      !status.numero_nfse ||
+      !/^[1-9][0-9]{0,12}$/.test(status.numero_nfse)) {
+    throw new Error('XML autorizado ainda indisponivel.')
+  }
+
+  const headers = await getApiAuthHeaders()
+
+  if (Number(headers['X-Empresa-ID']) !== record.empresa_id) {
+    throw new Error('Empresa ativa mudou.')
+  }
+
+  const response = await fetch(
+    `${apiConfig.baseUrl}/fiscal/vendas/${record.pedido_id}/nfse/xml`,
+    { method: 'GET', cache: 'no-store', headers },
+  )
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string'
+      ? error.detail : 'XML indisponivel.')
+  }
+
+  const blob = await response.blob()
+  const xml = new DOMParser().parseFromString(
+    await blob.text(), 'application/xml'
+  )
+
+  const ns = 'http://www.sped.fazenda.gov.br/nfse'
+  const field = (name: string) =>
+    xml.getElementsByTagNameNS(ns, name)[0]?.textContent
+
+  if (xml.documentElement.localName !== 'NFSe' ||
+      xml.documentElement.namespaceURI !== ns ||
+      xml.getElementsByTagName('parsererror').length ||
+      field('nNFSe') !== status.numero_nfse ||
+      field('tpAmb') !== (record.ambiente === 'PRODUCAO' ? '1' : '2')) {
+    throw new Error('XML incompativel com a NFS-e selecionada.')
+  }
+
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== record.empresa_id) {
+    throw new Error('Empresa ativa mudou.')
+  }
+
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `nfse-${status.numero_nfse}-${record.ambiente.toLowerCase()}.xml`
+  document.body.appendChild(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
+
+export async function downloadNfsePdf(
+  record: NfseLocalDps,
+  status: NfseEmissionStatus,
+  visualizar = false,
+): Promise<void> {
+  if (!validLocalDps(record, record.empresa_id, record.pedido_id, record.ambiente) ||
+      status.empresa_id !== record.empresa_id ||
+      status.pedido_id !== record.pedido_id ||
+      status.ambiente !== record.ambiente ||
+      status.serie !== record.serie ||
+      status.numero !== record.numero ||
+      status.assinatura_retorno !== 'VALIDADA' ||
+      !status.xml_retorno_preservado ||
+      !status.numero_nfse ||
+      !/^[1-9][0-9]{0,12}$/.test(status.numero_nfse)) {
+    throw new Error('XML autorizado ainda indisponivel.')
+  }
+
+  const headers = await getApiAuthHeaders()
+
+  if (Number(headers['X-Empresa-ID']) !== record.empresa_id) {
+    throw new Error('Empresa ativa mudou.')
+  }
+
+
+  const response = await fetch(
+    `${apiConfig.baseUrl}/fiscal/vendas/${record.pedido_id}/nfse/pdf`,
+    { method: 'GET', cache: 'no-store', headers },
+  )
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.detail === 'string'
+      ? error.detail : 'DANFSe indisponivel.')
+  }
+
+  const blob = await response.blob()
+
+  if (blob.type.split(';')[0] !== 'application/pdf' ||
+      await blob.slice(0, 5).text() !== '%PDF-') {
+    throw new Error('PDF invalido.')
+  }
+
+  if (Number((await getApiAuthHeaders())['X-Empresa-ID']) !== record.empresa_id) {
+    throw new Error('Empresa ativa mudou.')
+  }
+
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+
+  if (visualizar) {
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+  } else {
+    link.download = `nfse-${status.numero_nfse}-${record.ambiente.toLowerCase()}.pdf`
+  }
+
+  document.body.appendChild(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
 }

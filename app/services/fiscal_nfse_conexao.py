@@ -22,6 +22,7 @@ from app.schemas.fiscal_nfse import (ConsultaAliquotaNfse, ConsultaDpsNfse, Cons
                                     DiagnosticoConexaoNfse, ParametroAliquotaNfse)
 from app.models.fiscal_nfse_controle import DpsLocalDB
 from app.services import fiscal_servicos_nfse, fiscal_nfse_transporte
+from app.services import fiscal_nfse_ambiente as ambiente
 from app.services.fiscal_nfse_transporte import HOST_SEFIN_TESTE, TIMEOUT_TLS
 from app.services.fiscal_cadastros import _empresa
 from app.services.fiscal_infra import autorizar
@@ -58,19 +59,21 @@ def _banco_autorizado(db):
     url = getattr(bind, "url", None)
     if url is None:
         url = getattr(getattr(bind, "engine", None), "url", None)
-    return bool(url and url.get_backend_name() == "postgresql"
-                and url.host == HOST and url.database == BANCO)
+    if not url or url.get_backend_name() != "postgresql":
+        return False
+    if ambiente.atual() == "HOMOLOGACAO":
+        return url.host == HOST and url.database == BANCO
+    return ambiente.banco_producao_autorizado(db)
 
 
 def disponivel(db, tenant):
     """Flag separado, um tenant autorizado, cofre existente e destino exato."""
     return (
-        os.getenv("SMARTTEC_ENV") == "staging"
-        and os.getenv("SMARTTEC_NFSE_HOMOLOGACAO_CONTROLE") == "1"
-        and os.getenv("SMARTTEC_NFSE_HOMOLOGACAO_CONEXAO") == "1"
+        ambiente.controle_habilitado()
+        and os.getenv(ambiente.flag("CONEXAO")) == "1"
         and tenant.origem is TenantOrigin.AUTHENTICATION
         and type(tenant.empresa_id) is int and tenant.empresa_id > 0
-        and str(tenant.empresa_id) == os.getenv("SMARTTEC_NFSE_HOMOLOGACAO_EMPRESA_ID")
+        and str(tenant.empresa_id) == os.getenv(ambiente.flag("EMPRESA_ID"))
         and _banco_autorizado(db)
         and importacao_empresa_disponivel(tenant)
         and hasattr(os, "memfd_create")
@@ -78,7 +81,17 @@ def disponivel(db, tenant):
     )
 
 
+def _homologacao():
+    return ambiente.atual() == "HOMOLOGACAO"
+
+
+def _exigir_homologacao():
+    if not _homologacao():
+        raise ValueError("Operação legada disponível somente em homologação.")
+
+
 def _testar_tls(contexto):
+    _exigir_homologacao()
     # Nenhum request HTTP, URL de terceiro, proxy, redirecionamento, DPS ou
     # identificador fiscal. A verificação do servidor permanece obrigatória.
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
@@ -93,11 +106,12 @@ def _testar_tls(contexto):
 
 
 def _consulta_habilitada():
-    return os.getenv(FLAG_CONSULTA_MUNICIPAL) == "1"
+    return _homologacao() and os.getenv(FLAG_CONSULTA_MUNICIPAL) == "1"
 
 
 def _get_json_adn(contexto, municipio, *, codigo_servico=None, competencia=None):
     """GET de convênio ou alíquota; destino fixo, sem proxy ou redirect."""
+    _exigir_homologacao()
     if codigo_servico is None and competencia is None:
         sufixo = "convenio"
     elif (isinstance(codigo_servico, str)
@@ -163,7 +177,7 @@ def _consultar_municipio(contexto, municipio):
 
 
 def consulta_dps_disponivel(db, tenant):
-    return os.getenv(FLAG_CONSULTA_DPS) == "1" and disponivel(db, tenant)
+    return os.getenv(ambiente.flag("CONSULTA_DPS")) == "1" and disponivel(db, tenant)
 
 
 @contextmanager
@@ -201,7 +215,7 @@ def _preparar_contexto(db, tenant):
     return empresa, cnpj, validade, contexto
 
 def diagnosticar(db, tenant):
-    if not disponivel(db, tenant):
+    if not _homologacao() or not disponivel(db, tenant):
         raise HTTPException(404, "Diagnóstico NFS-e de homologação indisponível.")
     empresa, _, validade, contexto = _preparar_contexto(db, tenant)
     try:
@@ -231,6 +245,7 @@ def diagnosticar(db, tenant):
 
 def _head_dps(contexto, municipio, cnpj, serie, numero):
     """Uma única consulta HEAD; sem payload, corpo de resposta ou redirects."""
+    _exigir_homologacao()
     municipio, cnpj = _municipio(municipio), _documento(cnpj)
     if (len(cnpj) != 14 or not cnpj.isascii() or not cnpj.isdigit()
             or type(serie) is not int or not 1 <= serie <= 49999
@@ -260,7 +275,7 @@ def _head_dps(contexto, municipio, cnpj, serie, numero):
 
 
 def consultar_dps(db, tenant, dados):
-    if not consulta_dps_disponivel(db, tenant):
+    if not _homologacao() or not consulta_dps_disponivel(db, tenant):
         raise HTTPException(404, "Consulta de DPS de homologação indisponível.")
     registro = None
     if dados.sondar_rotas:
@@ -298,7 +313,7 @@ def consultar_dps(db, tenant, dados):
 
 
 def consulta_aliquota_disponivel(db, tenant):
-    return os.getenv(FLAG_CONSULTA_ALIQUOTA) == "1" and disponivel(db, tenant)
+    return _homologacao() and os.getenv(FLAG_CONSULTA_ALIQUOTA) == "1" and disponivel(db, tenant)
 
 
 def _data_adn(valor):

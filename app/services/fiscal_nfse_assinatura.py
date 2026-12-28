@@ -1,4 +1,4 @@
-"""Assinatura interna da DPS 1.02 reservada localmente, exclusivamente homologação.
+"""Assinatura interna da DPS 1.02 reservada localmente no ambiente registrado.
 
 Perfil legado candidato, historicamente documentado; não habilita transporte.
 O chamador deve validar o contexto da empresa, revisão e cofre previamente.
@@ -13,6 +13,7 @@ from lxml import etree
 from signxml import XMLSigner, SignatureConfiguration, SignatureMethod, DigestAlgorithm, methods
 
 from app.services.fiscal_crypto import validar_a1
+from app.services.fiscal_nfse_ambiente import tp_amb
 from app.services.fiscal_nfse_dps import NS, _schema, validar_tributos_dps_homologacao
 from app.services.fiscal_nfse_assinatura_lab import DS
 from app.services.fiscal_nfse_xml import conteudo
@@ -38,7 +39,7 @@ def ler_xml(xml):
 
 def _validar_local(row):
     xml = bytes(row.xml)
-    if row.ambiente != "HOMOLOGACAO" or row.status != "PREPARADA_LOCAL" or sha256(xml).hexdigest() != row.xml_sha256:
+    if row.ambiente not in ("HOMOLOGACAO", "PRODUCAO") or row.status != "PREPARADA_LOCAL" or sha256(xml).hexdigest() != row.xml_sha256:
         raise ValueError("Integridade/contexto da DPS local inválido.")
     raiz = ler_xml(xml)
     inf = raiz.find(_tag("infDPS"))
@@ -49,13 +50,13 @@ def _validar_local(row):
             or inf.get("Id") != esperado or row.identificador != esperado
             or not 1 <= row.serie <= 49999 or not 1 <= row.numero <= 999999999999999
             or len(raiz.xpath("//*[@Id or @id or @ID]")) != 1
-            or inf.findtext(_tag("tpAmb")) != "2"
+            or inf.findtext(_tag("tpAmb")) != tp_amb(row.ambiente)
             or inf.findtext(_tag("verAplic")) != "SmartTec-ERP"
             or inf.findtext(_tag("serie")) != str(row.serie)
             or inf.findtext(_tag("nDPS")) != str(row.numero)
             or inf.findtext(_tag("cLocEmi")) != row.municipio
             or inf.findtext(f"{_tag('prest')}/{_tag('CNPJ')}") != row.cnpj):
-        raise ValueError("DPS não corresponde à reserva de homologação.")
+        raise ValueError("DPS não corresponde à reserva e ao ambiente registrado.")
     validar_tributos_dps_homologacao(inf)
     validar_namespaces_dps(raiz)
     return raiz, inf

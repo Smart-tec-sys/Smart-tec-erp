@@ -165,7 +165,7 @@ def _estado(cur, tabela):
         "SELECT r.conname, pg_get_constraintdef(r.oid), r.convalidated, r.condeferrable "
         "FROM pg_constraint r JOIN pg_class c ON c.oid=r.conrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace "
-        "WHERE n.nspname='public' AND c.relname=%s", (tabela,),
+        "WHERE n.nspname='public' AND c.relname=%s AND r.contype <> 'n'", (tabela,),
     )
     linhas = cur.fetchall()
     if any(not validada or diferivel for _, _, validada, diferivel in linhas):

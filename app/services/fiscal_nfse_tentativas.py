@@ -25,6 +25,7 @@ from app.services.fiscal_nfse_preparacao import preparar_nfse
 from app.services.fiscal_parametros_nfse import periodo_confirmado
 from app.services.fiscal_servicos_nfse import _hash
 from app.services import fiscal_nfse_retorno_lab as retorno
+from app.services import fiscal_nfse_ambiente as ambiente
 
 AMBIENTE = "HOMOLOGACAO"
 ASSINADA = "ASSINADA_LOCAL"
@@ -36,13 +37,13 @@ FLAG_ASSINATURA = "SMARTTEC_NFSE_HOMOLOGACAO_ASSINATURA"
 
 
 def disponivel(db, tenant):
-    return (os.getenv(FLAG_ASSINATURA) == "1"
+    return (os.getenv(ambiente.flag("ASSINATURA")) == "1"
             and fiscal_nfse_conexao.disponivel(db, tenant)
             and inspect(db.connection()).has_table(TentativaNfseDB.__tablename__))
 
 
-def _filtro(empresa_id, pedido_id):
-    return dict(empresa_id=empresa_id, pedido_id=pedido_id, ambiente=AMBIENTE)
+def _filtro(empresa_id, pedido_id, *, ambiente_dps=None):
+    return dict(empresa_id=empresa_id, pedido_id=pedido_id, ambiente=ambiente_dps or ambiente.atual())
 
 
 def _abrir_assinar(db, tenant, row):
@@ -70,17 +71,21 @@ def _verificar_revisao(db, tenant, row, dados):
     if dados.percentual_total_tributos_sn is not None and dados.percentual_total_tributos_sn != percentual:
         raise ValueError("Estimativa de tributos divergente.")
     dados = dados.model_copy(update={"percentual_total_tributos_sn": percentual})
-    if not dados.confirmacao_reserva_homologacao or _hash(dados.model_dump(mode="json")) != row.requisicao_hash:
+    confirmacao = (getattr(dados, "confirmacao_reserva_producao", False) if row.ambiente == "PRODUCAO"
+                   else getattr(dados, "confirmacao_reserva_homologacao", False))
+    if not confirmacao or _hash(dados.model_dump(mode="json")) != row.requisicao_hash:
         raise ValueError("Revisão divergente da DPS reservada. Consulte o registro existente.")
     emissao = datetime.fromisoformat(inf.findtext(f"{{{NS}}}dhEmi"))
-    reconstruido = montar_dps_local(preparacao, dados, emissao, serie=row.serie, numero=row.numero)
+    reconstruido = montar_dps_local(preparacao, dados, emissao, serie=row.serie, numero=row.numero, ambiente=row.ambiente)
     if reconstruido != bytes(row.xml):
         raise ValueError("Cadastro, venda ou parâmetros mudaram desde a reserva.")
 
 
 def _verificar_registro(row, tentativa):
     xml = bytes(tentativa.xml_assinado)
-    if (tentativa.xml_original_sha256 != row.xml_sha256
+    if (tentativa.ambiente != row.ambiente
+            or tentativa.empresa_id != row.empresa_id or tentativa.pedido_id != row.pedido_id
+            or tentativa.xml_original_sha256 != row.xml_sha256
             or sha256(xml).hexdigest() != tentativa.xml_assinado_sha256):
         raise ValueError("Integridade do registro de assinatura inválida.")
     verificar_assinada(row, xml, tentativa.certificado_sha256)
@@ -151,7 +156,7 @@ def processar_ensaio(db: Session, empresa_id, pedido_id, transporte):
     if (url.get_backend_name() != "sqlite" or url.database not in (None, "", ":memory:")
             or db.get_bind().dialect.name != "sqlite"):
         raise ValueError("Transporte de ensaio permitido somente em SQLite em memória.")
-    filtro = _filtro(empresa_id, pedido_id)
+    filtro = _filtro(empresa_id, pedido_id, ambiente_dps="HOMOLOGACAO")
     try:
         row = db.query(DpsLocalDB).filter_by(**filtro).one()
         tentativa = db.query(TentativaNfseDB).filter_by(**filtro).one()

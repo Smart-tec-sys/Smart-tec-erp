@@ -16,6 +16,7 @@ from signxml import XMLSigner, SignatureConfiguration, SignatureMethod, DigestAl
 from signxml.exceptions import InvalidInput, InvalidSignature
 
 from app.services.fiscal_nfse_dps import NS, _schema, validar_tributos_dps_homologacao
+from app.services.fiscal_nfse_ambiente import tp_amb
 
 from app.services.fiscal_nfse_xmlsig_dps import validar_namespaces_dps, VerificadorDpsSemPrefixos
 
@@ -33,7 +34,7 @@ def _ler(xml):
     return root
 
 
-def validar_dps_local(xml, *, identificador, cnpj, municipio, serie, numero):
+def validar_dps_local(xml, *, identificador, cnpj, municipio, serie, numero, ambiente="HOMOLOGACAO"):
     try:
         esperado = f"DPS{municipio}2{cnpj}{serie:05d}{numero:015d}"
         if (not re.fullmatch(r"DPS[0-9]{42}", esperado) or identificador != esperado
@@ -47,7 +48,7 @@ def validar_dps_local(xml, *, identificador, cnpj, municipio, serie, numero):
         inf = root[0]
         def campo(nome):
             return inf.findtext(f"{{{NS}}}{nome}")
-        if (inf.get("Id") != esperado or campo("tpAmb") != "2"
+        if (inf.get("Id") != esperado or campo("tpAmb") != tp_amb(ambiente)
                 or campo("verAplic") != "SmartTec-ERP" or campo("cLocEmi") != municipio
                 or campo("serie") != str(serie) or campo("nDPS") != str(numero)
                 or inf.findtext(f"{{{NS}}}prest/{{{NS}}}CNPJ") != cnpj
@@ -60,9 +61,9 @@ def validar_dps_local(xml, *, identificador, cnpj, municipio, serie, numero):
         raise ValueError("DPS local incompatível com o ensaio A1. Nenhum documento enviado.") from None
 
 
-def ensaiar_xml_a1(xml, *, identificador, cnpj, municipio, serie, numero, chave, certificado):
+def ensaiar_xml_a1(xml, *, identificador, cnpj, municipio, serie, numero, chave, certificado, ambiente="HOMOLOGACAO"):
     root = validar_dps_local(xml, identificador=identificador, cnpj=cnpj,
-                             municipio=municipio, serie=serie, numero=numero)
+                             municipio=municipio, serie=serie, numero=numero, ambiente=ambiente)
     inf = root[0]
     esperado = identificador
     try:

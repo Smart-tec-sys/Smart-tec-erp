@@ -12,9 +12,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.fiscal_nfse import ParametrosNfseEmpresa, ParametrosNfsePeriodo
 from app.services import fiscal_cadastros, fiscal_service, fiscal_servicos_nfse
+from app.services import fiscal_nfse_ambiente as ambiente
 
 _CHAVE = "fiscal_nfse_parametros_v1"
 _REGIMES = ("SIMPLES_NACIONAL", "MEI")
+
+
+def _chave():
+    return _CHAVE + "_producao" if ambiente.atual() == "PRODUCAO" else _CHAVE
 
 
 def _contexto(empresa):
@@ -29,7 +34,7 @@ def _contexto(empresa):
 
 
 def _registros(empresa):
-    raw = (empresa.configuracoes or {}).get(_CHAVE, {})
+    raw = (empresa.configuracoes or {}).get(_chave(), {})
     if not isinstance(raw, dict) or len(raw) > 120:
         raise ValueError("Configuração de parâmetros da NFS-e inválida. Confira o cadastro fiscal.")
     return raw
@@ -67,8 +72,10 @@ def parametros_empresa(empresa):
     except (ValueError, TypeError, ArithmeticError, ValidationError) as exc:
         raise ValueError("Parâmetros NFS-e inválidos. Confira o cadastro fiscal.") from exc
     return ParametrosNfseEmpresa(
-        empresa_id=empresa.id, regime_tributario=regime,
-        referencia=fiscal_servicos_nfse._hash([cadastro_ref, registros]), periodos=periodos,
+        empresa_id=empresa.id, ambiente=ambiente.atual(), regime_tributario=regime,
+        referencia=fiscal_servicos_nfse._hash(
+            ["PRODUCAO", cadastro_ref, registros] if ambiente.atual() == "PRODUCAO" else [cadastro_ref, registros]),
+        periodos=periodos,
     )
 
 
@@ -106,7 +113,7 @@ def salvar_parametros(db, tenant, dados):
             "confirmado_em": datetime.now(timezone.utc).isoformat(),
         }
         configuracoes = dict(empresa.configuracoes or {})
-        configuracoes[_CHAVE] = registros
+        configuracoes[_chave()] = registros
         empresa.configuracoes = configuracoes
         db.flush()
         resultado = parametros_empresa(empresa)

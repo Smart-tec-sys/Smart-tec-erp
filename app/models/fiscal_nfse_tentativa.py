@@ -1,4 +1,4 @@
-"""Registro durável de uma única tentativa por DPS, exclusivo da homologação."""
+"""Registro durável de uma única tentativa por DPS e ambiente."""
 from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKeyConstraint, Integer, LargeBinary, String, func
 from app.database import Base
 
@@ -13,7 +13,7 @@ class TentativaNfseDB(Base):
         ForeignKeyConstraint(["empresa_id", "usuario_id"],
                              ["empresa_usuarios.empresa_id", "empresa_usuarios.usuario_id"],
                              name="fk_nfse_tentativa_usuario"),
-        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_nfse_tentativa_ambiente"),
+        CheckConstraint("ambiente IN ('HOMOLOGACAO', 'PRODUCAO')", name="ck_nfse_tentativa_ambiente"),
         CheckConstraint(
             "status = 'ASSINADA_LOCAL' OR status = 'ENVIO_INICIADO' OR status = 'CONSULTA_NECESSARIA' OR "
             "status = 'REJEICAO_INFORMADA' OR status = 'RETORNO_COMPATIVEL'",
@@ -45,8 +45,9 @@ class ResultadoNfseDB(Base):
         ForeignKeyConstraint(["empresa_id", "pedido_id", "ambiente"],
                              ["fiscal_nfse_tentativas.empresa_id", "fiscal_nfse_tentativas.pedido_id",
                               "fiscal_nfse_tentativas.ambiente"], name="fk_nfse_resultado_tentativa"),
-        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_nfse_resultado_ambiente"),
-        CheckConstraint("base = '/SefinNacional' OR base = '/API/SefinNacional'", name="ck_nfse_resultado_base"),
+        CheckConstraint("ambiente IN ('HOMOLOGACAO', 'PRODUCAO')", name="ck_nfse_resultado_ambiente"),
+        CheckConstraint("(ambiente = 'HOMOLOGACAO' AND base IN ('/SefinNacional', '/API/SefinNacional')) OR "
+                        "(ambiente = 'PRODUCAO' AND base = '/v2')", name="ck_nfse_resultado_base"),
         CheckConstraint("(chave_acesso IS NULL AND xml_retorno IS NULL AND xml_sha256 IS NULL) OR "
                         "(chave_acesso IS NOT NULL AND xml_retorno IS NOT NULL AND xml_sha256 IS NOT NULL)",
                         name="ck_nfse_resultado_xml"),

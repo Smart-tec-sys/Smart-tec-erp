@@ -24,6 +24,7 @@ def emissao(reservada, monkeypatch, a1):
     db, tenant, dados, _ = reservada
     Base.metadata.create_all(db.bind, tables=[ResultadoNfseDB.__table__])
     monkeypatch.setattr(e, "disponivel", lambda *_: True)
+    monkeypatch.setattr(e.conexao, "consulta_dps_disponivel", lambda *_: True)
     chave, cert, _ = pkcs12.load_key_and_certificates(a1[0], b"senha-sintetica")
     @contextmanager
     def abrir(*_):

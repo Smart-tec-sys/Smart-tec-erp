@@ -347,3 +347,11 @@ configuração fiscal. Alterações nos campos desmarcam ambas as confirmações
 de revisão/preparação. A validação e a reserva continuam separadamente
 protegidas no backend, sem alteração de numeração ou banco de dados nesta
 etapa. A emissão continua indisponível.
+
+
+## Adaptação de produção V1 (28/12/2026)
+
+Ver [alterações, verificações e pendências de produção](FISCAL_NFSE_PRODUCAO_V1.md).
+SEFIN Nacional V2 / XML 1.02 preparada com emissão real bloqueada por padrão,
+parâmetros e numeração por ambiente, tentativa única e conciliação sem reenvio.
+Migração somente em arquivo; nenhuma aplicação em banco real ou emissão.

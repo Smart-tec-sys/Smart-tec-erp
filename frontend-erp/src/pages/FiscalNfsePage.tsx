@@ -167,7 +167,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
   const [dpsError, setDpsError] = useState('')
   const validSequence = /^\d{1,5}$/.test(serie) && Number(serie) >= 1 && Number(serie) <= 49999 &&
     /^[1-9]\d{0,14}$/.test(sequence) && Number.isSafeInteger(Number(sequence))
-  const control = data?.empresa_id === companyId ? data?.controle_homologacao : null
+  const production = data?.ambiente === 'PRODUCAO'
+  const environment = production ? 'PRODUCAO' : 'HOMOLOGACAO'
+  const control = data?.empresa_id === companyId ? (production ? data?.controle_producao : data?.controle_homologacao) : null
   const current = data?.periodos.find(p => p.competencia === month)
   const mei = data?.regime_tributario === 'MEI'
   const supported = mei || data?.regime_tributario === 'SIMPLES_NACIONAL'
@@ -223,8 +225,8 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
     }
     setSequenceBusy(true); setSequenceError('')
     try {
-      const result = await saveNfseSequence(companyId, s, n)
-      setData(previous => previous ? { ...previous, controle_homologacao: result } : previous)
+      const result = await saveNfseSequence(companyId, s, n, environment)
+      setData(previous => previous ? { ...previous, [production ? 'controle_producao' : 'controle_homologacao']: result } : previous)
     } catch (e) { setSequenceError(e instanceof Error ? e.message : 'Não foi possível configurar a numeração.') }
     finally { setSequenceBusy(false) }
   }
@@ -287,9 +289,10 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
     </header>
     <section className="fiscal-v1-panel">
       <div className="fiscal-v1-selected-product">
-        <div><strong>Preparação de NFS-e</strong><small>Desenvolvimento · sem emissão fiscal</small></div>
+        <div><strong>Preparação de NFS-e</strong><small>{production ? 'Produção · SEFIN Nacional V2' : 'Homologação · sem valor fiscal'}</small></div>
         <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
       </div>
+      {production && !data?.emissao_habilitada && <p role="status" className="fiscal-v1-muted">Emissão em produção bloqueada.</p>}
       <h2>Parâmetros fiscais por competência</h2>
       <p>Configure os parâmetros da empresa. O ERP recupera os dados nas vendas do mesmo mês.</p>
       <div className="fiscal-v1-tabs">
@@ -325,14 +328,14 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       {!data && busy && <p role="status">Carregando configuração…</p>}
       <details className="fiscal-v1-setup fiscal-v1-setup-compact">
         <summary>Limites do desenvolvimento</summary>
-        <p>Validação XSD, assinatura fictícia e pacote de integração local. A numeração local é isolada em ambiente de homologação habilitado. A conferência do A1 e da conexão de teste pode ser habilitada separadamente. Transmissão e documentos autorizados continuam indisponíveis.</p>
+        <p>Conferência local dos serviços e parâmetros fiscais. Numeração, documentos e retornos isolados por ambiente. {production ? (data?.emissao_habilitada ? 'Produção habilitada explicitamente para esta empresa.' : 'Emissão em produção bloqueada.') : 'Homologação sem valor fiscal.'}</p>
       </details>
     </section>
     {control?.disponivel && <section className="fiscal-v1-panel">
-      <h2>Controle de homologação</h2>
+      <h2>{production ? 'Controle de produção' : 'Controle de homologação'}</h2>
       <p>{control.aviso}</p>
       <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
-      {canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
+      {!production && canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
         <p>Verifica o A1, a conexão segura e, quando habilitada, a resposta da consulta municipal em homologação. Não envia documentos fiscais.</p>
         <button type="button" className="fiscal-v1-add" disabled={diagnosticBusy} onClick={verifyConnection}>
           {diagnosticBusy ? 'Verificando conexão…' : 'Verificar conexão de teste'}
@@ -346,9 +349,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <small>Credenciamento individual e autorização de emissão ainda não verificados. Este diagnóstico não envia DPS.</small>
         </>}
       </div>}
-      {canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
+      {!production && canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
         <NfseContractDiagnostic key={companyId} companyId={companyId} />}
-      {canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
+      {!production && canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
         <summary>Ensaio de assinatura e retorno</summary>
         <p>Teste local com dados fictícios. Não usa o A1 real, não envia DPS nem reserva números.</p>
         <button type="button" className="fiscal-v1-add" disabled={labBusy} onClick={runSignatureLab}>
@@ -367,10 +370,10 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
       </> : canEdit ? <form onSubmit={saveSequence}>
         <div className="fiscal-v1-grid">
           <label>Série da DPS (API)<input value={serie} onChange={e => changeSequence(setSerie, e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy || dpsBusy} /></label>
-          <label>Próximo número da DPS de teste<input value={sequence} onChange={e => changeSequence(setSequence, e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy || dpsBusy} /></label>
+          <label>Próximo número da DPS{production ? ' de produção' : ' de teste'}<input value={sequence} onChange={e => changeSequence(setSequence, e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy || dpsBusy} /></label>
         </div>
-        <p>Configuração única de homologação. O número da última NFS-e não define a sequência da DPS.</p>
-        {control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true && <>
+        <p>Configuração única de {production ? 'produção' : 'homologação'}. O número da última NFS-e não define a sequência da DPS.</p>
+        {!production && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true && <>
           <button type="button" className="fiscal-v1-add" disabled={!validSequence || dpsBusy || sequenceBusy} onClick={verifyDps}>
             {dpsBusy ? 'Consultando número…' : 'Consultar número de teste'}
           </button>
@@ -380,17 +383,17 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         </>}
         <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
           <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200}/>
-          Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.
+          Confirmo que a série e o número estão livres no ambiente de {production ? 'produção' : 'homologação'}. A sequência não poderá ser reiniciada por esta tela.
         </label>
         {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
-        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : 'Configurar numeração de teste'}</button>
-      </form> : <p>Numeração de teste ainda não configurada. Solicite a um administrador.</p>}
+        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : production ? 'Configurar numeração de produção' : 'Configurar numeração de teste'}</button>
+      </form> : <p>Numeração {production ? 'de produção' : 'de teste'} ainda não configurada. Solicite a um administrador.</p>}
       <h3>DPS locais recentes</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
-        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Reserva local de homologação</small>
-          {canEdit && control.envio_teste_disponivel === true && <NfseHomologEmission record={r} />}
-          {canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
-          {canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.cofre_a1_armazenado === true &&
+        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Reserva local de {production ? 'produção' : 'homologação'}</small>
+          {canEdit && <NfseHomologEmission record={r} enabled={production ? control.emissao_habilitada === true : control.envio_teste_disponivel === true} />}
+          {!production && canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
+          {!production && canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.cofre_a1_armazenado === true &&
             (control.consulta_dps_disponivel === true
               ? <NfseDpsRemoteQuery record={r} />
               : <small>Consulta externa de homologação indisponível.</small>)}

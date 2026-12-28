@@ -1,4 +1,4 @@
-"""Transporte restrito Sefin Nacional (somente produção restrita).
+"""Transporte Sefin Nacional isolado por ambiente; produção exclusivamente V2.
 
 Manual do Contribuinte v1.2: GET /dps/{id} e GET /nfse/{chaveAcesso}.
 As duas bases são candidatas a verificar; não pressupõem contrato confirmado.
@@ -12,13 +12,39 @@ import json
 import re
 import ssl
 
+from app.services import fiscal_nfse_ambiente as ambiente
+
 HOST_SEFIN_TESTE = "sefin.producaorestrita.nfse.gov.br"
+HOST_SEFIN_PRODUCAO = "sefin.nfse.gov.br"
+BASES_PRODUCAO = ("/v2",)
 TIMEOUT_TLS = 10
 BASES_TESTE = ("/SefinNacional", "/API/SefinNacional")
 MAX_BODY = 512 * 1024
 ID = re.compile(r"[0-9]{42}")
 CHAVE = re.compile(r"[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]")
 ERRO = re.compile(r"E[0-9]{3,5}")
+
+
+def bases():
+    """Lista fechada do ambiente; produção nunca tenta bases da homologação."""
+    return BASES_PRODUCAO if ambiente.atual() == "PRODUCAO" else BASES_TESTE
+
+
+def host():
+    return HOST_SEFIN_PRODUCAO if ambiente.atual() == "PRODUCAO" else HOST_SEFIN_TESTE
+
+
+def _validar_caminho(metodo, caminho):
+    if not isinstance(caminho, str):
+        raise ValueError("Caminho fiscal inválido.")
+    for base in bases():
+        if metodo == "POST" and caminho == base + "/nfse":
+            return
+        for recurso, padrao in (("dps", ID), ("nfse", CHAVE)):
+            prefixo = base + "/" + recurso + "/"
+            if metodo in ("GET", "HEAD") and caminho.startswith(prefixo) and padrao.fullmatch(caminho[len(prefixo):]):
+                return
+    raise ValueError("Destino fiscal incompatível com o ambiente.")
 
 
 @dataclass(frozen=True)
@@ -37,7 +63,7 @@ def _json_unico(pares):
 
 
 def _get(contexto, base, recurso, valor):
-    if (base not in BASES_TESTE or recurso not in ("dps", "nfse")
+    if (base not in bases() or recurso not in ("dps", "nfse")
             or not isinstance(valor, str)
             or not (ID if recurso == "dps" else CHAVE).fullmatch(valor)):
         raise ValueError("Caminho de consulta inválido.")
@@ -45,10 +71,11 @@ def _get(contexto, base, recurso, valor):
 
 
 def _request(contexto, metodo, caminho, corpo=None):
+    _validar_caminho(metodo, caminho)
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("Contexto TLS sem verificação obrigatória.")
     sessao = http.client.HTTPSConnection(
-        HOST_SEFIN_TESTE, 443, context=contexto, timeout=TIMEOUT_TLS,
+        host(), 443, context=contexto, timeout=TIMEOUT_TLS,
     )
     codigo = None
     try:
@@ -96,7 +123,7 @@ def consultar_nfse(contexto, base, chave):
 
 def resumo_sondagem(base, identificador, resposta):
     """Somente metadados seguros; nunca devolve IDs, chaves ou XML ao navegador."""
-    if base not in BASES_TESTE or not ID.fullmatch(identificador):
+    if base not in bases() or not ID.fullmatch(identificador):
         raise ValueError("Sondagem incompatível.")
     codigo, obj = resposta.codigo_http, resposta.dados
     estado = "SEM_RESPOSTA" if codigo is None else "HTTP_SEM_JSON"
@@ -105,7 +132,7 @@ def resumo_sondagem(base, identificador, resposta):
         estado = "JSON_RECEBIDO"
         ids = [obj[k] for k in ("idDps", "idDPS") if k in obj]
         identidade_compativel = all(v in (identificador, "DPS" + identificador) for v in ids)
-        if type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == 2 and identidade_compativel:
+        if type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == int(ambiente.tp_amb()) and identidade_compativel:
             # Aceitar somente códigos de erro fiscais, não descrições arbitrárias.
             candidatos = obj.get("erros", obj.get("erro"))
             if isinstance(candidatos, dict):
@@ -123,13 +150,15 @@ def resumo_sondagem(base, identificador, resposta):
 
 
 def _post(contexto, base, corpo):
-    if base not in BASES_TESTE or not isinstance(corpo, bytes) or not 0 < len(corpo) <= MAX_BODY:
-        raise ValueError("Destino ou pacote de homologação inválido.")
+    if base not in bases() or not isinstance(corpo, bytes) or not 0 < len(corpo) <= MAX_BODY:
+        raise ValueError("Destino ou pacote incompatível com o ambiente.")
     return _request(contexto, "POST", base + "/nfse", corpo)
 
 
 def sondar_emissao(contexto, base):
     """Sonda sem documento. HTTP 404/200 isolado não confirma a rota."""
+    if ambiente.atual() != "HOMOLOGACAO":
+        raise ValueError("Sondagem de emissão permitida somente na homologação.")
     return _post(contexto, base, b"{}")
 
 
@@ -150,7 +179,7 @@ def rota_reconhecida(resposta):
     obj = resposta.dados
     erros = obj.get("errors")
     return (isinstance(erros, dict) and any(k.lstrip("$.").casefold() == "dpsxmlgzipb64" for k in erros)
-            or type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == 2 and bool(codigos_fiscais(obj)))
+            or type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == int(ambiente.tp_amb()) and bool(codigos_fiscais(obj)))
 
 
 def enviar_dps(contexto, base, xml_assinado):
@@ -158,8 +187,10 @@ def enviar_dps(contexto, base, xml_assinado):
     from app.services.fiscal_nfse_assinatura import ler_xml
     ns = "{http://www.sped.fazenda.gov.br/nfse}"
     raiz = ler_xml(xml_assinado)
-    if raiz.tag != ns + "DPS" or raiz.findtext(ns + "infDPS/" + ns + "tpAmb") != "2":
-        raise ValueError("DPS não pertence à homologação.")
+    if (raiz.tag != ns + "DPS"
+            or raiz.findtext(ns + "infDPS/" + ns + "tpAmb") != ambiente.tp_amb()
+            or (ambiente.atual() == "PRODUCAO" and raiz.get("versao") != "1.02")):
+        raise ValueError("DPS incompatível com o ambiente e o leiaute fiscal.")
     corpo = json.dumps({"dpsXmlGZipB64": base64.b64encode(gzip.compress(xml_assinado, mtime=0)).decode("ascii")},
                        separators=(",", ":")).encode("ascii")
     return _post(contexto, base, corpo)

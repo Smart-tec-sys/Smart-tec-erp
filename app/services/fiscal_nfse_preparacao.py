@@ -12,6 +12,7 @@ from app.models.fiscal import DocumentoFiscalDB
 from app.models.pedido import PedidoDB
 from app.schemas.fiscal_nfse import ParteNfse, PreparacaoNfse, RevisaoNfseInput
 from app.services import fiscal_service, fiscal_servicos_nfse, fiscal_parametros_nfse
+from app.services import fiscal_nfse_ambiente
 from app.services.fiscal_nfe_preparacao import _valid_document
 
 # Pendências da integração e da revisão oficial são mantidas na preparação
@@ -113,6 +114,7 @@ def preparar_nfse(db, pedido_id: int, tenant, revisao: RevisaoNfseInput | None =
                 DocumentoFiscalDB.empresa_id == empresa_id,
                 DocumentoFiscalDB.pedido_id == pedido_id,
                 DocumentoFiscalDB.tipo == "NFSE",
+                DocumentoFiscalDB.ambiente == fiscal_nfse_ambiente.atual(),
                 DocumentoFiscalDB.status != "CANCELADO",
             ).first()
             if existente:

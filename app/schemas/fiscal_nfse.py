@@ -86,11 +86,13 @@ class ParametrosNfsePeriodo(DadosFiscais):
 
 class ParametrosNfseEmpresa(DadosFiscais):
     empresa_id: int
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     regime_tributario: str | None = None
     referencia: str
     periodos: list[ParametrosNfsePeriodo]
     controle_homologacao: "ControleNfse | None" = None
-    emissao_habilitada: Literal[False] = False
+    controle_producao: "ControleNfse | None" = None
+    emissao_habilitada: bool = False
 
 
 class PreparacaoNfse(DadosFiscais):
@@ -109,11 +111,12 @@ class PreparacaoNfse(DadosFiscais):
     revisao: RevisaoNfseInput | None = None
     pode_revisar: bool
     controle_homologacao: bool = False
+    controle_producao: bool = False
     envio_teste_disponivel: bool = False
     pode_reservar_dps_local: bool = False
     dps_local: "DpsLocal | None" = None
-    ambiente: Literal["DESENVOLVIMENTO"] = "DESENVOLVIMENTO"
-    emissao_habilitada: Literal[False] = False
+    ambiente: Literal["DESENVOLVIMENTO", "HOMOLOGACAO", "PRODUCAO"] = "DESENVOLVIMENTO"
+    emissao_habilitada: bool = False
     persistido: Literal[False] = False
     transmitido: Literal[False] = False
     aviso: str = (
@@ -169,10 +172,22 @@ class DpsLocalInput(DpsPreviaInput):
     confirmacao_reserva_homologacao: Literal[True]
 
 
+class NumeracaoDpsProducaoInput(DadosFiscais):
+    ambiente: Literal["PRODUCAO"]
+    serie: int = Field(ge=1, le=49999, strict=True)
+    proximo_numero: int = Field(ge=1, le=999999999999999, strict=True)
+    confirmacao_producao: Literal[True]
+
+
+class DpsLocalProducaoInput(DpsPreviaInput):
+    ambiente: Literal["PRODUCAO"]
+    confirmacao_reserva_producao: Literal[True]
+
+
 class DpsLocal(DadosFiscais):
     empresa_id: int
     pedido_id: int
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     status: Literal["PREPARADA_LOCAL"] = "PREPARADA_LOCAL"
     serie: int
     numero: str  # preservar precisão e impedir arredondamento em JS
@@ -198,7 +213,7 @@ class ConsultaMunicipalNfse(DadosFiscais):
 
 class DiagnosticoConexaoNfse(DadosFiscais):
     empresa_id: int
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     status: Literal["TLS_ESTABELECIDO", "TLS_INDISPONIVEL"]
     a1_validado: Literal[True] = True
     validade_ate: str
@@ -215,7 +230,7 @@ class ContratoApiNfseInput(DadosFiscais):
 
 class ContratoApiNfse(DadosFiscais):
     empresa_id: int
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     status: Literal["SEM_RESPOSTA", "HTTP_NAO_OK", "DOCUMENTACAO_SEM_OPENAPI", "OPENAPI_IDENTIFICADO"]
     codigo_http_docs: int | None = Field(default=None, ge=100, le=599)
     codigo_http_openapi: int | None = Field(default=None, ge=100, le=599)
@@ -263,7 +278,7 @@ class EnsaioAssinaturaA1Nfse(DadosFiscais):
     pedido_id: int
     serie: int
     numero: str
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     algoritmo: Literal["RSA_SHA256"] = "RSA_SHA256"
     assinatura_verificada_localmente: Literal[True] = True
     pacote_verificado_localmente: Literal[True] = True
@@ -290,7 +305,7 @@ class SondagemRotaDps(DadosFiscais):
 
 class ConsultaDpsNfse(DadosFiscais):
     empresa_id: int
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     serie: int
     numero: str
     status: Literal["HTTP_RECEBIDO", "SEM_RESPOSTA"]
@@ -318,7 +333,7 @@ class ParametroAliquotaNfse(DadosFiscais):
 class ConsultaAliquotaNfse(DadosFiscais):
     empresa_id: int
     servico_id: int
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     municipio: str
     codigo_completo: str
     competencia: date
@@ -333,6 +348,8 @@ class ConsultaAliquotaNfse(DadosFiscais):
 
 class ControleNfse(DadosFiscais):
     empresa_id: int
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
+    emissao_habilitada: bool = False
     disponivel: bool
     serie: int | None = None
     proximo_numero: str | None = None
@@ -357,8 +374,16 @@ class EmissaoNfseHomologInput(DadosFiscais):
     confirmacao_exclusiva_homologacao: Literal[True]
 
 
+class EmissaoNfseProducaoInput(DadosFiscais):
+    ambiente: Literal["PRODUCAO"]
+    serie: int = Field(ge=1, le=49999, strict=True)
+    numero: str = Field(pattern=r"^[1-9][0-9]{0,14}$")
+    acao: Literal["ENVIAR", "CONSULTAR"]
+    confirmacao_emissao_producao: Literal[True]
+
+
 class SondagemEmissaoNfse(DadosFiscais):
-    base: Literal["/SefinNacional", "/API/SefinNacional"]
+    base: Literal["/SefinNacional", "/API/SefinNacional", "/v2"]
     codigo_http: int | None = None
 
 
@@ -367,7 +392,7 @@ class EmissaoNfseHomolog(DadosFiscais):
     pedido_id: int
     serie: int
     numero: str
-    ambiente: Literal["HOMOLOGACAO"] = "HOMOLOGACAO"
+    ambiente: Literal["HOMOLOGACAO", "PRODUCAO"] = "HOMOLOGACAO"
     status: Literal["PREPARADA_LOCAL", "ASSINADA_LOCAL", "ENVIO_INICIADO",
                     "CONSULTA_NECESSARIA", "REJEICAO_INFORMADA", "RETORNO_COMPATIVEL",
                     "ROTA_PENDENTE", "CONSULTA_PREVIA_PENDENTE"]

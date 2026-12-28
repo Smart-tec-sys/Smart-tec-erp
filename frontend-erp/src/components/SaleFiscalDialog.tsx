@@ -41,7 +41,7 @@ export function SaleFiscalDialog({ saleId, type, onClose }: {
   return createPortal(<div className="modal-overlay"><section ref={dialog} tabIndex={-1}
     className="budget-preview sale-fiscal-dialog" role="dialog" aria-modal="true" aria-labelledby="sale-fiscal-title">
     <header className="sale-fiscal-header">
-      <div><h2 id="sale-fiscal-title">{type === 'NFE' ? 'Emitir NF-e' : type === 'NFSE' ? 'Preparar NFS-e' : fiscalDocumentLabels[type]}</h2>
+      <div><h2 id="sale-fiscal-title">{type === 'NFE' ? 'Emitir NF-e' : type === 'NFSE' ? 'Emitir NFS-e' : fiscalDocumentLabels[type]}</h2>
         <p>{saleNumber ? `Venda ${saleNumber}` : `Venda #${saleId}`}</p></div>
       <button type="button" className="secondary-button" onClick={onClose}>Fechar</button>
     </header>

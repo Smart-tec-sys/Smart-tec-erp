@@ -1,4 +1,4 @@
-"""Numeração e DPS local de homologação; nenhuma tabela de NF-e é reutilizada."""
+"""Numeração e DPS local por ambiente; nenhuma tabela de NF-e é reutilizada."""
 from sqlalchemy import (
     BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
     Integer, LargeBinary, Numeric, String, UniqueConstraint, func,
@@ -14,7 +14,7 @@ class NumeracaoDpsDB(Base):
         UniqueConstraint("ambiente", "cnpj", "municipio", "serie", name="uq_nfse_numeracao_emitente"),
         ForeignKeyConstraint(["empresa_id", "usuario_id"],
                              ["empresa_usuarios.empresa_id", "empresa_usuarios.usuario_id"]),
-        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_nfse_numeracao_ambiente"),
+        CheckConstraint("ambiente IN ('HOMOLOGACAO', 'PRODUCAO')", name="ck_nfse_numeracao_ambiente"),
         CheckConstraint("serie BETWEEN 1 AND 49999", name="ck_nfse_numeracao_serie"),
         CheckConstraint("proximo_numero BETWEEN 1 AND 1000000000000000", name="ck_nfse_numeracao_proximo"),
     )
@@ -40,7 +40,7 @@ class DpsLocalDB(Base):
                              ["empresa_usuarios.empresa_id", "empresa_usuarios.usuario_id"]),
         UniqueConstraint("empresa_id", "pedido_id", "ambiente", name="uq_nfse_dps_venda"),
         UniqueConstraint("ambiente", "identificador", name="uq_nfse_dps_identificador"),
-        CheckConstraint("ambiente = 'HOMOLOGACAO'", name="ck_nfse_dps_ambiente"),
+        CheckConstraint("ambiente IN ('HOMOLOGACAO', 'PRODUCAO')", name="ck_nfse_dps_ambiente"),
         CheckConstraint("status = 'PREPARADA_LOCAL'", name="ck_nfse_dps_status"),
         CheckConstraint("numero BETWEEN 1 AND 999999999999999", name="ck_nfse_dps_numero"),
         CheckConstraint("total_servicos > 0", name="ck_nfse_dps_total"),

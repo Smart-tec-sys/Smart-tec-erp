@@ -1,4 +1,4 @@
-"""Inspecao de Swagger/OpenAPI oficial em homologacao. Nunca executa operacoes fiscais."""
+"""Inspeção somente de documentação oficial no host do ambiente, sem operação fiscal."""
 from html import unescape
 from html.parser import HTMLParser
 import http.client
@@ -11,13 +11,20 @@ from fastapi import HTTPException
 
 from app.schemas.fiscal_nfse import ContratoApiNfse
 from app.services import fiscal_nfse_conexao as conexao
+from app.services import fiscal_nfse_ambiente as ambiente, fiscal_nfse_transporte as transporte
 
 DOC_PATH = "/API/SefinNacional/docs/index"
+DOC_PATH_PRODUCAO = "/v2/docs/index"
+
+
+def doc_path():
+    return DOC_PATH_PRODUCAO if ambiente.atual() == "PRODUCAO" else DOC_PATH
+
 MAX_DOC_BYTES = 256 * 1024
 MAX_SPEC_BYTES = 2 * 1024 * 1024
 # Somente JSON de contrato explicitamente anunciado pelo documento oficial.
 _SPEC_PATH = re.compile(
-    r"/(?:API/)?SefinNacional/(?:[A-Za-z0-9_.-]+/)*(?:swagger|openapi)\.json", re.I
+    r"/(?:v2|(?:API/)?SefinNacional)/(?:[A-Za-z0-9_.-]+/)*(?:swagger|openapi)\.json", re.I
 )
 _ROUTE_POST = re.compile(r"/(?:[A-Za-z0-9_-]+/)*nfse/?", re.I)
 _ROUTE_HEAD = re.compile(r"/(?:[A-Za-z0-9_-]+/)*dps/\{[A-Za-z][A-Za-z0-9_]*\}/?", re.I)
@@ -36,25 +43,26 @@ def _path_documentacao(value, pattern):
         if raw.scheme and raw.scheme != "https":
             return None
         if raw.netloc and raw.netloc.lower() not in (
-            conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443",
+            transporte.host(), transporte.host() + ":443",
         ):
             return None
         if raw.path.startswith("//") or ((raw.scheme or raw.netloc or raw.path.startswith("/"))
                 and any(s in (".", "..") for s in raw.path.split("/"))):
             return None
-        url = urlsplit(urljoin("https://" + conexao.HOST_SEFIN_TESTE + DOC_PATH, value))
+        url = urlsplit(urljoin("https://" + transporte.host() + doc_path(), value))
     except ValueError:
         return None
     if (url.scheme == "https" and url.netloc.lower() in (
-        conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443"
+        transporte.host(), transporte.host() + ":443"
     ) and not any(s in (".", "..") for s in url.path.split("/"))
-       and pattern.fullmatch(url.path)):
+       and pattern.fullmatch(url.path)
+       and any(url.path.startswith(base + "/") for base in transporte.bases())):
         return url.path
     return None
 
 
 _INIT_PATH = re.compile(
-    r"/(?:API/)?SefinNacional/docs/(?:[A-Za-z0-9_.-]+/)*(?:swagger-initializer|swagger-ui-init|index)\.js",
+    r"/(?:v2|(?:API/)?SefinNacional)/docs/(?:[A-Za-z0-9_.-]+/)*(?:swagger-initializer|swagger-ui-init|index)\.js",
     re.I,
 )
 
@@ -113,14 +121,14 @@ def _get(contexto, path, *, spec=False, init=False):
     if spec and init:
         raise ValueError("Tipo de consulta incompatível.")
     valido = (_path_especificacao(path) == path if spec else
-              _path_inicializador(path) == path if init else path == DOC_PATH)
+              _path_inicializador(path) == path if init else path == doc_path())
     if not isinstance(path, str) or not valido:
         raise ValueError("Caminho de documentação incompatível.")
     if not contexto.check_hostname or contexto.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("Contexto TLS sem verificação obrigatória.")
     limite = MAX_SPEC_BYTES if spec else MAX_DOC_BYTES
     sessao = http.client.HTTPSConnection(
-        conexao.HOST_SEFIN_TESTE, 443, context=contexto, timeout=conexao.TIMEOUT_TLS,
+        transporte.host(), 443, context=contexto, timeout=conexao.TIMEOUT_TLS,
     )
     codigo = None
     try:
@@ -165,7 +173,7 @@ def _base_documentada(doc):
     # nem usar servidores de outros hosts/ambientes.
     valores = []
     if doc.get("swagger") == "2.0":
-        if doc.get("host") not in (None, conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443"):
+        if doc.get("host") not in (None, transporte.host(), transporte.host() + ":443"):
             return None
         valores = [doc.get("basePath")]
     else:
@@ -182,10 +190,12 @@ def _base_documentada(doc):
             return None
         if u.scheme or u.netloc:
             if u.scheme != "https" or u.netloc.lower() not in (
-                conexao.HOST_SEFIN_TESTE, conexao.HOST_SEFIN_TESTE + ":443"
+                transporte.host(), transporte.host() + ":443"
             ):
                 return None
         if u.query or u.fragment or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", u.path):
+            return None
+        if u.path not in transporte.bases():
             return None
         bases.add(u.path)
     return next(iter(bases)) if len(bases) == 1 else None
@@ -262,11 +272,18 @@ def _resumo_openapi(conteudo):
 
 
 def consultar_contrato(db, tenant):
+    """Compatibilidade da rota legada de homologação."""
+    if ambiente.atual() != "HOMOLOGACAO":
+        raise HTTPException(404, "Consulta de contrato de homologação indisponível.")
+    return consultar_contrato_ambiente(db, tenant)
+
+
+def consultar_contrato_ambiente(db, tenant):
     # Mesmo escopo da consulta HEAD ja habilitada; nenhuma nova flag de envio.
     if not conexao.consulta_dps_disponivel(db, tenant):
         raise HTTPException(404, "Consulta de contrato de homologação indisponível.")
     empresa, _, _, contexto = conexao._preparar_contexto(db, tenant)
-    codigo_docs, tipo, corpo = _get(contexto, DOC_PATH)
+    codigo_docs, tipo, corpo = _get(contexto, doc_path())
     codigo_spec = codigo_init = None
     dados = None
     detalhe = ("SEM_RESPOSTA" if codigo_docs is None else
@@ -302,7 +319,7 @@ def consultar_contrato(db, tenant):
         else "DOCUMENTACAO_SEM_OPENAPI"
     )
     return ContratoApiNfse(
-        empresa_id=empresa.id, status=status, codigo_http_docs=codigo_docs,
+        empresa_id=empresa.id, ambiente=ambiente.atual(), status=status, codigo_http_docs=codigo_docs,
         codigo_http_openapi=codigo_spec, codigo_http_inicializador=codigo_init,
         detalhe_documentacao=detalhe, **(dados or {}),
     )

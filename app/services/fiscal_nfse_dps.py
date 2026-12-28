@@ -98,7 +98,7 @@ def _endereco_tomador(toma, tomador, prestador, pendencias):
     _tag(end, "xBairro", tomador.bairro)
 
 
-def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: datetime, *, serie, numero, aplicativo):
+def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: datetime, *, serie, numero, aplicativo, tp_amb="2"):
     """Converte a revisão validada em XML; sem efeitos externos."""
     base = preparacao.preparacao
     rev = preparacao.revisao
@@ -141,7 +141,7 @@ def _montar_dps(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: dateti
     inf = _tag(raiz, "infDPS")
     inf.set("Id", f"DPS{c_loc}2{cnpj}{serie:0>5}{numero:0>15}")
     for campo, value in (
-        ("tpAmb", "2"), ("dhEmi", agora.isoformat(timespec="seconds")),
+        ("tpAmb", tp_amb), ("dhEmi", agora.isoformat(timespec="seconds")),
         ("verAplic", aplicativo), ("serie", serie), ("nDPS", numero),
         ("dCompet", rev.competencia.isoformat()), ("tpEmit", "1"),
         ("finNFSe", "0"), ("cLocEmi", c_loc),
@@ -208,12 +208,13 @@ def montar_dps_ensaio(preparacao: PreparacaoNfse, dados: DpsPreviaInput, agora: 
     return xml, pendencias
 
 
-def montar_dps_local(preparacao, dados, agora, *, serie: int, numero: int):
+def montar_dps_local(preparacao, dados, agora, *, serie: int, numero: int, ambiente=None):
     """DPS local com faixa de aplicativo próprio; ainda sem assinatura ou envio."""
+    from app.services.fiscal_nfse_ambiente import tp_amb
     if not (1 <= serie <= 49999 and 1 <= numero <= 999999999999999):
-        raise ValueError("Sequência de homologação inválida ou esgotada.")
+        raise ValueError("Sequência de DPS inválida ou esgotada.")
     xml, _, impeditivas = _montar_dps(
-        preparacao, dados, agora, serie=str(serie), numero=str(numero), aplicativo="SmartTec-ERP",
+        preparacao, dados, agora, serie=str(serie), numero=str(numero), aplicativo="SmartTec-ERP", tp_amb=tp_amb(ambiente),
     )
     if impeditivas:
         raise ValueError(" ".join(impeditivas))

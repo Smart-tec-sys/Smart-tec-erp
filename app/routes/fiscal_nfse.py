@@ -18,6 +18,8 @@ from app.services.fiscal_nfse_dps import validar_dps_venda
 from app.services import fiscal_servicos_nfse, fiscal_parametros_nfse, fiscal_nfse_controle, fiscal_nfse_conexao
 from app.services import fiscal_nfse_contrato, fiscal_nfse_emissao
 from app.schemas.fiscal_nfse import EmissaoNfseHomolog, EmissaoNfseHomologInput
+from app.schemas.fiscal_nfse import NumeracaoDpsProducaoInput, DpsLocalProducaoInput, EmissaoNfseProducaoInput
+from app.services import fiscal_nfse_ambiente as ambiente
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
@@ -31,9 +33,14 @@ Venda = Annotated[int, Path(gt=0)]
 def _consultar(db, pedido_id, tenant, revisao=None):
     try:
         preparacao = preparar_nfse(db, pedido_id, tenant, revisao)
+        preparacao.ambiente = ambiente.atual()
         if fiscal_nfse_controle.disponivel(db):
-            preparacao.controle_homologacao = True
-            preparacao.envio_teste_disponivel = fiscal_nfse_emissao.disponivel(db, tenant)
+            producao = ambiente.atual() == "PRODUCAO"
+            preparacao.controle_homologacao = not producao
+            preparacao.controle_producao = producao
+            envio = fiscal_nfse_emissao.disponivel(db, tenant)
+            preparacao.envio_teste_disponivel = envio and not producao
+            preparacao.emissao_habilitada = envio and producao
             preparacao.dps_local = fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id)
             preparacao.pode_reservar_dps_local = fiscal_nfse_controle.pode_reservar(db, tenant) and preparacao.dps_local is None
         return preparacao
@@ -127,7 +134,12 @@ def previa_dps(pedido_id: Venda, dados: DpsPreviaInput, db: Db, tenant: Tenant):
 def consultar_parametros_nfse(db: Db, tenant: Tenant):
     def acao():
         params = fiscal_parametros_nfse.ler_parametros(db, tenant)
-        params.controle_homologacao = fiscal_nfse_controle.controle(db, tenant)
+        controle = fiscal_nfse_controle.controle(db, tenant)
+        if ambiente.atual() == "PRODUCAO":
+            params.controle_producao = controle
+        else:
+            params.controle_homologacao = controle
+        params.emissao_habilitada = controle.emissao_habilitada
         return params
     return _cadastro(db, acao)
 
@@ -136,7 +148,12 @@ def consultar_parametros_nfse(db: Db, tenant: Tenant):
 def salvar_parametros_nfse(dados: ParametrosNfsePeriodoInput, db: Db, tenant: Tenant):
     def acao():
         params = fiscal_parametros_nfse.salvar_parametros(db, tenant, dados)
-        params.controle_homologacao = fiscal_nfse_controle.controle(db, tenant)
+        controle = fiscal_nfse_controle.controle(db, tenant)
+        if ambiente.atual() == "PRODUCAO":
+            params.controle_producao = controle
+        else:
+            params.controle_homologacao = controle
+        params.emissao_habilitada = controle.emissao_habilitada
         return params
     return _cadastro(db, acao)
 
@@ -164,21 +181,25 @@ def _controle_local(db, acao):
 
 @router.get("/nfse/controle-homologacao", response_model=ControleNfse)
 def consultar_controle_nfse(db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_controle.controle(db, tenant))
 
 
 @router.put("/nfse/numeracao-homologacao", response_model=ControleNfse)
 def configurar_numeracao_nfse(dados: NumeracaoDpsInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_controle.configurar_numeracao(db, tenant, dados))
 
 
 @router.post("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal)
 def reservar_dps_local(pedido_id: Venda, dados: DpsLocalInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_controle.reservar(db, tenant, pedido_id, dados))
 
 
 @router.get("/vendas/{pedido_id}/nfse/dps-local", response_model=DpsLocal | None)
 def consultar_dps_local(pedido_id: Venda, db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id))
 
 
@@ -222,9 +243,153 @@ def consultar_aliquota_nfse(servico_id: Venda, dados: ConsultaAliquotaNfseInput,
 
 @router.get("/vendas/{pedido_id}/nfse/emissao-homologacao", response_model=EmissaoNfseHomolog)
 def consultar_emissao_homologacao(pedido_id: Venda, db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_emissao.status(db, tenant, pedido_id))
 
 
 @router.post("/vendas/{pedido_id}/nfse/emissao-homologacao", response_model=EmissaoNfseHomolog)
 def processar_emissao_homologacao(pedido_id: Venda, dados: EmissaoNfseHomologInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("HOMOLOGACAO")
     return _controle_local(db, lambda: fiscal_nfse_emissao.processar(db, tenant, pedido_id, dados))
+
+
+
+def _exigir_ambiente(nome):
+    try:
+        ativo = ambiente.atual()
+    except ValueError as exc:
+        raise HTTPException(409, "Configuração do ambiente da NFS-e inválida.") from exc
+    if ativo != nome:
+        raise HTTPException(404, "Operação indisponível neste ambiente da NFS-e.")
+
+
+@router.get("/nfse/controle-producao", response_model=ControleNfse)
+def consultar_controle_producao(db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_controle.controle(db, tenant))
+
+
+@router.put("/nfse/numeracao-producao", response_model=ControleNfse)
+def configurar_numeracao_producao(dados: NumeracaoDpsProducaoInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_controle.configurar_numeracao(db, tenant, dados))
+
+
+@router.get("/vendas/{pedido_id}/nfse/dps-local-producao", response_model=DpsLocal | None)
+def consultar_dps_local_producao(pedido_id: Venda, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_controle.consultar_venda(db, tenant, pedido_id))
+
+
+@router.post("/vendas/{pedido_id}/nfse/dps-local-producao", response_model=DpsLocal)
+def reservar_dps_local_producao(pedido_id: Venda, dados: DpsLocalProducaoInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_controle.reservar(db, tenant, pedido_id, dados))
+
+
+@router.get("/vendas/{pedido_id}/nfse/emissao-producao", response_model=EmissaoNfseHomolog)
+def consultar_emissao_producao(pedido_id: Venda, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_emissao.status(db, tenant, pedido_id))
+
+
+@router.post("/vendas/{pedido_id}/nfse/emissao-producao", response_model=EmissaoNfseHomolog)
+def processar_emissao_producao(pedido_id: Venda, dados: EmissaoNfseProducaoInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_emissao.processar(db, tenant, pedido_id, dados))
+
+
+@router.post("/nfse/diagnostico-contrato-producao", response_model=ContratoApiNfse)
+def diagnosticar_contrato_producao(dados: ContratoApiNfseInput, db: Db, tenant: Tenant):
+    _exigir_ambiente("PRODUCAO")
+    return _controle_local(db, lambda: fiscal_nfse_contrato.consultar_contrato_ambiente(db, tenant))
+
+
+
+def _xml_nfse_validado(pedido_id: Venda, db: Db, tenant: Tenant):
+    from fastapi.responses import Response
+    from hashlib import sha256
+    from app.models.fiscal_nfse_tentativa import ResultadoNfseDB
+    from app.services import fiscal_nfse_tentativas as tentativas
+
+    def acao():
+        resumo = fiscal_nfse_emissao.status(db, tenant, pedido_id)
+
+        if (
+            resumo.assinatura_retorno != "VALIDADA"
+            or not resumo.numero_nfse
+            or not resumo.xml_retorno_preservado
+        ):
+            raise ValueError(
+                "Autoriza??o oficial da NFS-e ainda n?o confirmada."
+            )
+
+        filtro = tentativas._filtro(tenant.empresa_id, pedido_id)
+        resultado = db.query(ResultadoNfseDB).filter_by(
+            **filtro
+        ).one_or_none()
+
+        if resultado is None or not resultado.xml_retorno:
+            raise LookupError("XML da NFS-e indispon?vel.")
+
+        xml = bytes(resultado.xml_retorno)
+
+        if sha256(xml).hexdigest() != resultado.xml_sha256:
+            raise ValueError("Integridade do XML inv?lida.")
+
+        nome = (
+            f"nfse-{resumo.numero_nfse}-"
+            f"{resumo.ambiente.lower()}.xml"
+        )
+
+        return Response(
+            content=xml,
+            media_type="application/xml",
+            headers={
+                "Content-Disposition":
+                    f'attachment; filename="{nome}"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    return _controle_local(db, acao)
+
+
+@router.get("/vendas/{pedido_id}/nfse/xml")
+def baixar_xml_nfse(pedido_id: Venda, db: Db, tenant: Tenant):
+    return _xml_nfse_validado(pedido_id, db, tenant)
+
+
+@router.get("/vendas/{pedido_id}/nfse/pdf")
+def baixar_pdf_nfse(pedido_id: Venda, db: Db, tenant: Tenant):
+    from fastapi.responses import Response
+    from brazilfiscalreport.danfse import Danfse
+
+    xml = _xml_nfse_validado(pedido_id, db, tenant)
+
+    try:
+        pdf = bytes(Danfse(xml=xml.body.decode("utf-8")).output())
+
+        if not pdf.startswith(b"%PDF-"):
+            raise ValueError("PDF invalido.")
+
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Nao foi possivel gerar o DANFSe."
+        ) from None
+
+    nome = xml.headers["content-disposition"].replace(
+        ".xml", ".pdf"
+    )
+
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": nome,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

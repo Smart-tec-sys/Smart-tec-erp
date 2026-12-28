@@ -25,7 +25,7 @@ from app.services.fiscal_nfse_retorno_assinatura import (
     _ds, _filhos, _algoritmo, ENVELOPED, MAX_CERT,
 )
 from app.services.fiscal_nfse_retorno_xml import (
-    MAX_NFSE, _ler, conferir_retorno_nfse_homologacao,
+    MAX_NFSE, _ler, conferir_retorno_nfse_xml,
 )
 from app.services.fiscal_nfse_xml import NS
 
@@ -103,9 +103,9 @@ def _cadeia(cert):
         raise ValueError("Cadeia de assinatura inesperada.")
 
 
-def _criptografia(xml, *, dps_original, chave_acesso, id_dps):
-    if not conferir_retorno_nfse_homologacao(
-            xml, dps_original=dps_original, chave_acesso=chave_acesso, id_dps=id_dps):
+def _criptografia(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGACAO"):
+    if not conferir_retorno_nfse_xml(
+            xml, dps_original=dps_original, chave_acesso=chave_acesso, id_dps=id_dps, ambiente=ambiente):
         raise ValueError("Retorno não correlacionado.")
     raiz = _ler(xml, MAX_NFSE)
     inf = raiz.find(f"{{{NS}}}infNFSe")
@@ -147,11 +147,19 @@ def _criptografia(xml, *, dps_original, chave_acesso, id_dps):
     return cert, numero
 
 
-def verificar_retorno_oficial(xml, *, dps_original, chave_acesso, id_dps):
-    """Status informativo de homologação; jamais libera produção ou reenvio."""
+def verificar_retorno_oficial(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGACAO"):
+    """Status informativo; jamais libera produção ou reenvio.
+
+    A identidade fixada acima só foi comprovada na produção restrita. Enquanto
+    o contrato/identidade do assinante de produção não estiverem comprovados,
+    nenhum certificado (inclusive o de homologação) recebe confiança em produção.
+    As verificações de assinatura, cadeia e revogação aprovadas permanecem intactas.
+    """
+    if ambiente != "HOMOLOGACAO":
+        return NAO_CONFIRMADA, None
     try:
         cert, numero = _criptografia(xml, dps_original=dps_original,
-                                    chave_acesso=chave_acesso, id_dps=id_dps)
+                                    chave_acesso=chave_acesso, id_dps=id_dps, ambiente=ambiente)
     except (ValueError, TypeError, RuntimeError, AttributeError, OverflowError,
             etree.LxmlError, InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound):
         return NAO_CONFIRMADA, None

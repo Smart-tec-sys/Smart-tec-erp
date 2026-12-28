@@ -1,4 +1,4 @@
-"""Gate estrutural da NFS-e nacional 1.02, exclusivamente homologação.
+"""Gate estrutural da NFS-e nacional 1.02, com correlação explícita do ambiente.
 
 Recebe XML já descompactado e a DPS ORIGINAL da reserva imutável. Não depende
 de envelope HTTP ainda não confirmado, não verifica assinatura criptográfica
@@ -12,6 +12,7 @@ import re
 from lxml import etree
 
 from app.services.fiscal_nfse_xml import NS, DS, carregar_schema, conteudo
+from app.services.fiscal_nfse_ambiente import tp_amb
 
 MAX_NFSE = 256 * 1024
 MAX_DPS = 64 * 1024
@@ -81,19 +82,20 @@ def _perfil_xsd_nfse(raiz, *, permitir_cep):
     return XSD_CEP_EMITENTE if _schema_nfse().validate(copia) else None
 
 
-def _conferir(xml, *, dps_original, chave_acesso, id_dps, permitir_cep):
+def _conferir(xml, *, dps_original, chave_acesso, id_dps, permitir_cep, ambiente="HOMOLOGACAO"):
     """Perfil estrutural ou None. Nao comprova autenticidade/autoriza nota."""
     if (not isinstance(chave_acesso, str) or not CHAVE.fullmatch(chave_acesso)
             or not isinstance(id_dps, str) or not ID_DPS.fullmatch(id_dps)):
         return None
     try:
+        esperado = tp_amb(ambiente)
         original = _ler(dps_original, MAX_DPS)
         raiz = _ler(xml, MAX_NFSE)
         if (original.tag != _tag("DPS") or original.get("versao") != "1.02"
                 or len(original) != 1 or not _schema_dps().validate(original)
                 or raiz.tag != _tag("NFSe") or raiz.get("versao") != "1.02"):
             return None
-        perfil = _perfil_xsd_nfse(raiz, permitir_cep=permitir_cep)
+        perfil = _perfil_xsd_nfse(raiz, permitir_cep=permitir_cep and ambiente == "HOMOLOGACAO")
         if perfil is None:
             return None
         orig = _unico(original, "infDPS")
@@ -106,7 +108,7 @@ def _conferir(xml, *, dps_original, chave_acesso, id_dps, permitir_cep):
                 return None
         if (orig.get("Id") != id_dps or inf.get("Id") != "NFS" + chave_acesso
                 or dps.get("versao") != "1.02" or dados.get("Id") != id_dps
-                or _unico(orig, "tpAmb").text != "2" or _unico(dados, "tpAmb").text != "2"
+                or _unico(orig, "tpAmb").text != esperado or _unico(dados, "tpAmb").text != esperado
                 or _unico(orig, "tpEmit").text != "1"
                 or _unico(inf, "ambGer").text != "2" or _unico(inf, "tpEmis").text != "1"):
             return None
@@ -130,10 +132,10 @@ def _conferir(xml, *, dps_original, chave_acesso, id_dps, permitir_cep):
         return None
 
 
-def validar_retorno_nfse_xml(xml, *, dps_original, chave_acesso, id_dps):
+def validar_retorno_nfse_xml(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGACAO"):
     """Gate XSD estrito, mantido para todos os chamadores anteriores."""
     return _conferir(xml, dps_original=dps_original, chave_acesso=chave_acesso,
-                     id_dps=id_dps, permitir_cep=False) == XSD_INTEGRAL
+                     id_dps=id_dps, permitir_cep=False, ambiente=ambiente) == XSD_INTEGRAL
 
 
 def conferir_retorno_nfse_homologacao(xml, *, dps_original, chave_acesso, id_dps):
@@ -144,3 +146,9 @@ def conferir_retorno_nfse_homologacao(xml, *, dps_original, chave_acesso, id_dps
     """
     return _conferir(xml, dps_original=dps_original, chave_acesso=chave_acesso,
                      id_dps=id_dps, permitir_cep=True)
+
+
+def conferir_retorno_nfse_xml(xml, *, dps_original, chave_acesso, id_dps, ambiente):
+    """Perfil por ambiente; a exceção de CEP permanece exclusiva da homologação."""
+    return _conferir(xml, dps_original=dps_original, chave_acesso=chave_acesso,
+                     id_dps=id_dps, permitir_cep=ambiente == "HOMOLOGACAO", ambiente=ambiente)
