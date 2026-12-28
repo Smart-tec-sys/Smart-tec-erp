@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Pencil, Plus, Search } from 'lucide-react'
 import { atualizarServico, criarServico, listarServicos, type FaixaAlturaServico, type Servico, type ServicoPayload, type TipoCalculoServico, type UnidadeServico } from '../services/servicos'
+import { FiscalServiceProfile } from '../components/FiscalServiceProfile'
 import { validDecimalText, ZeroNumberInput } from '../components/ZeroNumberInput'
 
 type FaixaForm = { altura_max_cm: string; preco_unitario: string }
@@ -45,6 +46,7 @@ export function ServicosPage() {
   const [form, setForm] = useState<Formulario>(vazio)
   const [editando, setEditando] = useState<number | null>(null)
   const [modal, setModal] = useState(false)
+  const [fiscalService, setFiscalService] = useState<Servico | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [salvando, setSalvando] = useState(false)
   const [erro, setErro] = useState('')
@@ -158,11 +160,13 @@ export function ServicosPage() {
           <td>{Number(servico.preco_venda).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
           <td>{servico.situacao === 'ATIVO' ? 'Ativo' : 'Inativo'}</td>
           <td><button type="button" className="secondary-button" onClick={() => abrirEdicao(servico)} aria-label={`Editar ${servico.descricao}`}><Pencil size={14}/> Editar</button>{' '}
+            <button type="button" className="secondary-button" onClick={() => setFiscalService(servico)} aria-label={`Dados fiscais de ${servico.descricao}`}>NFS-e</button>{' '}
             <button type="button" className="secondary-button" onClick={() => void alternarSituacao(servico)}>{servico.situacao === 'ATIVO' ? 'Inativar' : 'Ativar'}</button></td>
         </tr>)}</tbody>
       </table>
     </div>}
     </div>
+    {fiscalService && <FiscalServiceProfile key={`${fiscalService.empresa_id}:${fiscalService.id}`} service={fiscalService} close={() => setFiscalService(null)} />}
     {modal && <div className="modal-overlay" onClick={() => setModal(false)}>
       <div className="modal-container" role="dialog" aria-modal="true" aria-label={editando == null ? 'Novo serviço' : 'Editar serviço'} onClick={event => event.stopPropagation()}>
         <div className="modal-header"><h2>{editando == null ? 'Novo serviço' : 'Editar serviço'}</h2><button type="button" className="modal-close" onClick={() => setModal(false)}>×</button></div>

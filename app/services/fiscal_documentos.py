@@ -237,7 +237,23 @@ def resumo(row):
             "pendencias_preparacao": row.snapshot["venda"]["pendencias"]}
 
 
-def _exigir_validacao_producao(tenant, row, xml):
+def modo_aprovacao_documento():
+    """Piloto opt-in: sem a flag, preserva a autorização por hash do servidor."""
+    return os.getenv("SMARTTEC_FISCAL_PRODUCAO_APROVACAO_DOCUMENTO") == "1"
+
+
+def _ultimo_evento_aprovacao(db, row, acao):
+    if db is None:
+        raise ValueError("Aprovação por documento exige contexto fiscal auditável.")
+    evento = db.query(EventoFiscalDB).filter_by(
+        empresa_id=row.empresa_id, documento_id=row.id, acao=acao,
+    ).order_by(EventoFiscalDB.id.desc()).first()
+    if evento is None or not isinstance(evento.detalhes, dict):
+        raise ValueError("Aprovação fiscal por documento ainda não registrada.")
+    return evento.detalhes
+
+
+def _exigir_validacao_producao(tenant, row, xml, *, db=None):
     # Habilitacao explicita, restrita ao XML revisado e ao cofre da empresa.
     # Este controle nao habilita nenhuma operacao de rede SEFAZ.
     from app.tenant.context import TenantOrigin
@@ -251,9 +267,32 @@ def _exigir_validacao_producao(tenant, row, xml):
             or os.getenv("SMARTTEC_FISCAL_A1_PRODUCAO_EMPRESA_ID") != str(row.empresa_id)
             or not lambda_configurado(row.empresa_id)):
         raise ValueError("Validação/assinatura em produção permanece bloqueada.")
-    aprovado = os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "")
-    if not xml or not re.fullmatch(r"[a-f0-9]{64}", aprovado) or hashlib.sha256(xml).hexdigest() != aprovado:
+    if modo_aprovacao_documento():
+        # Antes da reserva, somente o último rascunho do servidor é válido.
+        # Depois, a revisão persistida é a autorização.
+        acao = ("RASCUNHO_PRODUCAO_GERADO" if row.status == "PREPARADO"
+                else "XML_VALIDADO_NUMERO_RESERVADO")
+        evento = _ultimo_evento_aprovacao(db, row, acao)
+        if evento.get("modo_aprovacao") != "DOCUMENTO":
+            raise ValueError("Aprovação fiscal por documento ainda não registrada.")
+        aprovado = evento.get("xml_sha256", "")
+    else:
+        aprovado = os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_SHA256", "")
+    if not xml or not isinstance(aprovado, str) or not re.fullmatch(r"[a-f0-9]{64}", aprovado) or hashlib.sha256(xml).hexdigest() != aprovado:
         raise ValueError("XML de produção não corresponde ao hash autorizado para revisão.")
+
+
+def exigir_xml_assinado_producao(db, row):
+    if modo_aprovacao_documento():
+        evento = _ultimo_evento_aprovacao(db, row, "XML_ASSINADO")
+        if (evento.get("modo_aprovacao") != "DOCUMENTO" or not row.xml
+                or evento.get("xml_sha256") != hashlib.sha256(bytes(row.xml)).hexdigest()):
+            raise ValueError("Assinatura fiscal não corresponde ao documento revisado.")
+        aprovado = evento.get("xml_assinado_sha256", "")
+    else:
+        aprovado = os.getenv("SMARTTEC_FISCAL_PRODUCAO_XML_ASSINADO_SHA256", "")
+    if not row.xml_assinado or hashlib.sha256(bytes(row.xml_assinado)).hexdigest() != aprovado:
+        raise ValueError("XML assinado de produção não autorizado para envio.")
 
 
 def _exigir_cofre_producao(db, row, est):
@@ -268,7 +307,7 @@ def validar(db, tenant, documento_id, revisao):
     if row.status != "PREPARADO":
         raise ValueError("Somente documento preparado pode receber XML para validação.")
     if row.ambiente == "PRODUCAO":
-        _exigir_validacao_producao(tenant, row, xml)
+        _exigir_validacao_producao(tenant, row, xml, db=db)
     if row.tipo != "NFE":
         raise InfraFiscalIndisponivel("Validação/assinatura NFC-e e NFS-e dependem de adaptadores próprios.")
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
@@ -428,6 +467,8 @@ def validar(db, tenant, documento_id, revisao):
     row.numero, row.chave, row.xml, row.schema_hash, row.status = numero, chave, xml, schema_hash, "VALIDADO"
     auditar(db, tenant, "XML_VALIDADO_NUMERO_RESERVADO", {
         "numero": numero, "schema_hash": schema_hash,
+        "xml_sha256": hashlib.sha256(xml).hexdigest(),
+        "modo_aprovacao": "DOCUMENTO" if row.ambiente == "PRODUCAO" and modo_aprovacao_documento() else "LEGADO",
         "revisao": revisao.model_dump(mode="json", exclude={"xml"}),
     }, row.id)
     db.flush()
@@ -439,7 +480,7 @@ def assinar(db, tenant, documento_id):
     if row.status != "VALIDADO":
         raise ValueError("Assinatura exige documento validado e numerado.")
     if row.ambiente == "PRODUCAO":
-        _exigir_validacao_producao(tenant, row, bytes(row.xml) if row.xml else None)
+        _exigir_validacao_producao(tenant, row, bytes(row.xml) if row.xml else None, db=db)
     est = estabelecimento(db, tenant, row.estabelecimento_id, bloquear=True)
     if est.configuracao != row.snapshot["estabelecimento"]["configuracao"]:
         raise ValueError("Configuração alterada depois da validação.")
@@ -468,7 +509,12 @@ def assinar(db, tenant, documento_id):
     xml = assinador.assinar(row.xml, "NFe" + row.chave)
     validar_xsd(xml, assinado=True)
     row.xml_assinado, row.certificado_fingerprint, row.status = xml, fingerprint, "ASSINADO"
-    auditar(db, tenant, "XML_ASSINADO", {"fingerprint": fingerprint}, row.id)
+    auditar(db, tenant, "XML_ASSINADO", {
+        "fingerprint": fingerprint,
+        "xml_sha256": hashlib.sha256(bytes(row.xml)).hexdigest(),
+        "xml_assinado_sha256": hashlib.sha256(xml).hexdigest(),
+        "modo_aprovacao": "DOCUMENTO" if row.ambiente == "PRODUCAO" and modo_aprovacao_documento() else "LEGADO",
+    }, row.id)
     return resumo(row)
 
 

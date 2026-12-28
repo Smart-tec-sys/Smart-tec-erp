@@ -81,7 +81,7 @@ export function RowActionsMenu({ module, label, onView, onEdit, onDelete, onChan
             const type = child === 'NF-e' ? 'NFE' : child === 'NFS-e' ? 'NFSE' : 'NFCE'
             return <button key={child} type="button" role="menuitem" disabled={!onPrepareFiscal}
               title="Preparar e analisar pendências; não transmite nem autoriza notas."
-              onClick={() => onPrepareFiscal && act(() => onPrepareFiscal(type))}>Preparar {child}</button>
+              onClick={() => onPrepareFiscal && act(() => onPrepareFiscal(type))}>{type === 'NFE' ? child : 'Preparar ' + child}</button>
           }
           if (!isBudget && child !== 'Produção') return unavailable(child)
           const actions: Record<string, { callback?: () => void; reason?: string }> = {

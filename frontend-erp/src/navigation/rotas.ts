@@ -10,6 +10,7 @@ export type AppView =
     | 'finance'
     | 'certificate'
     | 'fiscal'
+    | 'nfse'
     | 'new-budget'
     | 'products'
     | 'cadastro'
@@ -44,6 +45,7 @@ const ROTAS: Record<string, { view: AppView; activePage: string }> = {
     'financeiro': { view: 'finance', activePage: 'Financeiro' },
     'configuracoes/certificado-digital': { view: 'certificate', activePage: 'Fiscal' },
     'fiscal/certificado-digital': { view: 'certificate', activePage: 'Fiscal' },
+    'fiscal/nfse': { view: 'nfse', activePage: 'Fiscal' },
     'fiscal/nfe': { view: 'fiscal', activePage: 'Fiscal' },
     'fiscal': { view: 'fiscal', activePage: 'Fiscal' },
     'contabilidade': { view: 'accounting', activePage: 'Contabilidade' },
@@ -98,6 +100,7 @@ export function hashDaNavegacao(
         case 'finance': return '#/financeiro'
         case 'certificate': return '#/fiscal/certificado-digital'
         case 'fiscal': return '#/fiscal/nfe'
+        case 'nfse': return '#/fiscal/nfse'
         case 'accounting': return '#/contabilidade'
         case 'products': return '#/produtos'
         case 'agenda': return '#/agenda'

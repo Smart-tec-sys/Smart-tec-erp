@@ -12,6 +12,14 @@ from cryptography.hazmat.primitives import hashes
 PASTA = Path(__file__).resolve().parent / "certs"
 
 FONTES = {
+    "Autoridade Certificadora SERPRO v4": (
+        "https://repositorio.serpro.gov.br/lcr/acserprov4.crl",
+        "https://certificados2.serpro.gov.br/lcr/acserprov4.crl",
+    ),
+    "Autoridade Certificadora do SERPRO Final SSL": (
+        "https://repositorio.serpro.gov.br/lcr/acserproacfssl.crl",
+        "https://certificados2.serpro.gov.br/lcr/acserproacfssl.crl",
+    ),
     "Autoridade Certificadora Raiz Brasileira v5": (
         "http://acraiz.icpbrasil.gov.br/LCRacraizv5.crl",
     ),
@@ -74,7 +82,7 @@ def validar_lcr(crl, emissor, agora):
     )
 
 
-def obter_lcr(emissor):
+def obter_lcr(emissor, *, timeout=15, https_raiz=False):
     nome = emissor.subject.get_attributes_for_oid(
         x509.NameOID.COMMON_NAME
     )[0].value
@@ -95,13 +103,17 @@ def obter_lcr(emissor):
 
         opener = build_opener(SemRedirecionamento())
 
-        for url in FONTES[nome]:
+        fontes = FONTES[nome]
+        if https_raiz and nome == "Autoridade Certificadora Raiz Brasileira v5":
+            fontes = ("https://acraiz.icpbrasil.gov.br/LCRacraizv5.crl", *fontes)
+
+        for url in fontes:
             try:
                 req = Request(url, headers={
                     "User-Agent": "SmartTec-Fiscal/1.0"
                 })
 
-                with opener.open(req, timeout=15) as resposta:
+                with opener.open(req, timeout=timeout) as resposta:
                     dados = resposta.read(LIMITE + 1)
 
                 if len(dados) > LIMITE:
