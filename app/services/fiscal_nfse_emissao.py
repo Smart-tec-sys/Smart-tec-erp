@@ -21,7 +21,7 @@ from app.services import fiscal_nfse_transporte as transporte
 from app.services.fiscal_nfse_assinatura import _validar_local, assinar_dps_local, verificar_assinada
 from app.services.fiscal_nfse_dps import NS
 from app.services.fiscal_nfse_retorno_lab import _descompactar
-from app.services.fiscal_nfse_retorno_xml import validar_retorno_nfse_xml
+from app.services.fiscal_nfse_retorno_xml import conferir_retorno_nfse_homologacao
 
 FLAG = "SMARTTEC_NFSE_HOMOLOGACAO_ENVIO"
 
@@ -60,14 +60,24 @@ def _resumo(db, filtro, *, sondagens=None, estado=None):
         raise LookupError("DPS local não encontrada na empresa ativa.")
     tentativa = db.query(TentativaNfseDB).options(defer(TentativaNfseDB.xml_assinado)).filter_by(**filtro).one_or_none()
     resultado = db.query(ResultadoNfseDB).options(defer(ResultadoNfseDB.xml_retorno)).filter_by(**filtro).one_or_none()
+    perfil = None
+    if tentativa is not None and tentativa.status == t.COMPATIVEL:
+        if (resultado is None or not resultado.xml_retorno or not resultado.chave_acesso
+                or sha256(bytes(resultado.xml_retorno)).hexdigest() != resultado.xml_sha256
+                or sha256(bytes(row.xml)).hexdigest() != row.xml_sha256):
+            raise ValueError("Integridade do retorno armazenado inválida.")
+        perfil = conferir_retorno_nfse_homologacao(
+            bytes(resultado.xml_retorno), dps_original=bytes(row.xml),
+            chave_acesso=resultado.chave_acesso, id_dps=row.identificador)
+        if perfil is None:
+            raise ValueError("Integridade do retorno armazenado inválida.")
     return EmissaoNfseHomolog(
         empresa_id=row.empresa_id, pedido_id=row.pedido_id, serie=row.serie, numero=str(row.numero),
         status=estado or (tentativa.status if tentativa is not None else "PREPARADA_LOCAL"),
         tentativas_envio=tentativa.tentativas_envio if tentativa is not None else 0,
         codigo_http=tentativa.codigo_http if tentativa is not None else None,
         codigos_erro=resultado.codigos_erro.split(",") if resultado is not None and resultado.codigos_erro else [],
-        xml_retorno_preservado=bool(resultado is not None and resultado.xml_sha256 and resultado.chave_acesso
-                                    and tentativa is not None and tentativa.status == t.COMPATIVEL),
+        xml_retorno_preservado=perfil is not None, validacao_retorno=perfil,
         sondagens=sondagens or [])
 
 
@@ -97,7 +107,7 @@ def _classificar(resposta, original, ident, *, consulta=False, chave_esperada=No
             return t.CONSULTA, None, None, []
         try:
             xml = _descompactar(obj.get("nfseXmlGZipB64"))
-            if validar_retorno_nfse_xml(xml, dps_original=original, chave_acesso=chave, id_dps=ident):
+            if conferir_retorno_nfse_homologacao(xml, dps_original=original, chave_acesso=chave, id_dps=ident):
                 return t.COMPATIVEL, chave, xml, []
         except Exception:
             pass
@@ -166,7 +176,7 @@ def processar(db, tenant, pedido_id, dados):
             t._verificar_registro(row, tentativa)
             if tentativa.status == t.COMPATIVEL:
                 if (not resultado.xml_retorno or sha256(bytes(resultado.xml_retorno)).hexdigest() != resultado.xml_sha256
-                        or not validar_retorno_nfse_xml(bytes(resultado.xml_retorno), dps_original=original,
+                        or not conferir_retorno_nfse_homologacao(bytes(resultado.xml_retorno), dps_original=original,
                                                        chave_acesso=resultado.chave_acesso, id_dps=ident)):
                     raise ValueError("Integridade do retorno armazenado inválida.")
                 resumo = _resumo(db, filtro)

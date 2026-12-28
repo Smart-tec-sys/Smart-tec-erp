@@ -561,6 +561,7 @@ export type NfseEmissionStatus = {
   status: 'PREPARADA_LOCAL' | 'ASSINADA_LOCAL' | 'ENVIO_INICIADO' | 'CONSULTA_NECESSARIA'
     | 'REJEICAO_INFORMADA' | 'RETORNO_COMPATIVEL' | 'ROTA_PENDENTE' | 'CONSULTA_PREVIA_PENDENTE'
   codigo_http: number | null; codigos_erro: string[]; xml_retorno_preservado: boolean
+  validacao_retorno?: 'XSD_INTEGRAL' | 'XSD_CEP_EMITENTE_SEM_ZERO' | null
   sondagens: { base: string; codigo_http: number | null }[]
 }
 export async function nfseHomologEmission(record: NfseLocalDps, action?: 'ENVIAR' | 'CONSULTAR') {
@@ -575,7 +576,9 @@ export async function nfseHomologEmission(record: NfseLocalDps, action?: 'ENVIAR
       !(result.tentativas_envio === 0 && semEnvio.includes(result.status) ||
         result.tentativas_envio === 1 && comEnvio.includes(result.status)) ||
       !Array.isArray(result.codigos_erro) || !result.codigos_erro.every(c => typeof c === 'string' && /^E[0-9]{3,5}$/.test(c)) ||
-      !Array.isArray(result.sondagens) || typeof result.xml_retorno_preservado !== 'boolean')
+      !Array.isArray(result.sondagens) || typeof result.xml_retorno_preservado !== 'boolean' ||
+      (result.validacao_retorno != null && !['XSD_INTEGRAL', 'XSD_CEP_EMITENTE_SEM_ZERO'].includes(result.validacao_retorno)) ||
+      (result.validacao_retorno != null && !result.xml_retorno_preservado))
     throw new Error('Resposta de homologação incompatível. Consulte a situação antes de qualquer ação.')
   return result
 }

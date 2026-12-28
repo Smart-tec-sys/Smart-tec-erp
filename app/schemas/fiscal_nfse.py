@@ -375,5 +375,6 @@ class EmissaoNfseHomolog(DadosFiscais):
     codigo_http: int | None = None
     codigos_erro: list[str] = Field(default_factory=list)
     xml_retorno_preservado: bool = False
+    validacao_retorno: Literal["XSD_INTEGRAL", "XSD_CEP_EMITENTE_SEM_ZERO"] | None = None
     sondagens: list[SondagemEmissaoNfse] = Field(default_factory=list)
     autorizado: Literal[False] = False

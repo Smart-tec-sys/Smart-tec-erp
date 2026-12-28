@@ -7,7 +7,7 @@ const messages: Record<NfseEmissionStatus['status'], string> = {
   ENVIO_INICIADO: 'Tentativa registrada. Consulte o retorno; não reenvie.',
   CONSULTA_NECESSARIA: 'Resultado inconclusivo. Consulte o retorno; não reenvie.',
   REJEICAO_INFORMADA: 'Rejeição informada pela API de teste. Nenhum reenvio permitido.',
-  RETORNO_COMPATIVEL: 'XML de retorno recebido, estrutura e DPS conferidas. Assinatura oficial do retorno pendente de validação.',
+  RETORNO_COMPATIVEL: 'XML de retorno recebido e DPS correlacionada. Assinatura oficial do retorno pendente de validação.',
   ROTA_PENDENTE: 'Rota de transmissão não confirmada. Nenhuma DPS enviada.',
   CONSULTA_PREVIA_PENDENTE: 'Consulta prévia inconclusiva ou possível documento existente. Nenhuma DPS enviada.',
 }
@@ -48,7 +48,10 @@ export function NfseHomologEmission({ record }: { record: NfseLocalDps }) {
     {status?.codigo_http != null && <small>HTTP {status.codigo_http}</small>}
     {!!status?.codigos_erro.length && <small>Códigos: {status.codigos_erro.join(', ')}</small>}
     {!!status?.sondagens.length && <small>{status.sondagens.map(s => s.base + ': ' + (s.codigo_http ?? 'sem resposta')).join(' · ')}</small>}
-    {status?.xml_retorno_preservado && <small>XML de retorno preservado na homologação.</small>}
+    {status?.xml_retorno_preservado && <small>XML de retorno original preservado na homologação.</small>}
+    {status?.validacao_retorno === 'XSD_INTEGRAL' && <small>Estrutura XML conferida no XSD oficial.</small>}
+    {status?.validacao_retorno === 'XSD_CEP_EMITENTE_SEM_ZERO' &&
+      <small>O retorno oficial contém CEP do emitente sem o zero inicial. XSD conferido em cópia normalizada; XML original assinado preservado sem alterações.</small>}
     {error && <p role="alert" className="api-message error">{error}</p>}
     {podeEnviar ? <button type="button" className="fiscal-v1-save" disabled={busy} onClick={() => void run('ENVIAR')}>Enviar NFS-e de teste</button>
       : status?.tentativas_envio === 1 && status.status !== 'RETORNO_COMPATIVEL' ?

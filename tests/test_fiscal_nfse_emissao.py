@@ -10,7 +10,7 @@ from lxml import etree
 from sqlalchemy.orm import Session
 
 from test_fiscal_nfse_tentativas import reservada, fiscal, a1, _row, _tent
-from test_fiscal_nfse_retorno_xml import DPS, CHAVE, ID, nfse
+from test_fiscal_nfse_retorno_xml import DPS, CHAVE, ID, nfse, tag
 from app.database import Base
 from app.models.fiscal_nfse_tentativa import ResultadoNfseDB, TentativaNfseDB
 from app.schemas.fiscal_nfse import EmissaoNfseHomologInput
@@ -110,3 +110,28 @@ def test_flag_desligada_nao_faz_io(emissao, monkeypatch):
     with pytest.raises(ValueError, match="não habilitado"):
         executar(db, tenant)
     assert not sondar.called and not consultar.called and not enviar.called
+
+
+def test_conciliacao_cep_oficial_sem_reenvio_preserva_bytes(emissao, monkeypatch):
+    db, tenant, sondar, consultar, enviar = emissao
+    assert executar(db, tenant).status == t.CONSULTA
+    row = _row(db)
+    raiz = nfse(bytes(row.xml))
+    inf = raiz.find(tag("infNFSe"))
+    emit = inf.find(tag("emit"))
+    emit.find(tag("CNPJ")).text = row.cnpj
+    end = emit.find(tag("enderNac"))
+    end.find(tag("cMun")).text = row.municipio
+    end.find(tag("CEP")).text = "1234567"
+    xml = etree.tostring(raiz)
+    consultar.return_value = tr.RespostaLeitura(200, {"chaveAcesso": CHAVE})
+    consulta_nfse = Mock(return_value=tr.RespostaLeitura(
+        200, {"chaveAcesso": CHAVE, "nfseXmlGZipB64": base64.b64encode(gzip.compress(xml)).decode("ascii")}))
+    monkeypatch.setattr(tr, "consultar_nfse", consulta_nfse)
+    r = executar(db, tenant, "CONSULTAR")
+    assert r.status == t.COMPATIVEL
+    assert r.validacao_retorno == "XSD_CEP_EMITENTE_SEM_ZERO"
+    assert r.xml_retorno_preservado and r.autorizado is False and r.tentativas_envio == 1
+    assert bytes(db.query(ResultadoNfseDB).one().xml_retorno) == xml
+    assert executar(db, tenant, "CONSULTAR").validacao_retorno == r.validacao_retorno
+    assert enviar.call_count == 1 and consulta_nfse.call_count == 1 and sondar.call_count == 1

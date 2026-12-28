@@ -79,6 +79,39 @@ class TestRetornoNfseXml(TestCase):
     def test_dps_assinada_embutida_estrutura_sem_autorizacao(self):
         self.assertTrue(self.validar(nfse(assinatura_dps=True)))
 
+    def test_homologacao_cep_emitente_sem_zero_preserva_xml(self):
+        raiz = nfse()
+        cep = raiz.find(f"{tag('infNFSe')}/{tag('emit')}/{tag('enderNac')}/{tag('CEP')}")
+        cep.text = "1234567"
+        xml = etree.tostring(raiz)
+        args = dict(dps_original=DPS, chave_acesso=CHAVE, id_dps=ID)
+        self.assertFalse(retorno.validar_retorno_nfse_xml(xml, **args))
+        self.assertEqual(retorno.conferir_retorno_nfse_homologacao(xml, **args),
+                         retorno.XSD_CEP_EMITENTE)
+        self.assertEqual(etree.tostring(raiz), xml)
+        self.assertEqual(cep.text, "1234567")
+
+    def test_excecao_cep_nao_relaxa_identidade_schema_ou_dps(self):
+        args = dict(dps_original=DPS, chave_acesso=CHAVE, id_dps=ID)
+        campos = (
+            (("emit", "enderNac", "CEP"), "123456"),
+            (("emit", "enderNac", "cMun"), "3304557"),
+            (("emit", "CNPJ"), "11111111111111"),
+            (("nNFSe",), None),
+            (("DPS", "infDPS", "valores", "vServPrest", "vServ"), "2.00"),
+        )
+        for caminho, valor in campos:
+            with self.subTest(campo=caminho):
+                raiz = nfse()
+                inf = raiz.find(tag("infNFSe"))
+                inf.find(f"{tag('emit')}/{tag('enderNac')}/{tag('CEP')}").text = "1234567"
+                no = inf.find("/".join(tag(campo) for campo in caminho))
+                if valor is None:
+                    no.getparent().remove(no)
+                else:
+                    no.text = valor
+                self.assertIsNone(retorno.conferir_retorno_nfse_homologacao(etree.tostring(raiz), **args))
+
     def test_envelope_minimo_laboratorio_nao_e_nfse_integral(self):
         raiz = etree.Element(tag("NFSe"), nsmap={None: NS}, versao="1.02")
         etree.SubElement(raiz, tag("infNFSe"), Id="NFS" + CHAVE).append(etree.fromstring(DPS))
