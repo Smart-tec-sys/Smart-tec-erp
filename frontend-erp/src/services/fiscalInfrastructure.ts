@@ -54,6 +54,41 @@ export async function prepareCentralFiscalEstablishment(): Promise<FiscalCentral
   return result
 }
 
+// Reusa o cadastro fiscal existente; nunca usa dados de outra empresa.
+export async function getFiscalProductProfile(productId: number, empresaEsperada: string) {
+  const { id, headers } = await company()
+  if (id !== empresaEsperada || !Number.isSafeInteger(productId) || productId <= 0) {
+    throw new Error('Produto ou empresa ativa incompatíveis com a revisão fiscal.')
+  }
+  const result = await request<{ empresa_id: number; produto_id: number; configurado: boolean; dados: import('./fiscalGuidedReview').FiscalProductProfile }>(
+    `/fiscal/cadastros/produtos/${productId}`, { method: 'GET', headers },
+  )
+  await sameCompany(id)
+  if (String(result.empresa_id) !== id || result.produto_id !== productId || !result.configurado) {
+    throw new Error('Classificação fiscal do produto não configurada.')
+  }
+  return result.dados
+}
+
+export type FiscalConferenceData = {
+  empresa_id: number; pedido_id: number; documento_id: number; referencia_preparacao: string
+  emitente: { nome: string; documento: string; cidade: string | null; uf: string | null }
+  destinatario: { nome: string | null; documento: string | null; logradouro: string | null; numero: string | null;
+    bairro: string | null; cidade: string | null; estado: string | null; cep: string | null } | null
+  municipio: string | null
+  pagamento: { formas: string[]; condicao: '0' | '1' | null; tipo: '01' | '03' | '20' | null }
+  produtos: Record<number, { perfil: import('./fiscalGuidedReview').FiscalProductProfile; codigo_barras: string | null }>
+}
+
+export async function getFiscalConferenceData(documentId: number, companyId: string, saleId: number, reference: string) {
+  const data = await call<FiscalConferenceData>(`/documentos/${documentId}/dados-conferencia`, 'GET', undefined, companyId)
+  if (String(data.empresa_id) !== companyId || data.documento_id !== documentId ||
+      data.pedido_id !== saleId || data.referencia_preparacao !== reference) {
+    throw new Error('Dados de conferência incompatíveis com a venda e documento ativos.')
+  }
+  return data
+}
+
 export const listFiscalEstablishments = () => call<FiscalEstablishment[]>('/estabelecimentos')
 export const createFiscalEstablishment = (cnpj: string, nome: string, configuracao: Record<string, unknown>) =>
   call<FiscalEstablishment>('/estabelecimentos', 'POST', { cnpj, nome, configuracao })
@@ -91,6 +126,16 @@ export type FiscalDocumentSummary = {
   reemitido_de_documento_id: number | null
   pendencias: { codigo: string; campo: string; mensagem: string }[]
   pendencias_preparacao: { codigo: string; campo: string; mensagem: string }[]
+}
+
+export async function getExistingSaleNfe(pedidoId: number, establishmentId: number, companyId: string) {
+  const data = await call<{ documento: FiscalDocumentSummary; total_fiscal: string | null } | null>(
+    `/vendas/${pedidoId}/nota-existente?estabelecimento_id=${establishmentId}`, 'GET', undefined, companyId)
+  if (data && (String(data.documento.empresa_id) !== companyId || data.documento.pedido_id !== pedidoId ||
+      data.documento.estabelecimento_id !== establishmentId || data.documento.tipo !== 'NFE' || data.documento.numero === null)) {
+    throw new Error('Nota existente incompatível com a venda selecionada.')
+  }
+  return data
 }
 
 export async function saveFiscalDraft(
@@ -169,15 +214,20 @@ export const emitFiscalHomologation = (id: number, empresaEsperada: string) =>
 export const consultFiscalHomologation = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-homologacao`, 'POST', undefined, empresaEsperada)
 
-export const emitFiscalProduction = (id: number, empresaEsperada: string) =>
-  call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', undefined, empresaEsperada)
+export const emitFiscalProduction = (id: number, empresaEsperada: string, xmlAssinadoSha256: string) => {
+  if (!/^[a-f0-9]{64}$/.test(xmlAssinadoSha256)) throw new Error('Confira o XML assinado antes da transmissão.')
+  return call<FiscalEmission>(`/documentos/${id}/emitir-producao`, 'POST', {
+    autorizo_transmissao: true, xml_assinado_sha256: xmlAssinadoSha256,
+  }, empresaEsperada)
+}
 export const consultFiscalProduction = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/consultar-producao`, 'POST', undefined, empresaEsperada)
 
 export const recoverFiscalHomologation217 = (id: number, empresaEsperada: string) =>
   call<FiscalEmission>(`/documentos/${id}/recuperar-217-homologacao`, 'POST', undefined, empresaEsperada)
 
-async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe') {
+type FiscalFileIdentification = { numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO' }
+async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xml-autorizado' | 'danfe', nota?: FiscalFileIdentification) {
   const { headers, id: empresa } = await company()
   if (empresa !== empresaEsperada) throw new Error('A empresa ativa mudou. Reabra a emissão.')
   const response = await fetch(`${apiConfig.baseUrl}/fiscal/infra/documentos/${id}/${tipo}`, {
@@ -190,15 +240,16 @@ async function downloadFiscalFile(id: number, empresaEsperada: string, tipo: 'xm
   try {
     const link = window.document.createElement('a')
     link.href = url
-    link.download = tipo === 'danfe' ? `danfe-${id}.pdf` : `nfe-${id}-autorizada.xml`
+    const identificacao = nota ? `${nota.numero}-serie-${nota.serie}-${nota.ambiente.toLowerCase()}` : String(id)
+    link.download = tipo === 'danfe' ? `danfe-${identificacao}.pdf` : `nfe-${identificacao}-autorizada.xml`
     link.click()
   } finally { URL.revokeObjectURL(url) }
 }
 
-export const downloadFiscalAuthorizedXml = (id: number, empresaEsperada: string) =>
-  downloadFiscalFile(id, empresaEsperada, 'xml-autorizado')
-export const downloadFiscalDanfe = (id: number, empresaEsperada: string) =>
-  downloadFiscalFile(id, empresaEsperada, 'danfe')
+export const downloadFiscalAuthorizedXml = (id: number, empresaEsperada: string, nota?: FiscalFileIdentification) =>
+  downloadFiscalFile(id, empresaEsperada, 'xml-autorizado', nota)
+export const downloadFiscalDanfe = (id: number, empresaEsperada: string, nota?: FiscalFileIdentification) =>
+  downloadFiscalFile(id, empresaEsperada, 'danfe', nota)
 
 export async function uploadFiscalCertificate(establishmentId: number, file: File, password: string) {
   const { headers, id } = await company()
@@ -235,3 +286,26 @@ export const searchOfficialNcm = (
   }),
   'GET', undefined, empresaEsperada
 )
+
+
+export type FiscalCentralFilters = { busca: string; ambiente: '' | 'HOMOLOGACAO' | 'PRODUCAO'; inicio: string; fim: string }
+export type FiscalCentralNote = {
+  id: number; empresa_id: number; numero: number; serie: number; ambiente: 'HOMOLOGACAO' | 'PRODUCAO';
+  pedido_id: number; numero_venda: string | null; cliente: string | null; total_fiscal: string | null;
+  data_registro: string; situacao: FiscalDocumentSummary['status'] | 'INCONCLUSIVO';
+  chave: string | null; protocolo: string | null; codigo_sefaz: string | null; motivo_sefaz: string | null;
+  arquivos_disponiveis: boolean;
+}
+export type FiscalCentralResult = { empresa_id: number; pagina: number; limite: number; total: number; itens: FiscalCentralNote[] }
+
+export async function listFiscalNotes(filters: FiscalCentralFilters, page: number, companyId: string) {
+  const params = new URLSearchParams({ pagina: String(page), limite: '25' })
+  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim())
+  const result = await call<FiscalCentralResult>(`/documentos?${params}`, 'GET', undefined, companyId)
+  if (String(result.empresa_id) !== companyId || result.pagina !== page || result.itens.some(note =>
+    String(note.empresa_id) !== companyId || !Number.isSafeInteger(note.id) || note.id <= 0 ||
+    !['HOMOLOGACAO', 'PRODUCAO'].includes(note.ambiente) || (filters.ambiente && note.ambiente !== filters.ambiente))) {
+    throw new Error('Lista fiscal incompatível com a empresa ou ambiente selecionado.')
+  }
+  return result
+}

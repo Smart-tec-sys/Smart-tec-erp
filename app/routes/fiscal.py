@@ -12,12 +12,14 @@ from app.tenant.dependencies import get_current_tenant
 from app.tenant.isolation import TenantContextRequiredError
 from app.routes.fiscal_infra import router as infra_router
 from app.routes.fiscal_cadastros import router as cadastros_router
+from app.routes.fiscal_nfse import router as nfse_router
 from app.services.fiscal_crypto import InfraFiscalIndisponivel
 
 
 router = APIRouter()
 router.include_router(infra_router)
 router.include_router(cadastros_router, prefix="/cadastros")
+router.include_router(nfse_router)
 
 
 def _consultar(acao):
