@@ -187,7 +187,12 @@ export function FiscalNfsePage({ companyId, canEdit, technicalAdmin = false }: {
     setData(null); setBusy(true); setError(''); setMessage('')
     if (!companyId) { setBusy(false); setError('Selecione a empresa ativa.'); return }
     getNfseParameters(companyId).then(result => {
-      if (active) setData(result)
+      if (active) {
+        setData(result)
+        if (result.ambiente === 'PRODUCAO' && result.controle_producao?.serie == null) {
+          setSerie('10001'); setSequence('1')
+        }
+      }
     }).catch(e => { if (active) setError(e.message) }).finally(() => { if (active) setBusy(false) })
     return () => { active = false; diagnosticGeneration.current += 1; labGeneration.current += 1; dpsGeneration.current += 1 }
   }, [companyId])
@@ -372,7 +377,9 @@ export function FiscalNfsePage({ companyId, canEdit, technicalAdmin = false }: {
           <label>Série da DPS (API)<input value={serie} onChange={e => changeSequence(setSerie, e.target.value)} inputMode="numeric" maxLength={5} required disabled={sequenceBusy || dpsBusy} /></label>
           <label>Próximo número da DPS{production ? ' de produção' : ' de teste'}<input value={sequence} onChange={e => changeSequence(setSequence, e.target.value)} inputMode="numeric" maxLength={15} required disabled={sequenceBusy || dpsBusy} /></label>
         </div>
-        <p>Configuração única de {production ? 'produção' : 'homologação'}. O número da última NFS-e não define a sequência da DPS.</p>
+        {production
+          ? <p>O ERP sugere uma série própria. Antes de gravar, consulta a SEFIN Nacional com seu certificado A1; cada DPS será verificada novamente antes do envio. Uma consulta não comprova que toda a série esteja livre.</p>
+          : <p>Configuração única de homologação. O número da última NFS-e não define a sequência da DPS.</p>}
         {!production && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true && <>
           <button type="button" className="fiscal-v1-add" disabled={!validSequence || dpsBusy || sequenceBusy} onClick={verifyDps}>
             {dpsBusy ? 'Consultando número…' : 'Consultar número de teste'}
@@ -383,10 +390,11 @@ export function FiscalNfsePage({ companyId, canEdit, technicalAdmin = false }: {
         </>}
         <label style={{display:'flex',alignItems:'flex-start',gap:8,marginBottom:14}}>
           <input type="checkbox" style={{width:'auto',marginTop:3}} checked={sequenceConfirmed} onChange={e => setSequenceConfirmed(e.target.checked)} required disabled={sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200}/>
-          Confirmo que a série e o número estão livres no ambiente de {production ? 'produção' : 'homologação'}. A sequência não poderá ser reiniciada por esta tela.
+          {production ? 'Autorizo o ERP a consultar e iniciar esta sequência própria, se não existir NFS-e para a DPS inicial. A sequência não poderá ser reiniciada por esta tela.' :
+            'Confirmo que a série e o número estão livres no ambiente de homologação. A sequência não poderá ser reiniciada por esta tela.'}
         </label>
         {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
-        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : production ? 'Configurar numeração de produção' : 'Configurar numeração de teste'}</button>
+        <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : production ? 'Verificar e configurar numeração' : 'Configurar numeração de teste'}</button>
       </form> : <p>Numeração {production ? 'de produção' : 'de teste'} ainda não configurada. Solicite a um administrador.</p>}
       <h3>{technicalAdmin ? 'DPS locais recentes' : 'Documentos recentes'}</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
