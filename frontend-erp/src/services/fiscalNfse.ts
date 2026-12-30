@@ -424,7 +424,7 @@ export async function testNfseConnection(companyId: number): Promise<NfseConnect
 
 
 export type NfseApiContract = {
-  empresa_id: number; ambiente: 'HOMOLOGACAO'
+  empresa_id: number; ambiente: NfseEnvironment
   status: 'SEM_RESPOSTA' | 'HTTP_NAO_OK' | 'DOCUMENTACAO_SEM_OPENAPI' | 'OPENAPI_IDENTIFICADO'
   codigo_http_docs: number | null; codigo_http_openapi: number | null
   codigo_http_inicializador: number | null
@@ -439,13 +439,15 @@ export type NfseApiContract = {
   transmissao_habilitada: false; dps_enviada: false; persistido: false
 }
 
-export async function queryNfseApiContract(companyId: number): Promise<NfseApiContract> {
-  const data = await localRequest<NfseApiContract>(companyId, 'nfse/diagnostico-contrato-homologacao', 'POST', {
+export async function queryNfseApiContract(companyId: number, environment: NfseEnvironment = 'HOMOLOGACAO'): Promise<NfseApiContract> {
+  if (environment !== 'PRODUCAO' && environment !== 'HOMOLOGACAO') throw new Error('Ambiente NFS-e incompatível.')
+  const data = await localRequest<NfseApiContract>(companyId, environment === 'PRODUCAO' ? 'nfse/diagnostico-contrato-producao' : 'nfse/diagnostico-contrato-homologacao', 'POST', {
     confirmacao_consulta_documentacao: true,
   })
   const validCode = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 100 && v <= 599)
   const validPath = (v: unknown, re: RegExp) => v === null || (typeof v === 'string' && v.length <= 240 && re.test(v))
-  if (data?.empresa_id !== companyId || data.ambiente !== 'HOMOLOGACAO' ||
+  if (data?.empresa_id !== companyId || data.ambiente !== environment ||
+      (environment === 'PRODUCAO' && data.base_documentada !== null && data.base_documentada !== '/v2') ||
       !['SEM_RESPOSTA', 'HTTP_NAO_OK', 'DOCUMENTACAO_SEM_OPENAPI', 'OPENAPI_IDENTIFICADO'].includes(data.status) ||
       !validCode(data.codigo_http_docs) || !validCode(data.codigo_http_openapi) ||
       !validCode(data.codigo_http_inicializador) ||

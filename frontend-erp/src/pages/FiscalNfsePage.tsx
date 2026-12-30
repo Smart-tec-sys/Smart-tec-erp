@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, queryNfseApiContract, type NfseApiContract, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
+import { getNfseParameters, saveNfseSequence, testNfseConnection, testNfseSignatureResponse, testNfseA1Signature, queryNfseApiContract, type NfseApiContract, type NfseEnvironment, type NfseLocalDps, type NfseSignatureLab, queryNfseDps, type NfseDpsQuery, type NfseConnectionDiagnostic, type NfseMunicipalQuery, type NfseParameters } from '../services/fiscalNfse'
 import './FiscalPage.css'
 import { NfseHomologEmission } from '../components/NfseHomologEmission'
 
@@ -30,7 +30,7 @@ function dpsResult(query: NfseDpsQuery): string {
   return prefix + `HTTP ${query.codigo_http}; disponibilidade não confirmada.`
 }
 
-function NfseContractDiagnostic({ companyId }: { companyId: number }) {
+function NfseContractDiagnostic({ companyId, environment }: { companyId: number; environment: NfseEnvironment }) {
   const [busy, setBusy] = useState(false)
   const [data, setData] = useState<NfseApiContract | null>(null)
   const [error, setError] = useState('')
@@ -40,13 +40,13 @@ function NfseContractDiagnostic({ companyId }: { companyId: number }) {
     if (submitting.current) return
     submitting.current = true
     setBusy(true); setData(null); setError('')
-    try { setData(await queryNfseApiContract(companyId)) }
+    try { setData(await queryNfseApiContract(companyId, environment)) }
     catch (e) { setError(e instanceof Error ? e.message : 'Documentação da API indisponível.') }
     finally { submitting.current = false; setBusy(false) }
   }
 
   return <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
-    <summary>Contrato da API de homologação</summary>
+    <summary>Contrato da API de {environment === 'PRODUCAO' ? 'produção' : 'homologação'}</summary>
     <button type="button" className="fiscal-v1-add" disabled={busy} onClick={run}>
       {busy ? 'Consultando documentação…' : 'Verificar documentação oficial'}
     </button>
@@ -308,7 +308,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
             <label>Competência<input type="month" value={month} required disabled={busy} min="2000-01" max="2099-12" onChange={e => { setMonth(e.target.value); setMessage(''); setError('') }} /></label>
             {!mei && supported && <label>Estimativa aproximada dos tributos do Simples (%)
               <input value={percent} required disabled={!canEdit || busy} inputMode="decimal" maxLength={5}
-                placeholder="Percentual aplicável à empresa" onChange={e => { setPercent(e.target.value); setConfirmed(false); setMessage('') }} />
+                placeholder="Alíquota nominal confirmada" onChange={e => { setPercent(e.target.value); setConfirmed(false); setMessage('') }} />
             </label>}
           </div>
           <p role="status" className={fiscalReady ? 'fiscal-v1-success' : 'fiscal-v1-muted'}>
@@ -349,8 +349,8 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <small>Credenciamento individual e autorização de emissão ainda não verificados. Este diagnóstico não envia DPS.</small>
         </>}
       </div>}
-      {!production && canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
-        <NfseContractDiagnostic key={companyId} companyId={companyId} />}
+      {canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
+        <NfseContractDiagnostic key={`${companyId}/${environment}`} companyId={companyId} environment={environment} />}
       {!production && canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
         <summary>Ensaio de assinatura e retorno</summary>
         <p>Teste local com dados fictícios. Não usa o A1 real, não envia DPS nem reserva números.</p>
