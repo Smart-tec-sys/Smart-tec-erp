@@ -5,6 +5,7 @@ import {
   type ImportConfig, type ImportPreview, type ImportReport, type ImportRow, type ImportTable,
 } from '../services/clienteImport'
 import { getEmpresaId } from '../services/auth'
+import { downloadCadastroModel } from '../services/cadastroImport'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import './clienteImport.css'
 
@@ -134,9 +135,16 @@ export function ClienteImportPanel({ onComplete, onClose, onBusyChange }: {
     </div><button type="button" className="cad-secondary" aria-label="Fechar importação" disabled={busy}
       onClick={() => { generation.current += 1; onClose() }}><X size={18} /></button></div>
 
+    <button type="button" className="cad-secondary" disabled={busy} onClick={async () => {
+      if (busyRef.current) return
+      busyRef.current = true; setBusy(true); onBusyChange?.(true); setError('')
+      try { currentCompany(); await downloadCadastroModel('clientes', company.current) }
+      catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível baixar o modelo.') }
+      finally { busyRef.current = false; if (mounted.current) { setBusy(false); onBusyChange?.(false) } }
+    }}><Download size={17}/> Baixar planilha modelo</button>
     <fieldset className="cliente-import-options" disabled={busy}>
       <legend>Arquivo de clientes</legend>
-      <label className="cliente-import-file">ZIP GestãoClick, XLSX ou CSV
+      <label className="cliente-import-file">Planilha Smart-tec, XLSX/CSV ou backup ZIP GestãoClick
         <input type="file" accept=".zip,.xlsx,.csv" onChange={event => {
           const selected = event.target.files?.[0]
           if (selected) void analyze(selected)

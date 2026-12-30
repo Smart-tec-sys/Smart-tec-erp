@@ -290,6 +290,17 @@ export const convertBudgetToOrder = (
 export const createClient = (data: { tipo: string; nome: string }) => request<ApiClient>('/clientes/', { method: 'POST', body: JSON.stringify(data) })
 export type ProductCommercialCreate = ProductCommercialUpdate & { grupo_produto: string; unidade_venda: string; valor_custo: number }
 export const createProduct = (data: ProductCommercialCreate) => request<ApiProduct>('/produtos/', { method: 'POST', body: JSON.stringify(data) })
+export type ProdutoFornecedorPayload = {
+  nome: string; modalidade: 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'
+  fornecedor_id: number; tabela: string; codigo_fornecedor: string; codigo_interno: string
+  unidade: 'M2' | 'UN'; preco: string; area_minima: string; cores: string; descricao: string
+}
+export const createSupplierProduct = (data: ProdutoFornecedorPayload, empresaId?: number | null) =>
+  request<ApiProduct>('/produtos/fornecedor', { method: 'POST', headers: empresaId ? { 'X-Empresa-ID': String(empresaId) } : undefined, body: JSON.stringify(data) })
+export type ProdutoFornecedorUpdate = Pick<ProdutoFornecedorPayload, 'nome' | 'preco' | 'area_minima' | 'cores' | 'descricao'> & { situacao: 'Ativo' | 'Inativo' }
+export const updateSupplierProduct = (id: number, data: ProdutoFornecedorUpdate, empresaId?: number | null) =>
+  request<ApiProduct>(`/produtos/${id}/oferta-fornecedor`, { method: 'PUT', headers: empresaId ? { 'X-Empresa-ID': String(empresaId) } : undefined, body: JSON.stringify(data) })
+
 
 
 export type CadastroRecord = {

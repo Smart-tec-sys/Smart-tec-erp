@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo, useRef } from 'react'
 import { getAllProducts, getProductChangeHistory, type ProductChangeHistory } from '../services/api'
 import { ProductNcmPanel } from '../components/ProductNcmPanel'
 import { getApiAuthHeaders } from '../services/auth'
+import { CadastroImportPanel } from '../components/CadastroImportPanel'
 import { ProductCommercialForm } from '../components/ProductCommercialForm'
 import { productSortLabels, sortProducts, type ProductSort } from './productSorting'
 import './productsLayout.css'
@@ -32,9 +33,19 @@ export function ProductsPage() {
     const [historyError, setHistoryError] = useState('')
     const historyRequestId = useRef(0)
     const [creating, setCreating] = useState(false)
+    const [showImport, setShowImport] = useState(false)
+    const [importBusy, setImportBusy] = useState(false)
+    const [createKey, setCreateKey] = useState(0)
     const closeCreate = () => { if (!savingProduct) setCreating(false) }
 
     const PAGE_SIZE = 50
+    const reloadImported = async () => {
+        const empresa = (await getApiAuthHeaders())['X-Empresa-ID']
+        if (empresa !== catalogCompany) throw new Error('Empresa ativa mudou. Reabra a página.')
+        const data = await getAllProducts()
+        if ((await getApiAuthHeaders())['X-Empresa-ID'] !== empresa) throw new Error('Empresa ativa mudou. Reabra a página.')
+        setProducts(data); setPage(1)
+    }
 
     useEffect(() => {
         let cancelled = false
@@ -144,7 +155,8 @@ export function ProductsPage() {
                     <p className="heading-subtitle">Dados carregados diretamente do FastAPI.</p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <button className="primary-button" disabled={loading || Boolean(error)} onClick={() => setCreating(true)}>Novo produto</button>
+                    <button className="cad-secondary" disabled={loading || importBusy || Boolean(error)} onClick={() => setShowImport(v => !v)}>Importar produtos</button>
+                    <button className="primary-button" disabled={loading || importBusy || Boolean(error)} onClick={() => setCreating(true)}>Novo produto</button>
                     <span className="budget-number">
                         <span>Total carregado</span>
                         <strong>{products.length}</strong>
@@ -152,6 +164,7 @@ export function ProductsPage() {
                 </div>
             </section>
 
+            {showImport && <CadastroImportPanel entity="produtos" onComplete={reloadImported} onClose={() => setShowImport(false)} onBusyChange={setImportBusy} />}
             <section className="budget-kpi-grid">
                 <div className="budget-kpi dark">
                     <div className="budget-kpi-icon"><Package size={18} /></div>
@@ -310,8 +323,9 @@ export function ProductsPage() {
             {creating && <div className="modal-overlay" onClick={closeCreate} role="dialog" aria-modal="true" aria-labelledby="product-create-title">
                 <div className="modal-container" style={{ maxWidth: '900px', maxHeight: '90vh', overflow: 'auto' }} onClick={e => e.stopPropagation()}>
                     <div className="modal-header"><h3 className="commercial-title" id="product-create-title">Novo produto</h3><button className="modal-close" disabled={savingProduct} onClick={closeCreate} aria-label="Fechar"><X size={18} /></button></div>
-                    <div className="modal-form" style={{ padding: '24px' }}><ProductCommercialForm catalog={products} onBusy={setSavingProduct} onCancel={closeCreate} onSaved={created => {
+                    <div className="modal-form" style={{ padding: '24px' }}><ProductCommercialForm key={createKey} allowCreateAnother catalog={products} onBusy={setSavingProduct} onCancel={closeCreate} onSaved={(created, another) => {
                         setProducts(rows => [created, ...rows.filter(row => row.id !== created.id)].sort((a, b) => b.id - a.id))
+                        if (another) { setCreateKey(k => k + 1); return }
                         setCreating(false)
                         openDetail(created)
                         setSavedMessage('Produto criado com sucesso.')

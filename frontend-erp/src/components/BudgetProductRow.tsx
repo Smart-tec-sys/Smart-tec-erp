@@ -224,10 +224,10 @@ const isFinishedProduct = (p: ApiProduct) => {
   return /(?:^|\s)(?:PAINEL|SHANGRILA|SHANGRILA|SHANGRI LA)(?:$|\s)/.test(classification)
 }
 
-const isCurtainCatalogItem = (p: ApiProduct) =>
+const isCurtainCatalogItem = (p: ApiProduct) => !p.oferta_fornecedor && (
   normalizeSearch(p.modelo_tecnico ?? '') === 'CORTINA' ||
   [p.grupo_tecnico, p.grupo_produto].some((group) =>
-    /^TECIDOS? CORTINAS?$/.test(normalizeSearch(group ?? '').replace(/_/g, ' ')))
+    /^TECIDOS? CORTINAS?$/.test(normalizeSearch(group ?? '').replace(/_/g, ' '))))
 
 export function BudgetProductRow({
   product,
@@ -247,8 +247,8 @@ export function BudgetProductRow({
   onCurtain,
   validationAttempted = false,
 }: Props) {
-  const isCurtain = product.modelTechnical === 'CORTINA' && product.groupTechnical === 'TECIDOS_CORTINA'
   const selected = catalog.find((p) => p.id === product.productId)
+  const isCurtain = !selected?.oferta_fornecedor && product.modelTechnical === 'CORTINA' && product.groupTechnical === 'TECIDOS_CORTINA'
   useEffect(() => {
     const oferta = selected?.oferta_fornecedor
     if (!oferta || !selected || (product.historico && !product.recalcular)) return
@@ -266,21 +266,24 @@ export function BudgetProductRow({
   const [query, setQuery] = useState(selectedDisplay)
   const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => onChange({ ...product, [key]: value })
   const matches = useMemo(() => {
-    const terms = normalizeSearch(query).split(/\s+/).filter(Boolean)
+    const normalized = normalizeSearch(query).trim()
+    const terms = normalized.split(/\s+/).filter(Boolean)
     if (!terms.length) return []
+    const supplierNameMatch = catalog.some(p => active(p) && p.oferta_fornecedor && normalizeSearch(p.oferta_fornecedor.fornecedor_nome).trim() === normalized)
     return catalog
       .filter(active)
-      .filter(p => !modoTrocaTecido || isFinishedProduct(p))
+      .filter(p => !supplierNameMatch || (p.oferta_fornecedor && normalizeSearch(p.oferta_fornecedor.fornecedor_nome).trim() === normalized))
+      .filter(p => !modoTrocaTecido || (!p.oferta_fornecedor && isFinishedProduct(p)))
       .filter(p => p.rolo_liberado_comercial !== false)
       .filter((p) => {
         const buscaRolo = /\bROLO\b/.test(normalizeSearch(query))
         if (!buscaRolo) return true
         return Boolean(p.oferta_fornecedor || roloKind(p)) && !isFabricCatalogItem(p)
       })
-      .filter((p) => !(isStandardLegacyVariant(p) && catalog.some(item => isStandardBase(item) && active(item))))
+      .filter((p) => p.oferta_fornecedor || !(isStandardLegacyVariant(p) && catalog.some(item => isStandardBase(item) && active(item))))
       .filter((p) => {
         const hay = normalizeSearch(
-          `${fabricDisplay(p).name} ${p.nome} ${p.produto_base || ''} ${p.codigo_interno || ''} ${p.codigo || ''} ${p.codigo_barras || ''} ${p.grupo_produto || ''} ${p.grupo_tecnico || ''} ${p.familia_tecnica || ''} ${p.modelo_tecnico || ''} ${p.modelo || ''} ${productColor(p)}`
+          `${fabricDisplay(p).name} ${p.nome} ${p.produto_base || ''} ${p.codigo_interno || ''} ${p.codigo || ''} ${p.codigo_barras || ''} ${p.grupo_produto || ''} ${p.grupo_tecnico || ''} ${p.familia_tecnica || ''} ${p.modelo_tecnico || ''} ${p.modelo || ''} ${productColor(p)} ${p.oferta_fornecedor?.fornecedor_nome || ''} ${p.oferta_fornecedor?.tabela_id || ''} ${(p as CatalogWithSupplier).codigo_fornecedor || ''}`
         )
         return terms.every((t) => hay.includes(t))
       })
@@ -298,9 +301,8 @@ export function BudgetProductRow({
   const curtainVirtualMatches = useMemo(() => modoTrocaTecido ? [] : curtainSuggestions(catalog, query), [catalog, query, modoTrocaTecido])
   const rankedMatches = useMemo(() => {
     const q = normalizeSearch(query.trim())
-    if (q.includes('CORTINA')) return []
-    const ranked = rankProductSuggestions(matches.filter((p) => !isCurtainCatalogItem(p)), query, isFinishedProduct)
-    const screen84 = ranked.find(p => p.id === 84 && isImportedScreen3(p))
+    const ranked = rankProductSuggestions(matches.filter(p => q.includes('CORTINA') ? Boolean(p.oferta_fornecedor) : !isCurtainCatalogItem(p)), query, isFinishedProduct)
+    const screen84 = ranked.find(p => !p.oferta_fornecedor && p.id === 84 && isImportedScreen3(p))
     if (screen84) {
       const screenKey = catalogGroupKey(screen84)
       for (let i = ranked.length - 1; i >= 0; i--) {
@@ -505,7 +507,8 @@ export function BudgetProductRow({
                   <button type="button" key={match.key}
                     onClick={() => { if (match.suggestion) chooseCurtain(match.suggestion); else if (match.product) choose(match.product) }}>
                     <strong>{commercialDisplayText(match.suggestion?.label ?? displayModel(match.product!), [match.product?.codigo_interno || '', match.product?.codigo || '', match.product?.codigo_barras || ''])}</strong>
-                    {!match.suggestion && match.product && isFinishedProduct(match.product) &&
+                    {match.product?.oferta_fornecedor && <small>{match.product.oferta_fornecedor.fornecedor_nome} · {match.product.oferta_fornecedor.tabela_id} · {(match.product as CatalogWithSupplier).codigo_fornecedor || ''}</small>}
+                    {!match.suggestion && match.product && !match.product.oferta_fornecedor && isFinishedProduct(match.product) &&
                       /\bSCREEN\b/.test(normalizeSearch(match.product.nome || '')) &&
                       <small>{screenCollectionLabel(match.product)}</small>}
                     {!match.suggestion && match.product && !isFabricCatalogItem(match.product) && fabricDisplay(match.product).width && <small>Largura de fornecimento: {fabricDisplay(match.product).width}</small>}
@@ -527,10 +530,10 @@ export function BudgetProductRow({
           {isCurtain ? (
             <CurtainColorField product={product} catalog={catalog} onChange={onChange} />
           ) : selected?.oferta_fornecedor ? (
-            <select value={product.color} onChange={e => update('color', e.target.value)} disabled={!selected.oferta_fornecedor.cores?.length}>
+            selected.oferta_fornecedor.cores?.length ? <select value={product.color} onChange={e => update('color', e.target.value)}>
               <option value="">Selecione a cor</option>
-              {(selected.oferta_fornecedor.cores || []).map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
+              {selected.oferta_fornecedor.cores.map(c => <option key={c} value={c}>{c}</option>)}
+            </select> : <input value={product.color} onChange={e => update('color', e.target.value)} placeholder="Cor (opcional)" />
           ) : linkedRomanaTetoColors.length ? (
             <select value={linkedRomanaTetoColors.find(c => normalizeSearch(c) === normalizeSearch(product.color || '')) || ''}
               onChange={e => onChange({ ...product, color: e.target.value, romanaTeto: undefined })}>

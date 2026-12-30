@@ -90,6 +90,8 @@ export function ServicosPage() {
 
   async function salvar(event: React.FormEvent) {
     event.preventDefault()
+    if (salvando) return
+    const cadastrarOutro = editando == null && (event.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute('data-another') === 'true'
     setErro('')
     if (!validDecimalText(form.custo, 0, Infinity, 4, true) ||
         !validDecimalText(form.preco_venda, 0, Infinity, 4, true) ||
@@ -123,7 +125,9 @@ export function ServicosPage() {
     try {
       if (editando == null) await criarServico(payload)
       else await atualizarServico(editando, payload)
-      setModal(false); await carregar()
+      if (cadastrarOutro) setForm(vazio)
+      else setModal(false)
+      await carregar()
     } catch (error) { setErro(error instanceof Error ? error.message : String(error)) }
     finally { setSalvando(false) }
   }
@@ -192,7 +196,7 @@ export function ServicosPage() {
           </section>}
           <label className="field"><span>Observações</span><textarea maxLength={5000} value={form.observacoes} onChange={event => atualizarCampo('observacoes', event.target.value)} /></label>
           {erro && <p className="api-message error" role="alert">{erro}</p>}
-          <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(false)} disabled={salvando}>Cancelar</button><button type="submit" className="primary-button" disabled={salvando}>{salvando ? 'Salvando...' : 'Salvar serviço'}</button></div>
+          <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(false)} disabled={salvando}>Cancelar</button>{editando == null && <button type="submit" data-another="true" className="secondary-button" disabled={salvando}>Salvar e cadastrar outro</button>}<button type="submit" className="primary-button" disabled={salvando}>{salvando ? 'Salvando...' : 'Salvar serviço'}</button></div>
         </form>
       </div>
     </div>}

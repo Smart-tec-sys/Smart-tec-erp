@@ -1,3 +1,4 @@
+import { SupplierProductForm } from './SupplierProductForm'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -49,11 +50,13 @@ export function parseCommercialValue(raw: string): number {
     return parsed
 }
 
-export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onBusy }: {
+export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onBusy, allowCreateAnother = false }: {
     product?: ApiProduct; catalog: ApiProduct[]; onCancel: () => void;
-    onSaved: (product: ApiProduct) => void; onBusy: (busy: boolean) => void
+    onSaved: (product: ApiProduct, another?: boolean) => void; onBusy: (busy: boolean) => void; allowCreateAnother?: boolean
 }) {
     const creating = !product
+    const [modalidade, setModalidade] = useState<'PROPRIO' | 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'>('PROPRIO')
+    const [supplierBusy, setSupplierBusy] = useState(false)
     const original: Partial<ApiProduct> = product ?? { nome: '', situacao: 'Ativo', status_comercial: 'Ativo', varia_cor: false }
     const [draft, setDraft] = useState(() => ({
         nome: original.nome ?? '', descricao: original.descricao ?? '',
@@ -100,7 +103,7 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
         return () => { cancelled = true }
     }, [catalog])
 
-    const save = async () => {
+    const save = async (another = false) => {
         if (inFlight.current) return
         setError('')
         try {
@@ -132,7 +135,7 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
                 ...payload, grupo_produto: draft.grupo_produto.trim(), unidade_venda: draft.unidade_venda.trim(),
                 valor_custo: parseCommercialValue(draft.valor_custo),
             })
-            onSaved(updated)
+            onSaved(updated, another)
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e)
             setError(/409|unique|duplic/i.test(message)
@@ -154,7 +157,18 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
             setError(e instanceof Error ? e.message : String(e))
         }
     }
-    return <form onSubmit={e => { e.preventDefault(); void save() }} aria-busy={saving}>
+    return <>
+      {creating && <label className="modal-field" style={{ marginBottom: 16 }}>Forma de fornecimento
+        <select value={modalidade} disabled={saving || supplierBusy} onChange={e => setModalidade(e.target.value as typeof modalidade)}>
+          <option value="PROPRIO">Catálogo próprio / fabricação</option>
+          <option value="FORNECEDOR_SOB_MEDIDA">Comprado sob medida de fornecedor</option>
+          <option value="FORNECEDOR_PRONTO">Comprado pronto de fornecedor</option>
+        </select>
+      </label>}
+      {product?.oferta_fornecedor ? <SupplierProductForm product={product} modalidade={product.oferta_fornecedor.modalidade} onCancel={onCancel} onSaved={onSaved} onBusy={onBusy} /> : product?.oferta_fornecedor_indisponivel ? <div role="alert">Oferta indisponível. Confira o cadastro e a situação do fornecedor antes de editar. <button type="button" className="cad-secondary" onClick={onCancel}>Voltar</button></div> : creating && modalidade !== 'PROPRIO' ? <SupplierProductForm key={modalidade} modalidade={modalidade}
+        onCancel={onCancel} onSaved={onSaved} allowCreateAnother={allowCreateAnother}
+        onBusy={value => { setSupplierBusy(value); onBusy(value) }} /> :
+      <form onSubmit={e => { e.preventDefault(); void save((e.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute('data-another') === 'true') }} aria-busy={saving}>
         <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
                 <label className="modal-field">Nome<input className={commercialDisplayText(draft.nome, [original.codigo_interno || '', original.codigo || '', original.codigo_barras || '']) === draft.nome.toLocaleUpperCase('pt-BR') ? 'commercial-name' : undefined} autoFocus required value={draft.nome} onChange={e => setDraft({ ...draft, nome: e.target.value })} /></label>
@@ -202,7 +216,8 @@ export function ProductCommercialForm({ product, catalog, onCancel, onSaved, onB
             {optionError && <p role="alert">{optionError}</p>}
             {error && <div className="modal-error" role="alert">{error}</div>}
             {creating && <p>Nome, grupo, unidade de venda e custo são obrigatórios. Os demais campos são opcionais.</p>}
-            <div className="modal-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancelar</button><button className="primary-button" type="submit" disabled={loading || Boolean(optionError)}>{saving ? 'Salvando...' : creating ? 'Salvar produto' : 'Salvar alterações'}</button></div>
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancelar</button>{creating && allowCreateAnother && <button className="secondary-button" type="submit" data-another="true" disabled={loading || Boolean(optionError)}>Salvar e cadastrar outro</button>}<button className="primary-button" type="submit" disabled={loading || Boolean(optionError)}>{saving ? 'Salvando...' : creating ? 'Salvar produto' : 'Salvar alterações'}</button></div>
         </fieldset>
-    </form>
+    </form>}
+    </>
 }

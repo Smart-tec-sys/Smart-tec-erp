@@ -41,34 +41,33 @@ def get_by_id(db: Session, produto_id: int, tenant: TenantContext):
     ).first()
 
 
+def preparar_novo(db: Session, data: ProdutoCreate, tenant: TenantContext):
+    """Validação compartilhada sem commit, para lotes atômicos."""
+    dados = data.model_dump()
+    empresa_id = require_tenant(tenant)
+    referencia = ProdutoDB(empresa_id=empresa_id)
+    for campo in _CLASSIFICACOES_TECNICAS:
+        dados[campo] = _validar_classificacao(db, referencia, campo, dados[campo])
+    novo_produto = ProdutoDB(**dados, empresa_id=empresa_id)
+    novo_produto.custo_final = (
+        float(novo_produto.valor_custo or 0)
+        + float(novo_produto.despesas_acessorias or 0)
+        + float(novo_produto.outras_despesas or 0)
+    )
+    return novo_produto
+
+
 def create(db: Session, data: ProdutoCreate, tenant: TenantContext):
     try:
-        dados = data.dict()
-        empresa_id = require_tenant(tenant)
-        referencia_classificacoes = ProdutoDB(empresa_id=empresa_id)
-        for campo in _CLASSIFICACOES_TECNICAS:
-            if campo in dados:
-                dados[campo] = _validar_classificacao(
-                    db, referencia_classificacoes, campo, dados[campo],
-                )
-        novo_produto = ProdutoDB(**dados, empresa_id=empresa_id)
-
-        # Calcula custo final básico
-        novo_produto.custo_final = (
-            float(novo_produto.valor_custo or 0)
-            +float(novo_produto.despesas_acessorias or 0)
-            +float(novo_produto.outras_despesas or 0)
-        )
-
+        novo_produto = preparar_novo(db, data, tenant)
         db.add(novo_produto)
         db.commit()
         db.refresh(novo_produto)
         return novo_produto
-
     except Exception as e:
         db.rollback()
         print(f"Erro ao criar produto: {e}")
-        raise e
+        raise
 
 
 def _opcoes_ativas(db: Session, empresa_id: int, categoria: str) -> set[str]:
@@ -171,6 +170,14 @@ def update(db: Session, produto_id: int, data: ProdutoUpdate, tenant: TenantCont
             )
 
         dados = data.model_dump(exclude_unset=True)
+        from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor
+        campos_oferta = {"nome", "descricao", "nome_fornecedor", "fornecedores", "codigo_fornecedor",
+                         "valor_custo", "despesas_acessorias", "outras_despesas", "valor_venda",
+                         "unidade", "unidade_venda", "unidade_compra", "unidade_controle",
+                         "cor", "cor_componente", "variacao_cor", "varia_cor"}
+        if any(c in dados and dados[c] != getattr(produto, c) for c in campos_oferta):
+            if localizar_catalogo_fornecedor(db, empresa_id, produto.id):
+                raise ValueError("Edite a oferta pela tabela de fornecedor para manter os preços comerciais sincronizados.")
         opcoes_unidades = _opcoes_ativas(db, empresa_id, "unidade_venda")
         if "nome" in dados and (dados["nome"] is None or not dados["nome"].strip()):
             raise ValueError("Nome do produto é obrigatório.")
@@ -268,6 +275,9 @@ def delete(db: Session, produto_id: int, tenant: TenantContext):
         produto = get_by_id(db, produto_id, tenant)
 
         if produto:
+            from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor
+            if localizar_catalogo_fornecedor(db, require_tenant(tenant), produto.id):
+                raise ValueError("Produto vinculado a uma tabela de fornecedor; inative-o em vez de excluir.")
             historico = db.query(ProdutoHistoricoAlteracaoDB).filter(
                 ProdutoHistoricoAlteracaoDB.empresa_id == require_tenant(tenant),
                 ProdutoHistoricoAlteracaoDB.produto_id == produto_id,

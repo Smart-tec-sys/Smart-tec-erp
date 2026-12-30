@@ -1,5 +1,6 @@
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { ClienteImportPanel } from '../components/ClienteImportPanel'
+import { CadastroImportPanel } from '../components/CadastroImportPanel'
 import { ColumnManager } from '../components/ColumnManager'
 import { RevendaForm } from '../components/RevendaForm'
 import { ClassificacaoComercialForm } from '../components/ClassificacaoComercialForm'
@@ -445,7 +446,8 @@ function CadastrosGenericosPage({ entity, createDialog }: {
     createDialog?.onClose()
   }
 
-  const save = async () => {
+  const save = async (another = false) => {
+    if (saving) return
     const missing = config.fields.find(
       (field) =>
         field.required &&
@@ -531,7 +533,8 @@ function CadastrosGenericosPage({ entity, createDialog }: {
         }
       }
 
-      closeForm()
+      if (another && mode === 'create' && !createDialog) { openCreate(); setNotice('Cadastro salvo. Você pode cadastrar outro.') }
+      else closeForm()
       await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar cadastro.')
@@ -567,7 +570,7 @@ function CadastrosGenericosPage({ entity, createDialog }: {
         </div>
 
         <div className="cad-heading-actions">
-          {entity === 'clientes' && <button type="button" className="cad-secondary" disabled={importBusy} onClick={() => setShowImport(current => !current)}>{showImport ? 'Ocultar importação' : 'Importar backup do GestãoClick'}</button>}
+          {(entity === 'clientes' || entity === 'fornecedores') && <button type="button" className="cad-secondary" disabled={importBusy} onClick={() => setShowImport(current => !current)}>{showImport ? 'Ocultar importação' : `Importar ${entity}`}</button>}
           <button className="primary-button" disabled={importBusy} onClick={openCreate}>
             <Plus size={18} />
             {config.singular === 'Revenda' ? 'Nova' : 'Novo'} {config.singular.toLowerCase()}
@@ -576,6 +579,7 @@ function CadastrosGenericosPage({ entity, createDialog }: {
       </div>
 
       {entity === 'clientes' && showImport && <ClienteImportPanel onComplete={reload} onClose={() => setShowImport(false)} onBusyChange={setImportBusy} />}
+      {entity === 'fornecedores' && showImport && <CadastroImportPanel entity="fornecedores" onComplete={reload} onClose={() => setShowImport(false)} onBusyChange={setImportBusy} />}
 
       <div className="cad-toolbar">
         <div className="cad-search">
@@ -849,6 +853,7 @@ function CadastrosGenericosPage({ entity, createDialog }: {
                 {mode === 'view' ? 'Voltar' : 'Cancelar'}
               </button>
 
+              {mode === 'create' && !createDialog && <button className="cad-secondary" disabled={saving} onClick={() => void save(true)}>Salvar e cadastrar outro</button>}
               {mode !== 'view' && (
                 <button
                   className="primary-button"

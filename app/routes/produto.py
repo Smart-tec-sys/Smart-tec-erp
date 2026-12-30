@@ -23,8 +23,43 @@ from app.models.empresa import EmpresaDB
 import unicodedata
 import re
 
+from app.routes.cadastro_importacao import criar_router
+from app.services.cadastro_importacao_service import (ProdutoFornecedorInput, ProdutoFornecedorUpdate,
+    cadastrar_produto_fornecedor, atualizar_produto_fornecedor)
+
 router = APIRouter()
+router.include_router(criar_router("produtos"))
 logger = logging.getLogger(__name__)
+
+
+@router.post("/fornecedor")
+def cadastrar_fornecedor(
+    entrada: "ProdutoFornecedorInput", db: Session = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant),
+):
+    try:
+        return cadastrar_produto_fornecedor(db, tenant, entrada)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Falha ao cadastrar produto de fornecedor")
+        raise HTTPException(503, "Não foi possível confirmar o cadastro. Consulte a lista antes de tentar novamente.") from exc
+
+
+@router.put("/{produto_id}/oferta-fornecedor")
+def editar_oferta_fornecedor(
+    produto_id: int, entrada: ProdutoFornecedorUpdate, db: Session = Depends(get_db),
+    tenant: TenantContext = Depends(get_current_tenant),
+):
+    try:
+        return atualizar_produto_fornecedor(db, tenant, produto_id, entrada)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Falha ao atualizar oferta de fornecedor")
+        raise HTTPException(503, "Não foi possível confirmar a alteração. Consulte o cadastro.") from exc
 
 
 @router.get("/classificacoes-tecnicas")

@@ -13,6 +13,7 @@ export function RevendasPage() {
   const [loading, setLoading] = useState(true)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
+  const [modalKey, setModalKey] = useState(0)
   const [modal, setModal] = useState<{ mode: 'create' | 'edit' | 'view'; revenda?: Revenda } | null>(null)
   const mounted = useRef(true)
   const selection = useRef(0)
@@ -59,10 +60,11 @@ export function RevendasPage() {
             <td><div className="cad-actions"><button disabled={opening} title="Visualizar" aria-label={`Visualizar ${row.nome}`} onClick={() => void open(row, 'view')}><Eye size={16} /></button>
               <button disabled={opening} title="Editar" aria-label={`Editar ${row.nome}`} onClick={() => void open(row, 'edit')}><Pencil size={16} /></button></div></td></tr>)}
         </tbody></table></ColumnManager></div>}</div>
-    {modal && <RevendaForm key={`${modal.mode}-${modal.revenda?.id ?? 'new'}`} revenda={modal.revenda} somenteLeitura={modal.mode === 'view'}
-      onClose={() => setModal(null)} onSaved={record => {
+    {modal && <RevendaForm key={`${modalKey}-${modal.mode}-${modal.revenda?.id ?? 'new'}`} allowCreateAnother={modal.mode === 'create'} revenda={modal.revenda} somenteLeitura={modal.mode === 'view'}
+      onClose={() => setModal(null)} onSaved={(record, another) => {
         setRows(previous => [record, ...previous.filter(row => row.id !== record.id)].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')))
-        setModal(null)
+        if (another && modal.mode === 'create') setModalKey(k => k + 1)
+        else setModal(null)
       }} />}
   </section>
 }

@@ -50,6 +50,20 @@ def _venda(db, pedido_id, empresa_id):
 
 
 
+def _produto_comprado(item):
+    dados = getattr(item, "dados_tecnicos", None) or {}
+    return isinstance(dados, dict) and dados.get("tipo_fornecimento") in {
+        "FORNECEDOR_SOB_MEDIDA", "FORNECEDOR_PRONTO",
+    }
+
+
+def _exigir_item_fabricavel(pedido):
+    if any(_produto_comprado(i) for i in pedido.itens) and not any(
+        i.tipo_item == "PRODUTO" and not _produto_comprado(i) for i in pedido.itens
+    ):
+        raise ValueError("Venda contém apenas produtos comprados e/ou serviços; não há fabricação própria.")
+
+
 def _proteger_substituicao_tecido(pedido):
     for item in pedido.itens:
         dados = getattr(item, "dados_tecnicos", None) or {}
@@ -96,6 +110,7 @@ def _exigir_carga_rolo_validada(pedido):
 
 def _exigir_pedido_autorizado(pedido):
     _proteger_substituicao_tecido(pedido)
+    _exigir_item_fabricavel(pedido)
     _exigir_carga_rolo_validada(pedido)
     if pedido.producao_aprovado_em is None:
         raise ValueError("Aprovação explícita do pedido é necessária para fabricação.")
@@ -186,6 +201,7 @@ def aprovar_fabricacao(db, pedido_id, tenant):
         )
 
     _proteger_substituicao_tecido(pedido)
+    _exigir_item_fabricavel(pedido)
     _exigir_carga_rolo_validada(pedido)
     _nome_cliente(db, pedido, empresa_id)
     if pedido.producao_aprovado_em is not None:
@@ -211,6 +227,7 @@ def liberar_pedido_fabricacao(db, pedido_id, tenant):
         )
 
     _proteger_substituicao_tecido(pedido)
+    _exigir_item_fabricavel(pedido)
     _exigir_carga_rolo_validada(pedido)
     _nome_cliente(db, pedido, empresa_id)
     if pedido.producao_aprovado_em is None:
@@ -247,7 +264,7 @@ def criar(db, pedido_id, tenant, confirmar):
     itens = []
     pecas = []
     for item in pedido.itens:
-        if item.tipo_item == "SERVICO":
+        if item.tipo_item == "SERVICO" or _produto_comprado(item):
             continue
         if item.tipo_item != "PRODUTO":
             raise ValueError("Tipo de item não suportado para fabricação.")
@@ -288,6 +305,8 @@ def criar(db, pedido_id, tenant, confirmar):
 
 def _calcular(db, dados, perfil, empresa_id):
     item = SimpleNamespace(**dados)
+    if _produto_comprado(item):
+        return {}, ["Produto comprado de fornecedor não possui fabricação própria."]
     modelo_original = " ".join((item.modelo_tecnico or "").strip().upper().replace("_", " ").split())
     modelo = next((base for base in ("DOUBLE VISION", "ROMANA", "ROLO")
                    if modelo_original.startswith(base)), modelo_original)

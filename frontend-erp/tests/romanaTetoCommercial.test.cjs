@@ -20,7 +20,7 @@ registerHooks({
   const { transformWithOxc } = await import('vite')
   const rowFile = path.join(__dirname, '../src/components/BudgetProductRow.tsx')
   const rowSource = fs.readFileSync(rowFile, 'utf8')
-    .replace("import { useEffect, useMemo, useState } from 'react'", 'const useMemo=f=>f(); const useEffect=()=>{}; const useState=initial=>[initial,()=>{}]')
+    .replace("import { useEffect, useMemo, useState } from 'react'", 'const useMemo=f=>f(); const useEffect=()=>{}; const useState=initial=>[globalThis.supplierSearchQuery??initial,()=>{}]')
     .replace(/import \{ (FloatingProductSuggestions|CurtainColorField|RoloMotorSelector|MotorHelp) \} from '[^']+'/g, 'const $1=()=>null')
     .replace(/import \{ ZeroNumberInput, zeroInputValue \} from '[^']+'/g, 'const ZeroNumberInput=()=>null; const zeroInputValue=v=>v')
     .replace(/import \{ (\w+Simulation) \} from '[^']+'/g, 'const $1=()=>null')
@@ -85,6 +85,29 @@ registerHooks({
   const supplierSelected = { ...catalogProduct, oferta_fornecedor: oferta }
   const supplierField = colorSelect(render({ ...row, ofertaFornecedor: oferta, romanaTetoKind: undefined, color: 'VERDE' }, supplierSelected))
   assert.deepEqual(nodes(supplierField).filter(node => node.type === 'option').map(node => node.props.value), ['', 'VERDE'], 'a oferta mantém prioridade sobre as cores industriais')
+  const purchased = [
+    { ...catalogProduct, id: 9001, nome: 'ROLÔ 3% ELEGANCE', modelo_tecnico: 'ROLO', tipo_produto: 'Produto Final', codigo_fornecedor: '001', oferta_fornecedor: { ...oferta, fornecedor_id: 42, fornecedor_nome: 'Revenda A', tabela_id:'Tabela 1', custo_liquido:'85', area_minima_m2:1 } },
+    { ...catalogProduct, id: 9002, nome: 'ROLÔ 3% TRADIÇÃO', modelo_tecnico: 'ROLO', tipo_produto: 'Produto Final', codigo_fornecedor: '001', oferta_fornecedor: { ...oferta, fornecedor_id: 43, fornecedor_nome: 'Revenda B', tabela_id:'Tabela 1', custo_liquido:'92', area_minima_m2:1 } },
+  ]
+  const findSuppliers = query => {
+    globalThis.supplierSearchQuery = query
+    const tree = BudgetProductRow({ product:emptyProduct(1), catalog:purchased, commercialType:'Varejo', allowManualPrice:true, onChange:p=>{changed=p}, onRemove(){}, onRolo(){}, onCurtain(){}, onRomana(){}, onRomanaTeto(){}, onDoubleVision(){} })
+    return nodes(tree).filter(node=>node.type==='button' && /Revenda [AB]/.test(text(node)))
+  }
+  const choices = findSuppliers('rolô 3%')
+  assert.equal(choices.length, 2)
+  for (const [index, supplier] of purchased.entries()) {
+    const option = choices.find(node=>text(node).includes(supplier.oferta_fornecedor.fornecedor_nome))
+    assert.ok(option)
+    option.props.onClick()
+    assert.equal(changed.productId,supplier.id)
+    assert.equal(changed.ofertaFornecedor.fornecedor_id,supplier.oferta_fornecedor.fornecedor_id)
+    assert.equal(changed.roloKind,undefined)
+    assert.equal(changed.price,Number(supplier.oferta_fornecedor.custo_liquido)*2)
+  }
+  assert.equal(findSuppliers('Revenda B').length,1)
+  assert.ok(text(findSuppliers('Revenda B')[0]).includes('TRADIÇÃO'))
+  delete globalThis.supplierSearchQuery
   const item = { tipo_item: 'PRODUTO', produto_id: 4175, descricao: catalogProduct.nome, modelo_tecnico: 'ROMANA_TETO', quantidade: 16, largura: .70, altura: 5, unidade: 'M²', cor: 'BRANCO', preco_unitario: 44.0914, subtotal: 2469.12, desconto: 0, dados_tecnicos: { romana_teto: { ...technicalItemData(valid).romana_teto, resultado: { composicao: result.receita_romana_teto.composicao } } } }
   const budget = { id: 1, numero: 'TESTE-SINTETICO', parceiro_id: null, cliente_id: null, perfil_comercial: 'VAREJO', total: 2469.12, desconto: 0, total_final: 2469.12, itens: [item] }
   const pdf = prepareBudgetPdfData(budget, 'direct')

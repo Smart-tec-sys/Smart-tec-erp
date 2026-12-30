@@ -23,6 +23,12 @@ router = APIRouter(prefix="/importacao")
 logger = logging.getLogger(__name__)
 
 
+@router.get("/modelo")
+def modelo(tenant: TenantContext = Depends(get_current_tenant)):
+    from app.routes.cadastro_importacao import modelo_response
+    return modelo_response("clientes")
+
+
 def _entrada(file, configuracao):
     try:
         config = ImportacaoConfiguracao.model_validate_json(configuracao)

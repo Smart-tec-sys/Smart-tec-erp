@@ -17,11 +17,13 @@ export type OfertaFornecedor = {
   tabela_id: string
   condicao: string
   custo_liquido: string
-  area_minima_m2?: number
+  preco_bruto?: string | number
+  area_minima_m2?: number | string | null
   cores?: string[]
 }
 export type ApiProduct = {
   oferta_fornecedor?: OfertaFornecedor
+  oferta_fornecedor_indisponivel?: boolean
   rolo_liberado_comercial?: boolean
   rolo_cores_disponiveis?: string[]
   romana_teto_cores_disponiveis?: string[]
