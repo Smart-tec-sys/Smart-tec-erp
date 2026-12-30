@@ -277,7 +277,12 @@ def processar(db, tenant, pedido_id, dados):
             # 404 não prova número livre. Impede envio caso haja evidência
             # de documento anterior ou a consulta esteja indisponível.
             anterior = transporte.consultar_dps(contexto, base, ident[3:])
-            if anterior.codigo_http != 404 or (isinstance(anterior.dados, dict) and anterior.dados.get("chaveAcesso")):
+            if ambiente_dps == "PRODUCAO":
+                sem_nfse = transporte.dps_sem_nfse_producao(anterior, ident[3:])
+            else:
+                sem_nfse = (anterior.codigo_http == 404 and not
+                            (isinstance(anterior.dados, dict) and anterior.dados.get("chaveAcesso")))
+            if not sem_nfse:
                 resumo = _resumo(db, filtro, sondagens=sondagens, estado="CONSULTA_PREVIA_PENDENTE")
                 db.rollback()
                 return resumo

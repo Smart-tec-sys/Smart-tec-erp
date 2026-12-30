@@ -133,3 +133,38 @@ def test_contrato_v2_apenas_documentos_do_mesmo_host(producao):
     assert ct._resumo_openapi(json.dumps(doc).encode())["base_documentada"] == "/v2"
     doc["servers"] = [{"url": "https://sefin.nfse.gov.br/SefinNacional"}]
     assert ct._resumo_openapi(json.dumps(doc).encode())["base_documentada"] is None
+
+
+@pytest.mark.parametrize("codigo,dados,esperado", [
+    (404, {"tipoAmbiente":1,"versaoAplicativo":"sintetico","dataHoraProcessamento":"2026-12-29T12:00:00-03:00","erro":{"codigo":"E9999"}}, True),
+    (404, {}, False),
+    (404, None, False),
+    (404, {"tipoAmbiente":2,"versaoAplicativo":"sintetico","dataHoraProcessamento":"2026-12-29T12:00:00-03:00","erro":{"codigo":"E9999"}}, False),
+    (404, {"tipoAmbiente":1,"versaoAplicativo":"sintetico","dataHoraProcessamento":"2026-12-29T12:00:00-03:00","erro":{"codigo":"E9999"},"chaveAcesso":"1"*50}, False),
+    (200, {"tipoAmbiente":1,"chaveAcesso":"1"*50}, False),
+])
+def test_404_exige_envelope_oficial_producao(producao, codigo, dados, esperado):
+    assert t.dps_sem_nfse_producao(t.RespostaLeitura(codigo,dados), "1"*42) == esperado
+
+
+def test_configuracao_consulta_primeira_dps_sem_post(producao, monkeypatch):
+    from app.services import fiscal_nfse_controle as controle
+    empresa = SimpleNamespace(id=1)
+    tenant = TenantContext(1,1)
+    ctx = object()
+    cnpj = "11222333000181"
+    monkeypatch.setattr(c, "consulta_dps_disponivel", lambda *_: True)
+    monkeypatch.setattr(c, "_preparar_contexto", lambda *_: (empresa,cnpj,None,ctx))
+    consulta = Mock(return_value=t.RespostaLeitura(404,{"tipoAmbiente":1,
+        "versaoAplicativo":"sintetico","dataHoraProcessamento":"2026-12-29T12:00:00-03:00",
+        "erro":{"codigo":"E9999"}}))
+    enviar = Mock(side_effect=AssertionError("POST proibido"))
+    monkeypatch.setattr(t, "consultar_dps", consulta)
+    monkeypatch.setattr(t, "enviar_dps", enviar)
+    controle._verificar_numero_nacional(Mock(),tenant,empresa,cnpj,"3550308",10001,1)
+    consulta.assert_called_once_with(ctx,"/v2","35503082"+cnpj+"10001"+"000000000000001")
+    for response in (t.RespostaLeitura(200,{}), t.RespostaLeitura(404,None), t.RespostaLeitura(503,None)):
+        consulta.return_value=response
+        with pytest.raises(ValueError):
+            controle._verificar_numero_nacional(Mock(),tenant,empresa,cnpj,"3550308",10001,1)
+    enviar.assert_not_called()

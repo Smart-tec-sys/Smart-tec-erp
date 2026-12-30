@@ -1,5 +1,6 @@
-"""Reserva transacional e consulta local da DPS, sem assinatura real ou I/O fiscal.
+"""Reserva transacional e consulta local da DPS, sem assinatura de documento.
 
+Produção consulta a existência da DPS inicial via mTLS antes de gravar a sequência.
 Controle separado por ambiente; flags não autorizam transmissão. A reserva
 não corresponde a uma NFS-e emitida, nem altera os vínculos fiscais da venda.
 """
@@ -19,7 +20,7 @@ from app.models.fiscal_certificado_cofre import FiscalCertificadoCofreDB
 from app.models.pedido import PedidoDB
 from app.schemas.fiscal_nfse import ControleNfse, DpsLocal, EnsaioAssinaturaA1Nfse
 from app.services.fiscal_nfse_assinatura_a1 import ensaiar_xml_a1, validar_dps_local
-from app.services import fiscal_cadastros, fiscal_nfse_conexao, fiscal_service
+from app.services import fiscal_cadastros, fiscal_nfse_conexao, fiscal_nfse_transporte, fiscal_service
 from app.services import fiscal_nfse_ambiente as ambiente
 from app.services.fiscal_nfse_dps import NS, _documento, _municipio, montar_dps_local
 from app.services.fiscal_nfse_preparacao import preparar_nfse
@@ -128,6 +129,21 @@ def _confirmar_ambiente(dados, confirmacao):
         raise ValueError("Operação de outro ambiente bloqueada.")
 
 
+def _verificar_numero_nacional(db, tenant, empresa, cnpj, municipio, serie, numero):
+    """Consulta somente leitura, antes de gravar a sequência de produção."""
+    if not fiscal_nfse_conexao.consulta_dps_disponivel(db, tenant):
+        raise ValueError("Consulta nacional indisponível. Nenhuma sequência foi gravada.")
+    titular, cnpj_a1, _, contexto = fiscal_nfse_conexao._preparar_contexto(db, tenant)
+    if titular.id != empresa.id or cnpj_a1 != cnpj:
+        raise ValueError("Certificado não pertence à empresa ativa.")
+    ident = f"{municipio}2{cnpj}{serie:05d}{numero:015d}"
+    resposta = fiscal_nfse_transporte.consultar_dps(contexto, "/v2", ident)
+    if not fiscal_nfse_transporte.dps_sem_nfse_producao(resposta, ident):
+        if resposta.codigo_http == 200:
+            raise ValueError("Já existe NFS-e para esta DPS. Nenhuma sequência foi gravada; escolha uma série própria diferente.")
+        raise ValueError("A SEFIN não confirmou a inexistência da NFS-e para esta DPS. Nenhuma sequência foi gravada. Tente novamente ou consulte o suporte.")
+
+
 def configurar_numeracao(db, tenant, dados):
     _exigir(db, tenant)
     _confirmar_ambiente(dados, "confirmacao_producao")
@@ -141,6 +157,8 @@ def configurar_numeracao(db, tenant, dados):
                     != (cnpj, municipio, dados.serie, dados.proximo_numero)):
                 raise ValueError("Numeração já configurada. Não é permitido reinicializar ou alterar a sequência.")
         else:
+            if ambiente.atual() == "PRODUCAO":
+                _verificar_numero_nacional(db, tenant, empresa, cnpj, municipio, dados.serie, dados.proximo_numero)
             db.add(NumeracaoDpsDB(empresa_id=empresa.id, ambiente=ambiente.atual(), cnpj=cnpj, municipio=municipio,
                                  serie=dados.serie, proximo_numero=dados.proximo_numero, usuario_id=tenant.user_id))
         db.commit()

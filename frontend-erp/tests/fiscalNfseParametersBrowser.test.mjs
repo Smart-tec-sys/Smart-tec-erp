@@ -21,7 +21,7 @@ try{
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     const environment=production?'PRODUCAO':'HOMOLOGACAO', controlKey=production?'controle_producao':'controle_homologacao'
     const numberLabel=production?'Próximo número da DPS de produção':'Próximo número da DPS de teste'
-    const sequenceButton=production?'Configurar numeração de produção':'Configurar numeração de teste'
+    const sequenceButton=production?'Verificar e configurar numeração':'Configurar numeração de teste'
     let params={ambiente:environment,empresa_id:1,regime_tributario:'SIMPLES_NACIONAL',referencia:'a'.repeat(64),periodos:[],emissao_habilitada:false}
     if(controlEnabled)params[controlKey]={ambiente:environment,empresa_id:1,disponivel:true,serie:null,proximo_numero:null,contexto_valido:false,cofre_a1_armazenado:true,diagnostico_conexao_disponivel:diagnosticEnabled,consulta_dps_disponivel:dpsCode!==null,registros:[],transmissao_habilitada:false,aviso:'Somente local.'}
     let puts=0,sequencePuts=0,diagnosticPosts=0,dpsPosts=0,labPosts=0
@@ -113,7 +113,7 @@ try{
             await page.getByLabel(numberLabel).fill('7')
           }else assert.equal(await query.count(),0)
           if(dpsCode!==200){
-            await page.getByLabel('Confirmo que a série e o número estão livres',{exact:false}).check()
+            await page.getByLabel(production?'Autorizo o ERP a consultar e iniciar esta sequência própria':'Confirmo que a série e o número estão livres',{exact:false}).check()
             await page.getByRole('button',{name:sequenceButton}).click()
             await page.getByText('Próximo número local',{exact:false}).waitFor()
             assert.equal(await page.getByRole('button',{name:sequenceButton}).count(),0)

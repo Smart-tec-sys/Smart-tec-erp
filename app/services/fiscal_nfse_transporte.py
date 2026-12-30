@@ -173,6 +173,24 @@ def codigos_fiscais(obj):
                    if isinstance(v, str) and ERRO.fullmatch(v)})[:8]
 
 
+def dps_sem_nfse_producao(resposta, identificador):
+    """404 fiscal do contrato V2: não há NFS-e para este identificador.
+
+    Não confirma a série inteira livre, nem aceita um 404 de proxy, HTML,
+    ambiente diferente, erro sem envelope oficial ou chave de acesso.
+    """
+    obj = resposta.dados
+    return (ambiente.atual() == "PRODUCAO" and ID.fullmatch(identificador) is not None
+            and resposta.codigo_http == 404 and isinstance(obj, dict)
+            and type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == 1
+            and isinstance(obj.get("versaoAplicativo"), str) and bool(obj["versaoAplicativo"].strip())
+            and isinstance(obj.get("dataHoraProcessamento"), str) and bool(obj["dataHoraProcessamento"].strip())
+            and isinstance(obj.get("erro"), dict) and bool(codigos_fiscais(obj))
+            and not obj.get("chaveAcesso") and not obj.get("nfseXmlGZipB64")
+            and all(obj[k] in (identificador, "DPS" + identificador)
+                    for k in ("idDps", "idDPS") if k in obj))
+
+
 def rota_reconhecida(resposta):
     if resposta.codigo_http not in (400, 422) or not isinstance(resposta.dados, dict):
         return False
