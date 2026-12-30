@@ -44,6 +44,9 @@ def producao(fiscal, monkeypatch):
     # Somente o teste de reserva troca a identificação do bind SQLite; a guarda
     # real PostgreSQL/host/database é coberta nos testes de transporte.
     monkeypatch.setattr(amb, "banco_producao_autorizado", lambda db: True)
+    # Cenários de reserva usam confirmação nacional simulada; teste específico
+    # abaixo exercita a consulta sem abrir certificado ou rede reais.
+    monkeypatch.setattr(c, "_verificar_numero_nacional", lambda *_: None)
     return fiscal, payload
 
 
@@ -131,7 +134,9 @@ def test_timeout_marca_antes_post_nao_reenvia_e_concilia_so_com_get(producao,mon
     monkeypatch.setenv("SMARTTEC_NFSE_PRODUCAO_ENVIO","1")
     monkeypatch.setenv("SMARTTEC_NFSE_PRODUCAO_CONTRATO_CONFIRMADO","1")
     sondar=Mock(side_effect=AssertionError("produção não sonda rotas"))
-    consultar=Mock(return_value=tr.RespostaLeitura(404,{}))
+    consultar=Mock(return_value=tr.RespostaLeitura(404,{"tipoAmbiente":1,
+        "versaoAplicativo":"sintetico","dataHoraProcessamento":"2026-12-29T12:00:00-03:00",
+        "erro":{"codigo":"E9999"}}))
     def timeout(*_):
         with Session(db.bind) as outra:
             reg=outra.query(TentativaNfseDB).one()
