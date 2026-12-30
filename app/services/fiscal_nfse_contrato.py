@@ -87,6 +87,21 @@ class _ScriptsDocumentacao(HTMLParser):
                 self.paths.add(path)
 
 
+class _RedocDocumentacao(HTMLParser):
+    """Extrai somente referência explícita de ReDoc; não executa JavaScript."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.paths = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "redoc":
+            for name, value in attrs:
+                if name == "spec-url":
+                    path = _path_especificacao(value)
+                    if path:
+                        self.paths.add(path)
+
+
 def _inicializador_anunciado(conteudo):
     parser = _ScriptsDocumentacao()
     try:
@@ -98,8 +113,8 @@ def _inicializador_anunciado(conteudo):
 
 
 def _urls_anunciadas(html):
-    # Nao executar JS nem interpretar HTML. Apenas um URL literal e unico
-    # no campo url de configuracao Swagger, restrito ao proprio host.
+    # Não executar JavaScript. Ler apenas referências explícitas de Swagger
+    # ou ReDoc, restritas ao próprio host, base e arquivo JSON.
     try:
         text = unescape(html.decode("utf-8")).replace(r'\"', '"').replace(r"\'", "'")
     except UnicodeError:
@@ -109,6 +124,20 @@ def _urls_anunciadas(html):
             r"""(?<![\w])["']?url["']?\s*:\s*["']([^"'\r\n]{1,400})["']""", text, re.I
         ) if (caminho := _path_especificacao(m.group(1)))
     }
+    # ReDoc usa o atributo spec-url ou a configuração literal Redoc.init.
+    # Ambos continuam restritos pelo mesmo validador de host/HTTPS/base/JSON.
+    parser = _RedocDocumentacao()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (ValueError, RecursionError):
+        return set()
+    encontrados.update(parser.paths)
+    encontrados.update(
+        caminho for m in re.finditer(
+            r"""(?<![\w.])Redoc\.init\s*\(\s*["']([^"'\r\n]{1,400})["']""", text
+        ) if (caminho := _path_especificacao(m.group(1)))
+    )
     return encontrados
 
 
@@ -195,9 +224,12 @@ def _base_documentada(doc):
                 return None
         if u.query or u.fragment or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", u.path):
             return None
-        if u.path not in transporte.bases():
+        # O Swagger V2 oficial declara /v2/; o transporte usa /v2.
+        # Aceitar exclusivamente uma barra final da base documentada.
+        base = u.path[:-1] if u.path.endswith("/") else u.path
+        if base not in transporte.bases():
             return None
-        bases.add(u.path)
+        bases.add(base)
     return next(iter(bases)) if len(bases) == 1 else None
 
 
@@ -257,7 +289,10 @@ def _resumo_openapi(conteudo):
         if not isinstance(path, str) or len(path) > 240:
             continue
         op = _dict(op)
-        if _ROUTE_POST.fullmatch(path) and isinstance(op.get("post"), dict):
+        # Não confundir a emissão normal com /decisao-judicial/nfse.
+        rota_post = (path in ("/nfse", "/nfse/") if ambiente.atual() == "PRODUCAO"
+                     else _ROUTE_POST.fullmatch(path))
+        if rota_post and isinstance(op.get("post"), dict):
             posts.append((path, op["post"]))
         if _ROUTE_HEAD.fullmatch(path) and isinstance(op.get("head"), dict):
             heads.append(path)
@@ -281,7 +316,7 @@ def consultar_contrato(db, tenant):
 def consultar_contrato_ambiente(db, tenant):
     # Mesmo escopo da consulta HEAD ja habilitada; nenhuma nova flag de envio.
     if not conexao.consulta_dps_disponivel(db, tenant):
-        raise HTTPException(404, "Consulta de contrato de homologação indisponível.")
+        raise HTTPException(404, "Consulta de contrato NFS-e indisponível neste ambiente.")
     empresa, _, _, contexto = conexao._preparar_contexto(db, tenant)
     codigo_docs, tipo, corpo = _get(contexto, doc_path())
     codigo_spec = codigo_init = None
