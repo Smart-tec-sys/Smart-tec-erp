@@ -1,4 +1,4 @@
-import { configTranspassada, larguraTranspassada, larguraVaoAoVoltar, roloCompradoSobMedida, medidasIniciaisPecas, medidaPecaValida, type RoloPieceDraft, type RoloInstallation } from '../utils/roloInstallation'
+import { configTranspassada, larguraTranspassada, larguraVaoAoVoltar, roloCompradoSobMedida, medidasIniciaisPecas, medidaPecaValida, editarMedidaPeca, prepararMedidasPecas, conferirLargurasPecas, redistribuirLargurasPecas, normalizarMedidaPeca, type RoloPieceDraft, type RoloInstallation } from '../utils/roloInstallation'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { FloatingProductSuggestions } from './FloatingProductSuggestions'
 import { CurtainColorField } from './CurtainColorField'
@@ -276,11 +276,16 @@ export function BudgetProductRow({
   const individual = aceitaTranspassada && product.instalacaoRolo?.modo === 'INDIVIDUAL' ? product.instalacaoRolo : undefined
   const transpassada = aceitaTranspassada && !individual ? product.instalacaoRolo : undefined
   const pecasDraft=product.pecasRoloDraft ?? null
+  const [redistribuirPecas,setRedistribuirPecas] = useState(true)
   const setPecasDraft=(value:RoloPieceDraft[]|null|((old:RoloPieceDraft[]|null)=>RoloPieceDraft[]|null))=>{
     const next=typeof value==='function'?value(pecasDraft):value
     onChange({...product,pecasRoloDraft:next??undefined})
   }
-  const draftValido=pecasDraft?.length===product.quantity && pecasDraft.every(p=>medidaPecaValida(p,transpassada?.transpasse_cm ?? '0'))
+  const pecasProntas=pecasDraft ? prepararMedidasPecas(pecasDraft) : []
+  const cobertura=pecasDraft ? conferirLargurasPecas(product,pecasDraft) : null
+  const draftValido=pecasProntas.length===product.quantity && pecasProntas.every(p=>medidaPecaValida(p,transpassada?.transpasse_cm ?? '0')) && (!redistribuirPecas || cobertura?.corresponde)
+  const editarPeca=(indice:number,campo:'width'|'height',valor:string)=>setPecasDraft(old=>old ? editarMedidaPeca(product,old,indice,campo,valor,redistribuirPecas) : null)
+  const normalizarPeca=(indice:number,campo:'width'|'height')=>setPecasDraft(old=>old ? old.map((p,i)=>i===indice && (campo==='height'||p.larguraFixada) ? {...p,[campo]:normalizarMedidaPeca(p[campo])} : p) : null)
   const podeIndividualizar=Boolean(onIndividualizar && aceitaTranspassada && !individual && Number.isInteger(product.quantity) && product.quantity>=2 && product.quantity<=13 && parseDecimal(product.width)>0 && (!transpassada || larguraTranspassada(transpassada,product.quantity)))
   const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => {
     if (individual && key === 'quantity') return
@@ -623,18 +628,28 @@ export function BudgetProductRow({
             </select>
           </label>
           {transpassada && <label className="field"><span>Transpasse por encontro (cm)</span><input inputMode="decimal" value={transpassada.transpasse_cm} onChange={e => mudarTranspasse({...transpassada, transpasse_cm:e.target.value})} /></label>}
-          {transpassada && <small role={product.width ? 'status' : 'alert'}>{product.width ? `${product.quantity} peças de ${product.width} m de largura cada (medida para fabricação/compra)` : 'Informe o vão, transpasse positivo e 2 a 13 peças.'}</small>}
-          {podeIndividualizar && !pecasDraft && <button type="button" className="secondary-button" onClick={()=>setPecasDraft(medidasIniciaisPecas(product))}>Ajustar peças individualmente</button>}
+          {transpassada && !pecasDraft && <small role={product.width ? 'status' : 'alert'}>{product.width ? `${product.quantity} peças de ${product.width} m de largura cada (medida para fabricação/compra)` : 'Informe o vão, transpasse positivo e 2 a 13 peças.'}</small>}
+          {podeIndividualizar && !pecasDraft && <button type="button" className="secondary-button" onClick={()=>{setRedistribuirPecas(true);setPecasDraft(medidasIniciaisPecas(product))}}>Ajustar peças individualmente</button>}
           {podeIndividualizar && pecasDraft && <div className="rolo-piece-editor">
+            <label className="rolo-piece-auto"><input type="checkbox" checked={redistribuirPecas} onChange={e=>{
+              const ativo=e.target.checked
+              setRedistribuirPecas(ativo)
+              if(ativo) setPecasDraft(old=>old ? redistribuirLargurasPecas(product,old) : null)
+            }}/> Distribuir automaticamente a largura restante</label>
             <small>Informe a largura física (com transpasse, se houver) e altura de cada peça.</small>
             {pecasDraft.map((p,i)=><div className="rolo-piece-measures" key={i}>
               <strong>Peça {i+1}</strong>
-              <label className="field"><span>Largura (m)</span><input aria-label={`Largura peça ${i+1}`} inputMode="decimal" value={p.width} onChange={e=>setPecasDraft(old=>old?.map((x,j)=>j===i?{...x,width:e.target.value}:x)??null)}/></label>
-              <label className="field"><span>Altura (m)</span><input aria-label={`Altura peça ${i+1}`} inputMode="decimal" value={p.height} onChange={e=>setPecasDraft(old=>old?.map((x,j)=>j===i?{...x,height:e.target.value}:x)??null)}/></label>
+              <label className="field"><span>Largura (m){redistribuirPecas && (p.larguraFixada ? ' · fixa' : ' · auto.')}</span><input aria-label={`Largura peça ${i+1}`} inputMode="decimal" value={p.width} onChange={e=>editarPeca(i,'width',e.target.value)} onBlur={()=>normalizarPeca(i,'width')}/></label>
+              <label className="field"><span>Altura (m)</span><input aria-label={`Altura peça ${i+1}`} inputMode="decimal" value={p.height} onChange={e=>editarPeca(i,'height',e.target.value)} onBlur={()=>normalizarPeca(i,'height')}/></label>
             </div>)}
+            {cobertura && <small role={redistribuirPecas && !cobertura.corresponde ? 'alert' : 'status'}>
+              Largura total física: {cobertura.soma || '—'} m{redistribuirPecas && ` de ${cobertura.alvo} m`}
+              {redistribuirPecas && !cobertura.corresponde && (cobertura.diferenca ? ` · ${cobertura.faltante?'Faltam':'Excedem'} ${cobertura.diferenca} m. Revise as medidas.` : ' · Confira as larguras.')}
+            </small>}
             <div className="rolo-piece-actions">
+              {redistribuirPecas && pecasDraft.some(p=>p.larguraFixada) && <button type="button" className="secondary-button" onClick={()=>setPecasDraft(old=>old ? redistribuirLargurasPecas(product,old.map(p=>({...p,larguraFixada:false}))) : null)}>Redistribuir todas</button>}
               <button type="button" className="secondary-button" onClick={()=>setPecasDraft(null)}>Cancelar</button>
-              <button type="button" className="primary-button" disabled={!draftValido} onClick={()=>{if(draftValido){onIndividualizar?.(pecasDraft)}}}>Aplicar medidas</button>
+              <button type="button" className="primary-button" disabled={!draftValido} onClick={()=>{if(draftValido){onIndividualizar?.(pecasProntas)}}}>Aplicar medidas</button>
             </div>
           </div>}
           </>}

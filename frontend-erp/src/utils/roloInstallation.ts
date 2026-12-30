@@ -4,7 +4,7 @@ import type { BudgetProduct } from '../types/budget'
 type AutomaticInstallation = { tipo: 'TRANSPASSADA'; largura_vao_m: string; transpasse_cm: string; modo?: undefined }
 export type IndividualInstallation = { tipo: 'TRANSPASSADA' | 'LADO_A_LADO'; largura_vao_m: string; transpasse_cm: string; modo: 'INDIVIDUAL'; grupo: string; peca: number; total_pecas: number }
 export type RoloInstallation = AutomaticInstallation | IndividualInstallation
-export type RoloPieceDraft = { width: string; height: string }
+export type RoloPieceDraft = { width: string; height: string; larguraFixada?: boolean }
 const decimal = (v: string) => {
   const raw = v.trim().replace(',', '.')
   if (!/^\d+(\.\d+)?$/.test(raw) || raw.length > 30) return null
@@ -40,9 +40,89 @@ export function instalacaoRoloValida(item: Pick<BudgetProduct, 'instalacaoRolo' 
   const largura = larguraTranspassada(config, item.quantity)
   return Boolean(largura && decimal(largura)?.eq(decimal(item.width) ?? -1) && medidaPecaValida(item, config.transpasse_cm))
 }
+// Medidas em milímetros inteiros: descartar a fração de mm e arredondar
+// ao múltiplo de 5 mm mais próximo. Não normalizar o vão medido.
+const formatarMm = (mm: Decimal) => mm.div(1000).toFixed(3).replace(/(\.\d{2})0$/, '$1').replace('.', ',')
+export function normalizarMedidaPeca(valor: string): string {
+  const n = decimal(valor)
+  return n ? formatarMm(n.times(1000).floor().div(5).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).times(5)) : valor
+}
+
+function alvoFisicoMm(item: BudgetProduct): Decimal | null {
+  if (!validCount(item.quantity) || item.instalacaoRolo?.modo === 'INDIVIDUAL') return null
+  const config = item.instalacaoRolo
+  if (config) {
+    if (!larguraTranspassada(config, item.quantity)) return null
+    const vao = decimal(config.largura_vao_m)!, transpasse = decimal(config.transpasse_cm)!
+    return vao.times(1000).plus(transpasse.times(10).times(item.quantity - 1)).ceil()
+  }
+  const largura = decimal(item.width)
+  return largura?.gt(0) ? largura.times(item.quantity).times(1000).ceil() : null
+}
+
+/** Redistribuição por passos de 5 mm; sobra menor que 5 mm vai para a
+ * última peça automática. A soma física cobre o vão sem acumular erros. */
+export function redistribuirLargurasPecas(item: BudgetProduct, pecas: RoloPieceDraft[]): RoloPieceDraft[] {
+  const alvo = alvoFisicoMm(item)
+  if (!alvo || pecas.length !== item.quantity) return pecas
+  const livres = pecas.filter(p => !p.larguraFixada).length
+  if (!livres) return pecas
+  const fixas = pecas.filter(p => p.larguraFixada).map(p => decimal(normalizarMedidaPeca(p.width)))
+  const transpasseMm = (decimal(item.instalacaoRolo?.transpasse_cm ?? '0') ?? new Decimal(0)).times(10)
+  if (fixas.some(w => !w || w.times(1000).lte(transpasseMm))) return pecas
+  const resto = fixas.reduce<Decimal>((acc, w) => acc.minus(w!.times(1000)), alvo)
+  if (resto.lte(0)) return pecas
+  const passos = resto.div(5).floor(), base = passos.div(livres).floor()
+  const extras = passos.minus(base.times(livres)).toNumber()
+  const residual = resto.minus(passos.times(5))
+  let indice = 0
+  const sugeridas = pecas.map(p => {
+    if (p.larguraFixada) return p
+    const i = indice++
+    const mm = base.plus(i >= livres - extras ? 1 : 0).times(5).plus(i === livres - 1 ? residual : 0)
+    return {...p, width:formatarMm(mm)}
+  })
+  // Não substituir sugestões anteriores quando não há espaço para a
+  // quantidade de peças restante (incluindo o transpasse mínimo).
+  return sugeridas.some(p => !p.larguraFixada && !decimal(p.width)?.times(1000).gt(transpasseMm)) ? pecas : sugeridas
+}
+
+export function editarMedidaPeca(item: BudgetProduct, pecas: RoloPieceDraft[], indice: number,
+  campo: 'width' | 'height', valor: string, redistribuir = true): RoloPieceDraft[] {
+  const novas = pecas.map((p, i) => i === indice
+    ? {...p, [campo]:valor, ...(campo === 'width' ? {larguraFixada:true} : {})}
+    : p)
+  return campo === 'width' && redistribuir ? redistribuirLargurasPecas(item, novas) : novas
+}
+
+/** Os valores digitados permanecem editáveis até sair do campo/aplicar.
+ * A compensação em mm da peça automática não sofre outro arredondamento. */
+export function prepararMedidasPecas(pecas: RoloPieceDraft[]): RoloPieceDraft[] {
+  return pecas.map(p => ({
+    width:p.larguraFixada ? normalizarMedidaPeca(p.width) : p.width,
+    height:normalizarMedidaPeca(p.height),
+  }))
+}
+
+export function conferirLargurasPecas(item: BudgetProduct, pecas: RoloPieceDraft[]) {
+  const alvo = alvoFisicoMm(item)
+  const larguras = prepararMedidasPecas(pecas).map(p => decimal(p.width))
+  const soma = larguras.every(w => w && w.gt(0))
+    ? larguras.reduce<Decimal>((acc,w)=>acc.plus(w!.times(1000)),new Decimal(0))
+    : null
+  const diferenca = alvo && soma ? alvo.minus(soma) : null
+  return {
+    alvo:alvo ? formatarMm(alvo) : '',
+    soma:soma ? formatarMm(soma) : '',
+    corresponde:diferenca?.eq(0) ?? false,
+    diferenca:diferenca && !diferenca.eq(0) ? formatarMm(diferenca.abs()) : '',
+    faltante:diferenca?.gt(0) ?? false,
+  }
+}
 export function medidasIniciaisPecas(item: BudgetProduct): RoloPieceDraft[] {
   if (!validCount(item.quantity) || item.instalacaoRolo?.modo === 'INDIVIDUAL') return []
-  return Array.from({length:item.quantity}, () => ({width:item.width,height:item.height}))
+  const pecas = Array.from({length:item.quantity}, () => ({width:item.width,height:normalizarMedidaPeca(item.height)}))
+  return redistribuirLargurasPecas(item, pecas)
 }
 /** Substitui o grupo por itens reais de quantidade 1. Primeiro ID histórico
  * mantido, demais novos; desconto fixo dividido em centavos e sem simulação antiga. */

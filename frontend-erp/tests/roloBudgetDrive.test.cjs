@@ -102,7 +102,7 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
   const { larguraTranspassada } = await import(pathToFileURL(path.join(root, 'utils/roloInstallation.ts')))
   assert.equal(Number(larguraTranspassada({ ...changed.instalacaoRolo, transpasse_cm: '5' }, 2).replace(',', '.')), 0.775)
   assert.equal(larguraTranspassada(changed.instalacaoRolo, 1), '')
-  const { individualizarRolo, instalacaoRoloValida } = await import(pathToFileURL(path.join(root,'utils/roloInstallation.ts')))
+  const { individualizarRolo, instalacaoRoloValida, normalizarMedidaPeca, medidasIniciaisPecas, editarMedidaPeca, prepararMedidasPecas, conferirLargurasPecas, redistribuirLargurasPecas } = await import(pathToFileURL(path.join(root,'utils/roloInstallation.ts')))
   const trans = {...changed, discount:10.01, quantity:3, width:'1,787', height:'2,35',
     instalacaoRolo:{tipo:'TRANSPASSADA',largura_vao_m:'5,22',transpasse_cm:'7'}}
   let split
@@ -110,14 +110,55 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
   const button=(tree,text)=>nodes(tree).find(n=>n.type==='button'&&n.props.children===text)
   button(BudgetProductRow(splitProps(trans)),'Ajustar peças individualmente').props.onClick()
   assert.equal(changed.pecasRoloDraft.length,3)
-  assert.equal(changed.pecasRoloDraft[0].width,'1,787')
+  assert.deepEqual(changed.pecasRoloDraft.map(p=>p.width),['1,785','1,785','1,79'])
+  for(const [entrada,saida] of [['1,8755','1,875'],['1,8745','1,875'],['1,8729','1,87'],['1,7867','1,785'],['0,0099','0,01']]) {
+    assert.equal(normalizarMedidaPeca(entrada),saida)
+  }
+  const widths=pieces=>prepararMedidasPecas(pieces).map(p=>p.width)
+  let video=medidasIniciaisPecas(trans)
+  video=editarMedidaPeca(trans,video,0,'width','0,72')
+  assert.deepEqual(widths(video),['0,72','2,32','2,32'])
+  video=editarMedidaPeca(trans,video,1,'width','2,30')
+  assert.deepEqual(widths(video),['0,72','2,30','2,34'])
+  video=editarMedidaPeca(trans,video,0,'height','1,8745')
+  assert.deepEqual(prepararMedidasPecas(video).map(p=>p.height),['1,875','2,35','2,35'])
+  assert.ok(conferirLargurasPecas(trans,video).corresponde)
+  // Alterar uma peça fixa novamente preserva as outras fixas.
+  video=editarMedidaPeca(trans,video,0,'width','0,70')
+  assert.deepEqual(widths(video),['0,70','2,30','2,36'])
+  const impossivel=editarMedidaPeca(trans,video,0,'width','5,35')
+  assert.equal(conferirLargurasPecas(trans,impossivel).corresponde,false)
+  assert.deepEqual(widths(editarMedidaPeca(trans,video,0,'width','0,80',false)),['0,80','2,30','2,36'])
+  assert.deepEqual(widths(redistribuirLargurasPecas(trans,video.map(p=>({...p,larguraFixada:false})))),['1,785','1,785','1,79'])
+  // Resíduo em mm preservado, sem perder a cobertura ou arredondar o vão.
+  const residual={...trans,instalacaoRolo:{...trans.instalacaoRolo,largura_vao_m:'5,221'}}
+  const pecasResiduo=medidasIniciaisPecas(residual)
+  assert.deepEqual(widths(pecasResiduo),['1,785','1,785','1,791'])
+  assert.ok(conferirLargurasPecas(residual,pecasResiduo).corresponde)
+  // Lado a lado (sem transpasse): manter quantidade x largura original.
+  const lado={...trans,instalacaoRolo:undefined,width:'1,875',quantity:4}
+  let ladoPecas=medidasIniciaisPecas(lado)
+  ladoPecas=editarMedidaPeca(lado,ladoPecas,0,'width','1,50')
+  assert.deepEqual(widths(ladoPecas),['1,50','2,00','2,00','2,00'])
+  assert.ok(conferirLargurasPecas(lado,ladoPecas).corresponde)
+  for(let quantity=2;quantity<=13;quantity++){
+    const grupo={...trans,quantity,instalacaoRolo:{...trans.instalacaoRolo,largura_vao_m:'6,513'}}
+    const pecas=medidasIniciaisPecas(grupo)
+    assert.equal(pecas.length,quantity)
+    assert.ok(conferirLargurasPecas(grupo,pecas).corresponde)
+  }
   const edit=(label,value)=>{
     const input=nodes(BudgetProductRow(splitProps(changed))).find(n=>n.type==='input'&&n.props['aria-label']===label)
     assert.ok(input,label)
     input.props.onChange({target:{value}})
   }
   edit('Largura peça 1','0,64');edit('Altura peça 1','0,95')
+  assert.deepEqual(widths(changed.pecasRoloDraft),['0,64','2,36','2,36'])
   edit('Largura peça 2','2,20');edit('Altura peça 2','2,11')
+  assert.deepEqual(widths(changed.pecasRoloDraft),['0,64','2,20','2,52'])
+  edit('Largura peça 1','5,35')
+  assert.ok(button(BudgetProductRow(splitProps(changed)),'Aplicar medidas').props.disabled)
+  edit('Largura peça 1','0,64')
   edit('Largura peça 3','2,52');edit('Altura peça 3','2,35')
   button(BudgetProductRow(splitProps(changed)),'Aplicar medidas').props.onClick()
   assert.equal(split.length,4)
