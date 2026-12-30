@@ -96,9 +96,9 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
     const product = { ...initial, priceManual }
     const select = drive(BudgetProductRow(rowProps(product)))
     assert.ok(select, 'a opção de motorização é configurável no próprio item')
-    assert.deepEqual(nodes(select).filter(n => n.type === 'option').map(n => [n.props.value, n.props.children]), [['manual', 'Não'], ['motorizado', 'Sim']])
+    assert.deepEqual(nodes(select).filter(n => n.type === 'option').map(n => [n.props.value, n.props.children]), [['manual', 'Manual'], ['motorizado', 'Motorizado']])
     select.props.onChange({ target: { value: 'motorizado' } })
-    assert.deepEqual(changed, { ...product, acionamento: 'motorizado', motorProdutoId: undefined, kitProdutoId: undefined, rolo: undefined, suggestedPrice: undefined }, 'troca preserva identidade, cor, medidas e preço existente')
+    assert.deepEqual(changed, { ...product, acionamento: 'motorizado', comandoManual: undefined, motorProdutoId: undefined, kitProdutoId: undefined, rolo: undefined, suggestedPrice: undefined, motorPrice: undefined, motorPriceManual: false, motorSuggestedPrice: undefined }, 'troca preserva identidade, cor, medidas e preço existente')
     assert.equal(drive(BudgetProductRow(rowProps(changed))).props.value, 'motorizado')
   }
   assert.equal(drive(BudgetProductRow(rowProps({ ...initial, roloKind: 'MOTORIZADA', acionamento: undefined }))).props.value, 'motorizado', 'produto legado motorizado mantém o padrão')
@@ -111,10 +111,10 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
 
   const measures = nodes(BudgetProductRow({ ...rowProps(initial), compactMotorHelp: true })).find(n => n.props?.className === 'product-field-measures')
   assert.ok(!nodes(measures).some(n => n.type?.name === 'RoloMotorSelector'), 'Motor? Não não abre a lista')
-  const motorizedMeasures = nodes(BudgetProductRow({
+  const motorizedRow = nodes(BudgetProductRow({
     ...rowProps({ ...initial, acionamento: 'motorizado' }), compactMotorHelp: true,
-  })).find(n => n.props?.className === 'product-field-measures')
-  assert.ok(nodes(motorizedMeasures).some(n => n.type?.name === 'RoloMotorSelector'), 'Motor? Sim abre a lista junto às medidas')
+  }))
+  assert.ok(motorizedRow.some(n => n.type?.name === 'RoloMotorSelector'), 'Motorizado abre a lista de motores no item')
   const missingMeasures = nodes(BudgetProductRow({ ...rowProps({ ...initial, width: '0', height: '' }), compactMotorHelp: true, validationAttempted: true }))
   const invalidInputs = missingMeasures.filter(n => n.type === 'input' && n.props['aria-invalid'])
   assert.equal(invalidInputs.length, 2, 'erros apontam largura e altura afetadas')

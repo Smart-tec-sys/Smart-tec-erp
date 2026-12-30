@@ -9,7 +9,11 @@ import type { RoloState } from './rolo'
 import type { DoubleVisionState } from './double_vision'
 export type CommercialType = 'Decorador' | 'Varejo' | 'Consumidor final'
 export type CommercialProfile = 'DECORADOR' | 'VAREJO' | 'CONSUMIDOR_FINAL'
+export type AcionamentoFornecedor = 'MANUAL' | 'MOTORIZADA' | 'NAO_SE_APLICA'
+export const labelAcionamentoFornecedor = (value?: AcionamentoFornecedor | null) =>
+  value === 'MANUAL' ? 'Manual' : value === 'MOTORIZADA' ? 'Motorizada' : value === 'NAO_SE_APLICA' ? 'Não se aplica' : 'Não informado'
 export type OfertaFornecedor = {
+  acionamento?: AcionamentoFornecedor | null
   modalidade: 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'
   unidade: 'M2' | 'UN'
   fornecedor_id: number
@@ -21,6 +25,8 @@ export type OfertaFornecedor = {
   area_minima_m2?: number | string | null
   cores?: string[]
 }
+export const acionamentoItemFornecedor = (oferta: OfertaFornecedor) =>
+  oferta.acionamento === 'MANUAL' ? 'manual' : oferta.acionamento === 'MOTORIZADA' ? 'motorizado' : undefined
 export type ApiProduct = {
   oferta_fornecedor?: OfertaFornecedor
   oferta_fornecedor_indisponivel?: boolean
@@ -107,7 +113,7 @@ export type ApiClient = {
   permitir_exceder?: boolean | null
   observacoes?: string | null
 }
-export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO'; cortina?: CurtainState; rolo?: { comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number; preco_unitario_motor_manual?: boolean; preco_unitario_motor_sugerido?: number; preco_unitario_motor_negociado?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
+export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO' | 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'; fornecedor?: { acionamento?: AcionamentoFornecedor | null }; cortina?: CurtainState; rolo?: { comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number; preco_unitario_motor_manual?: boolean; preco_unitario_motor_sugerido?: number; preco_unitario_motor_negociado?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
 export type PaymentMode = 'AVISTA' | 'PARCELADO' | 'ENTRADA_SALDO'
 export type BudgetPaymentInstallment = {
   id?: number
@@ -363,7 +369,7 @@ export const commercialSubtotal = (
 ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
 
 export const permiteSubstituicaoTecido = (item: BudgetProduct) =>
-  Boolean(item.productId && !item.acessorioRolo && !item.curtain &&
+  Boolean(item.productId && !item.ofertaFornecedor && !item.acessorioRolo && !item.curtain &&
     /^(ROLO|ROMANA|PAINEL|DOUBLE VISION|SHANGRILA|SHANGRI LA)/.test(
       normalizeSearch(item.modelTechnical).replace(/_/g, ' ')
     ))

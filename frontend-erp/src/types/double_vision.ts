@@ -2,7 +2,8 @@ import type { ApiProduct, BudgetProduct, CommercialType } from './budget'
 
 const normalize = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replaceAll('_', ' ')
 
-export function doubleVisionKind(p: Pick<ApiProduct, 'modelo_tecnico' | 'modelo' | 'nome'>): 'MANUAL' | 'MOTORIZADA' | null {
+export function doubleVisionKind(p: Pick<ApiProduct, 'modelo_tecnico' | 'modelo' | 'nome' | 'oferta_fornecedor' | 'oferta_fornecedor_indisponivel'>): 'MANUAL' | 'MOTORIZADA' | null {
+  if (p.oferta_fornecedor || p.oferta_fornecedor_indisponivel) return null
   const text = normalize(`${p.modelo_tecnico || ''} ${p.modelo || ''} ${p.nome}`)
   if (!text.includes('DOUBLE VISION')) return null
   if (text.includes('MOTORIZ')) return 'MOTORIZADA'

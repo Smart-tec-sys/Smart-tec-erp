@@ -10,7 +10,7 @@ import { ProductCommercialForm } from '../components/ProductCommercialForm'
 import { productSortLabels, sortProducts, type ProductSort } from './productSorting'
 import './productsLayout.css'
 import type { ApiProduct } from '../types/budget'
-import { formatCurrency, productColor, productCost } from '../types/budget'
+import { formatCurrency, productColor, productCost, labelAcionamentoFornecedor } from '../types/budget'
 import { emptyProductFilters, indexProduct, normalizeProductSearch, productFilterKeys, productFilterLabels, productFilterOptions } from './productFilters'
 
 export function ProductsPage() {
@@ -263,7 +263,7 @@ export function ProductsPage() {
                                             <tr key={product.id} onClick={() => openDetail(product)} style={{ cursor: 'pointer' }}>
                                                 <td><strong>{product.id}</strong></td>
                                                 <td>
-                                                    <strong className="products-name" title={product.nome}>{commercialDisplayText(product.nome, [product.codigo_interno || '', product.codigo || '', product.codigo_barras || ''])}</strong>
+                                                    <strong className="products-name" title={product.nome}>{commercialDisplayText(product.nome, [product.codigo_interno || '', product.codigo || '', product.codigo_barras || ''])}{product.oferta_fornecedor && product.oferta_fornecedor.acionamento !== 'NAO_SE_APLICA' ? ' — ' + labelAcionamentoFornecedor(product.oferta_fornecedor.acionamento) : ''}</strong>
                                                     {product.codigo_interno && <small>Cód: {product.codigo_interno}</small>}
                                                 </td>
                                                 <td>{product.grupo_produto || product.grupo_tecnico || '-'}</td>

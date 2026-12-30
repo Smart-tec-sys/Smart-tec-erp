@@ -53,3 +53,26 @@ automaticamente documentos já salvos.
   assistente de perfil padrão da empresa. A produção continua sob a flag
   e autorizações existentes.
 - Validar upload e orçamento em homologação antes de promover a produção.
+
+## Acionamento da oferta (revisão da V1)
+
+- Manual, Motorizada ou Não se aplica é obrigatório no cadastro e modelo XLSX
+  de **produto comprado**. O catálogo próprio mantém as classificações e
+  simulações industriais existentes. A versão motorizada comprada deve ter
+  o preço completo da tabela, incluindo o motor; não há adicional automático.
+- A identidade da oferta passa a ser fornecedor + tabela + SKU + acionamento.
+  A mesma tabela pode ter as duas versões, cada uma com seu ID e custo;
+  códigos internos, se usados, continuam únicos.
+- Acionamento já registrado é imutável. Uma oferta antiga sem acionamento
+  fica como Não informado, sem inferência pelo nome. A edição permite
+  classificá-la explicitamente, sem sobrescrever outra versão. O importador
+  sinaliza colisões com oferta antiga de acionamento indefinido.
+- O servidor valida a versão, registra seu acionamento no item e no snapshot
+  comercial e inclui Manual/Motorizada na descrição do documento novo ou
+  recalculado. Não utiliza a receita industrial nem adiciona motor/kit.
+  Documentos históricos não recalculados são preservados.
+- A busca de produtos mostra as versões separadamente. Ao selecionar a oferta,
+  o acionamento é informativo; a mudança de versão é feita pela seleção de
+  outra oferta, não pela alteração do motor industrial.
+- O modelo XLSX anterior desta V1 ainda não publicada não tem a coluna nova.
+  Baixe o modelo atualizado antes de importar produtos.

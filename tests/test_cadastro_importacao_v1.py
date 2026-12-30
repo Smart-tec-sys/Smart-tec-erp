@@ -61,7 +61,7 @@ def arquivo(entidade, linhas):
 def produto(nome="Rolô 3% Elegance", fornecedor="Revenda A", tabela="2026", sku="001", preco="85", **extras):
     return dict(nome=nome, fornecedor=fornecedor, tabela=tabela, codigo_fornecedor=sku,
                 preco=preco, modalidade="Comprado sob medida", area_minima="1", unidade="M2",
-                cores="BRANCO;CINZA") | extras
+                cores="BRANCO;CINZA", acionamento="Manual") | extras
 
 
 def importar(db, entidade, rows):
@@ -145,6 +145,8 @@ def test_pronto_proprio_e_estoque_sem_movimentacao(banco):
     produto(preco="nan"),
     produto(unidade="UN"),
     produto(modalidade=""),
+    produto(acionamento=""),
+    produto(acionamento="automático"),
 ])
 def test_erro_bloqueia_lote_inteiro(banco, row):
     content = arquivo("produtos", [produto(sku="valido"), row])
@@ -183,7 +185,7 @@ def test_falha_no_lote_reverte_produto_e_catalogo(banco):
 
 def test_cadastro_manual_e_isolamento(banco):
     dados = s.ProdutoFornecedorInput(nome="Rolô Elegance", modalidade="FORNECEDOR_SOB_MEDIDA",
-        fornecedor_id=1, tabela="Tabela A", codigo_fornecedor="00001", unidade="M2", preco="85,00", area_minima="1")
+        fornecedor_id=1, tabela="Tabela A", codigo_fornecedor="00001", unidade="M2", acionamento="MANUAL", preco="85,00", area_minima="1")
     result = s.cadastrar_produto_fornecedor(banco, TENANT, dados)
     assert result["oferta_fornecedor"]["fornecedor_id"] == 1
     assert result["codigo_fornecedor"] == "00001"
@@ -266,7 +268,7 @@ def test_edicao_de_oferta_preserva_identidade_e_historico(catalogo):
     tenant = TenantContext(empresa_id=1, user_id=7)
     novo = s.cadastrar_produto_fornecedor(db, tenant, s.ProdutoFornecedorInput(
         nome="Rolô Fornecedor teste", modalidade="FORNECEDOR_PRONTO", fornecedor_id=1, tabela="V1",
-        codigo_fornecedor="SKU-TESTE", unidade="UN", preco="100"))
+        codigo_fornecedor="SKU-TESTE", unidade="UN", preco="100", acionamento="MANUAL"))
     original = deepcopy(novo["oferta_fornecedor"])
     editado = s.atualizar_produto_fornecedor(db, tenant, novo["id"], s.ProdutoFornecedorUpdate(
         nome="Rolô comprado atualizado", preco="120", situacao="Ativo"))
@@ -285,3 +287,72 @@ def test_area_minima_zero_explicitamente_sem_minimo(banco):
     resultado = calcular_produto_fornecedor(oferta, [], ".5", ".5", 1, 2)
     assert resultado["base_faturavel"] == Decimal(".25")
     assert resultado["subtotal"] == Decimal("42.50")
+
+
+def test_versoes_manual_motorizada_mesmo_sku_precos_e_documento(banco):
+    rows = [produto(nome="Rolô Screen", preco="85"),
+            produto(nome="Rolô Screen", preco="180", acionamento="Motorizada"),
+            produto(nome="Rolô Screen", preco="92", fornecedor="Revenda B")]
+    assert importar(banco, "produtos", rows)["inseridos"] == 3
+    assert importar(banco, "produtos", rows)["inseridos"] == 0
+    ps = banco.query(ProdutoDB).order_by(ProdutoDB.id).all()
+    ofertas = [localizar_catalogo_fornecedor(banco, 1, p.id) for p in ps]
+    assert [o["acionamento"] for o in ofertas] == ["MANUAL", "MOTORIZADA", "MANUAL"]
+    data = OrcamentoInput(cliente_id=1, perfil_comercial="VAREJO", itens=[
+        dict(tipo_item="PRODUTO", produto_id=p.id, descricao="Rolô Screen", modelo_tecnico="ROLO",
+             unidade="M²", quantidade=2, largura=1, altura=2, cor="BRANCO", preco_unitario=1)
+        for p in ps])
+    doc = SimpleNamespace(itens=[])
+    with patch("app.services.rolo_simulacao.simular_rolo", side_effect=AssertionError("motor industrial indevido")):
+        calcular_itens(banco, doc, data, 1, SimpleNamespace)
+    assert [i.subtotal for i in doc.itens] == [Decimal("680.00"), Decimal("1440.00"), Decimal("736.00")]
+    assert [i.acionamento for i in doc.itens] == ["manual", "motorizado", "manual"]
+    assert [i.descricao for i in doc.itens] == ["Rolô Screen — Manual", "Rolô Screen — Motorizada", "Rolô Screen — Manual"]
+    assert doc.itens[1].dados_tecnicos["fornecedor"]["acionamento"] == "MOTORIZADA"
+    assert "rolo" not in doc.itens[1].dados_tecnicos
+
+    data.itens[1].acionamento = "manual"
+    with pytest.raises(ValueError, match="Acionamento diverge"):
+        calcular_itens(banco, SimpleNamespace(itens=[]), data, 1, SimpleNamespace)
+    data.itens[1].acionamento = "motorizado"
+    data.itens[1].dados_tecnicos = {"rolo": {"motor_produto_id": 355}}
+    with pytest.raises(ValueError, match="não aceita componentes"):
+        calcular_itens(banco, SimpleNamespace(itens=[]), data, 1, SimpleNamespace)
+
+
+def test_versao_legada_sem_acionamento_nao_inferida(banco):
+    importar(banco, "produtos", [produto()])
+    p = banco.query(ProdutoDB).one()
+    empresa = banco.get(EmpresaDB, 1)
+    config = deepcopy(empresa.configuracoes)
+    del config[CHAVE_CATALOGOS]["1"]["tabelas"]["2026"]["produtos"][str(p.id)]["acionamento"]
+    empresa.configuracoes = config
+    banco.commit()
+    assert localizar_catalogo_fornecedor(banco, 1, p.id)["acionamento"] is None
+    prev = s.previa(banco, "produtos", arquivo("produtos", [produto(acionamento="Motorizada")]), "modelo.xlsx", TENANT)
+    assert prev["erros"] == 1 and "Classifique" in prev["linhas"][0]["motivo"]
+
+
+def test_acionamento_identidade_imutavel_edicao(catalogo):
+    db, _, _, _ = catalogo
+    tenant = TenantContext(empresa_id=1, user_id=7)
+    novo = s.cadastrar_produto_fornecedor(db, tenant, s.ProdutoFornecedorInput(
+        nome="Rolô fornecedor", modalidade="FORNECEDOR_PRONTO", fornecedor_id=1, tabela="V1",
+        codigo_fornecedor="DRIVE", unidade="UN", preco="100", acionamento="MANUAL"))
+    with pytest.raises(ValueError, match="faz parte da identidade"):
+        s.atualizar_produto_fornecedor(db, tenant, novo["id"], s.ProdutoFornecedorUpdate(
+            nome="Rolô fornecedor", preco="120", acionamento="MOTORIZADA"))
+    cfg = deepcopy(db.get(EmpresaDB,1).configuracoes)
+    del cfg[CHAVE_CATALOGOS]["1"]["tabelas"]["V1"]["produtos"][str(novo["id"])]["acionamento"]
+    db.get(EmpresaDB,1).configuracoes=cfg
+    db.commit()
+    editado=s.atualizar_produto_fornecedor(db, tenant, novo["id"], s.ProdutoFornecedorUpdate(
+        nome="Rolô fornecedor", preco="120", acionamento="MOTORIZADA"))
+    assert editado["oferta_fornecedor"]["acionamento"] == "MOTORIZADA"
+
+
+def test_produto_sem_acionamento_aplicavel(banco):
+    importar(banco, "produtos", [produto(nome="Suporte pronto", unidade="UN", modalidade="Comprado pronto",
+                                        area_minima="", acionamento="Não se aplica")])
+    p=banco.query(ProdutoDB).one()
+    assert localizar_catalogo_fornecedor(banco,1,p.id)["acionamento"] == "NAO_SE_APLICA"

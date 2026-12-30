@@ -2,6 +2,22 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 CHAVE_CATALOGOS = "catalogos_fornecedores_v1"
+ACIONAMENTOS = {"MANUAL", "MOTORIZADA", "NAO_SE_APLICA"}
+
+
+def acionamento_oferta(oferta):
+    """Nenhum acionamento é presumido para ofertas legadas."""
+    valor = oferta.get("acionamento")
+    if valor is None:
+        return None
+    if valor not in ACIONAMENTOS:
+        raise ValueError("Acionamento inválido na tabela do fornecedor.")
+    return valor
+
+
+def acionamento_item(oferta):
+    return {"MANUAL": "manual", "MOTORIZADA": "motorizado"}.get(acionamento_oferta(oferta))
+
 
 
 class OfertaFornecedorIndisponivel(ValueError):
@@ -106,7 +122,11 @@ def localizar_catalogo_fornecedor(db, empresa_id, produto_id):
                 raise OfertaFornecedorIndisponivel("Vínculo de produto inconsistente.")
             condicao = catalogo["condicao_padrao"]
             descontos = catalogo["condicoes_pagamento"][condicao]
-            encontrados.append(dict(produto, fornecedor_id=fornecedor.id,
+            try:
+                acionamento = acionamento_oferta(produto)
+            except ValueError as exc:
+                raise OfertaFornecedorIndisponivel(str(exc)) from exc
+            encontrados.append(dict(produto, acionamento=acionamento, fornecedor_id=fornecedor.id,
                 fornecedor_nome=fornecedor.nome, tabela_id=tabela_id,
                 condicao=condicao, descontos=descontos,
                 custo_liquido=str(calcular_custo_liquido(produto["preco_bruto"], descontos))))

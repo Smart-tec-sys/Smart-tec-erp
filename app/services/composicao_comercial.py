@@ -218,6 +218,7 @@ def _aplicar_preco_motor_comercial(db, tenant_id, valores, item, simulacao, perf
 def _validar_acessorios_rolo(db, itens, tenant_id, perfil):
     from app.services.rolo_receita import listar_acessorios_comando_rolo
     from app.services.rolo_simulacao import RoloSimulacaoInput, _tipo_rolo
+    from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor
 
     acessorios = [item for item in itens if (item.dados_tecnicos or {}).get("acessorio_rolo") is not None]
     if not acessorios:
@@ -229,6 +230,8 @@ def _validar_acessorios_rolo(db, itens, tenant_id, perfil):
         produto = db.query(ProdutoDB).filter_by(id=item.produto_id, empresa_id=tenant_id).one_or_none()
         if produto is None:
             raise ValueError(f"Produto {item.produto_id} não encontrado para a empresa ativa")
+        if localizar_catalogo_fornecedor(db, tenant_id, produto.id):
+            continue
         tipo = _tipo_rolo(produto)
         acionamento = str(item.acionamento or ("motorizado" if tipo == "MOTORIZADA" else "manual")).lower()
         if tipo and acionamento in {"motorizado", "motorizada"}:
@@ -493,7 +496,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
         if item.servico_id is not None:
             raise ValueError("Produto não deve informar serviço.")
         if item.produto_id is not None:
-            from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor, calcular_produto_fornecedor
+            from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor, calcular_produto_fornecedor, acionamento_item
             oferta = localizar_catalogo_fornecedor(db, tenant_id, item.produto_id)
             if oferta:
                 produto_fornecedor = db.query(ProdutoDB).filter_by(id=item.produto_id, empresa_id=tenant_id).one_or_none()
@@ -502,13 +505,26 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                 entrada = item.dados_tecnicos or {}
                 if entrada.get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO" or entrada.get("acessorio_rolo") is not None:
                     raise ValueError("Oferta de fornecedor nao se aplica a este servico ou acessorio.")
+                drive = acionamento_item(oferta)
+                # A tabela é a autoridade: o valor declarado já contém o acionamento.
+                solicitado = str(item.acionamento or "").strip().lower()
+                if solicitado == "motorizada":
+                    solicitado = "motorizado"
+                if oferta.get("acionamento") is not None and solicitado and solicitado != drive:
+                    raise ValueError("Acionamento diverge da versão selecionada na tabela do fornecedor.")
+                if oferta.get("acionamento") is not None and any(entrada.get(k) for k in ("rolo", "romana_teto", "cortina", "double_vision")):
+                    raise ValueError("Produto comprado não aceita componentes ou receita de fabricação.")
                 cor = str(item.cor or "").strip()
                 if oferta.get("cores") and cor not in oferta["cores"]:
                     raise ValueError("Selecione uma cor da tabela do fornecedor.")
                 r = calcular_produto_fornecedor(oferta, oferta["descontos"], item.largura, item.altura, item.quantidade, MULTIPLICADORES[data.perfil_comercial])
                 preco = r["preco_unitario"]
                 base = r["base_faturavel"]
-                valores.update(modelo_tecnico=produto_fornecedor.modelo_tecnico,
+                # Identificação inequívoca também no orçamento, venda e PDF, sem expor o custo.
+                if drive:
+                    label = "Manual" if drive == "manual" else "Motorizada"
+                    valores["descricao"] = f"{produto_fornecedor.nome} — {label}"
+                valores.update(acionamento=drive, modelo_tecnico=produto_fornecedor.modelo_tecnico,
                     grupo_tecnico=produto_fornecedor.grupo_tecnico,
                     unidade="M²" if oferta["unidade"] == "M2" else "UN",
                     area=float(r["area_real_m2"]), preco_unitario=preco,
@@ -517,6 +533,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                     dados_tecnicos={"tipo_fornecimento": oferta["modalidade"],
                         "fornecedor": {"fornecedor_id": oferta["fornecedor_id"], "tabela_id": oferta["tabela_id"],
                             "condicao": oferta["condicao"], "descontos": oferta["descontos"],
+                            "acionamento": oferta.get("acionamento"), "codigo_fornecedor": oferta.get("codigo_fornecedor") or getattr(produto_fornecedor, "codigo_fornecedor", None),
                             "preco_bruto": oferta["preco_bruto"], "custo_unitario": str(r["custo_unitario"]),
                             "base_faturavel": str(base), "area_minima_m2": oferta.get("area_minima_m2")}})
                 _aplicar_preco_comercial(valores, item, preco, base)

@@ -30,6 +30,7 @@ export function technicalSimulationError(error: unknown): string {
 
 // Transporta somente as entradas dos componentes existentes; não calcula valores.
 function technicalItemDataBase(product: BudgetProduct) {
+  if (product.ofertaFornecedor) return null // A versão comprada já tem seu preço completo.
   if (product.acessorioRolo) return { acessorio_rolo: { vinculo: 'AMBIENTE' as const } }
   if (product.curtain) return { cortina: { ...product.curtain, result: undefined, error: undefined, simulationKey: undefined } }
   if (product.roloKind && product.motorProdutoId) return {

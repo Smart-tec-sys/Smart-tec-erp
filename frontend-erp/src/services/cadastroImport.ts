@@ -3,7 +3,7 @@ import { getApiAuthHeaders, getEmpresaId } from './auth'
 
 export type CadastroImportEntity = 'clientes' | 'fornecedores' | 'produtos'
 export type CadastroImportRow = {
-  linha: number; nome: string; fornecedor: string; tabela: string
+  linha: number; nome: string; fornecedor: string; tabela: string; acionamento?: string
   status: 'inserir' | 'ignorado' | 'erro'; motivo: string
 }
 export type CadastroImportPreview = {

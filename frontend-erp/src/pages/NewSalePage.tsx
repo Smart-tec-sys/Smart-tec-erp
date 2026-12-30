@@ -18,7 +18,7 @@ import { BudgetSummary } from '../components/BudgetSummary'
 import { createClient, createOrder, getAllProducts, getClients, getCommercialPartners, getFuncionariosCadastro, getRepresentatives,
   type ApiCommercialPartner, type ApiRepresentative, type ApiOrder, type OrderCreate } from '../services/api'
 import { listarServicos, type Servico } from '../services/servicos'
-import { precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
+import { acionamentoItemFornecedor, precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
   type ApiClient, type ApiProduct, type BudgetProduct, type BudgetService, type CommercialProfile, type CurtainState } from '../types/budget'
 import { romanaKey, type RomanaState } from '../types/romana'
 import { romanaTetoKey, romanaTetoPrecoManualPendente, type RomanaTetoState } from '../types/romana_teto'
@@ -302,7 +302,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
           grupo_tecnico: p.groupTechnical || null, modelo_tecnico: p.modelTechnical || null, unidade: p.unit || null,
           quantidade: p.quantity, largura: parseDecimal(p.width), altura: parseDecimal(p.height), area: parseDecimal(p.width) * parseDecimal(p.height) * p.quantity,
           preco_unitario: precoUnitarioFornecimento(p), preco_unitario_manual: Boolean(p.priceManual), desconto: p.discount, subtotal: productLineSubtotal(p,profileLabel[profile]), observacao_item: p.details || null, ambiente: p.environment.trim() || null, cor: p.color || null,
-          acionamento: p.acao_acionamento || p.acionamento || null, lado_comando: p.lado_comando || null,
+          acionamento: p.ofertaFornecedor ? acionamentoItemFornecedor(p.ofertaFornecedor) || null : p.acao_acionamento || p.acionamento || null, lado_comando: p.lado_comando || null,
           dados_tecnicos: technicalItemData(p) })),
         ...services.map(s => s.trocaPreview
           ? montarItemTroca(s,profileLabel[profile])

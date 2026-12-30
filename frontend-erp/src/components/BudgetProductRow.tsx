@@ -9,7 +9,7 @@ import { selectZeroOnFocus } from '../utils/selectZeroOnFocus'
 import { Minus, Plus, Trash2, PackagePlus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { ApiProduct, BudgetProduct, CommercialType } from '../types/budget'
-import { permiteSubstituicaoTecido, precoUnitarioFornecimento, commercialPrice, formatCurrency, normalizeSearch, parseDecimal, productColor, productLineSubtotal, negotiateProductPrice, restoreSuggestedProductPrice, suggestedProductPrice } from '../types/budget'
+import { acionamentoItemFornecedor, labelAcionamentoFornecedor, permiteSubstituicaoTecido, precoUnitarioFornecimento, commercialPrice, formatCurrency, normalizeSearch, parseDecimal, productColor, productLineSubtotal, negotiateProductPrice, restoreSuggestedProductPrice, suggestedProductPrice } from '../types/budget'
 const CREATE_PRODUCT_VALUE = '__CREATE_PRODUCT__'
 import { RomanaSimulation } from './RomanaSimulation'
 import { RomanaTetoSimulation } from './RomanaTetoSimulation'
@@ -129,7 +129,7 @@ const isFabricCatalogItem = (p: ApiProduct) => {
 }
 
 const displayModel = (p: ApiProduct) => {
-  if (p.oferta_fornecedor) return p.nome
+  if (p.oferta_fornecedor) return p.oferta_fornecedor.acionamento && p.oferta_fornecedor.acionamento !== 'NAO_SE_APLICA' ? p.nome + ' — ' + labelAcionamentoFornecedor(p.oferta_fornecedor.acionamento) : p.nome
   if (isFinishedProduct(p)) {
     if (romanaTetoKind(p)) return catalogModelName(p)
     if (/\bSCREEN\b/.test(normalizeSearch(p.nome || ''))) return `ROL\u00d4 ${screenCollectionLabel(p).toUpperCase()}`
@@ -248,13 +248,13 @@ export function BudgetProductRow({
   validationAttempted = false,
 }: Props) {
   const selected = catalog.find((p) => p.id === product.productId)
-  const isCurtain = !selected?.oferta_fornecedor && product.modelTechnical === 'CORTINA' && product.groupTechnical === 'TECIDOS_CORTINA'
+  const isCurtain = !selected?.oferta_fornecedor && !selected?.oferta_fornecedor_indisponivel && product.modelTechnical === 'CORTINA' && product.groupTechnical === 'TECIDOS_CORTINA'
   useEffect(() => {
     const oferta = selected?.oferta_fornecedor
     if (!oferta || !selected || (product.historico && !product.recalcular)) return
     const price = commercialPrice(selected, commercialType)
-    if (JSON.stringify(product.ofertaFornecedor) !== JSON.stringify(oferta) || product.suggestedPrice !== price || (!product.priceManual && product.price !== price)) {
-      onChange({ ...product, ofertaFornecedor: oferta, suggestedPrice: price, price: product.priceManual ? product.price : price,
+    if (product.acionamento !== acionamentoItemFornecedor(oferta) || JSON.stringify(product.ofertaFornecedor) !== JSON.stringify(oferta) || product.suggestedPrice !== price || (!product.priceManual && product.price !== price)) {
+      onChange({ ...product, ofertaFornecedor: oferta, acionamento: acionamentoItemFornecedor(oferta), acao_acionamento: undefined, motorProdutoId: undefined, kitProdutoId: undefined, motorPrice: undefined, motorPriceManual: false, motorSuggestedPrice: undefined, comandoManual: undefined, suggestedPrice: price, price: product.priceManual ? product.price : price,
         romanaKind: undefined, romanaTetoKind: undefined, roloKind: undefined, doubleVisionKind: undefined, curtain: undefined,
         romana: undefined, romanaTeto: undefined, rolo: undefined, doubleVision: undefined, substituicaoTecido: false,
         unit: oferta.unidade === 'M2' ? 'M²' : 'UN' })
@@ -283,7 +283,7 @@ export function BudgetProductRow({
       .filter((p) => p.oferta_fornecedor || !(isStandardLegacyVariant(p) && catalog.some(item => isStandardBase(item) && active(item))))
       .filter((p) => {
         const hay = normalizeSearch(
-          `${fabricDisplay(p).name} ${p.nome} ${p.produto_base || ''} ${p.codigo_interno || ''} ${p.codigo || ''} ${p.codigo_barras || ''} ${p.grupo_produto || ''} ${p.grupo_tecnico || ''} ${p.familia_tecnica || ''} ${p.modelo_tecnico || ''} ${p.modelo || ''} ${productColor(p)} ${p.oferta_fornecedor?.fornecedor_nome || ''} ${p.oferta_fornecedor?.tabela_id || ''} ${(p as CatalogWithSupplier).codigo_fornecedor || ''}`
+          `${p.oferta_fornecedor ? displayModel(p) : ''} ${fabricDisplay(p).name} ${p.nome} ${p.produto_base || ''} ${p.codigo_interno || ''} ${p.codigo || ''} ${p.codigo_barras || ''} ${p.grupo_produto || ''} ${p.grupo_tecnico || ''} ${p.familia_tecnica || ''} ${p.modelo_tecnico || ''} ${p.modelo || ''} ${productColor(p)} ${p.oferta_fornecedor?.fornecedor_nome || ''} ${p.oferta_fornecedor?.tabela_id || ''} ${(p as CatalogWithSupplier).codigo_fornecedor || ''}`
         )
         return terms.every((t) => hay.includes(t))
       })
@@ -424,7 +424,7 @@ export function BudgetProductRow({
       acessorioRolo: false,
       doubleVisionKind: dvKind,
       doubleVision: undefined,
-      acionamento: normalizeRoloDrive(preserveRoloDrive && rlKind && rlKind === product.roloKind
+      acionamento: oferta ? acionamentoItemFornecedor(oferta) : normalizeRoloDrive(preserveRoloDrive && rlKind && rlKind === product.roloKind
         ? product.acionamento ?? (rlKind === 'MOTORIZADA' ? 'motorizado' : 'manual')
         : rlKind === 'MOTORIZADA' ? 'motorizado' : 'manual'),
     })
@@ -583,6 +583,7 @@ export function BudgetProductRow({
           )}
         </label>
         {selected?.oferta_fornecedor && <div className="field"><span>Fornecedor</span><strong>{selected.oferta_fornecedor.fornecedor_nome}</strong><small>Compra: {selected.oferta_fornecedor.condicao} | Tabela: {selected.oferta_fornecedor.tabela_id}</small></div>}
+        {selected?.oferta_fornecedor && <div className="field product-field-drive"><span>Acionamento</span><strong>{labelAcionamentoFornecedor(product.historico && !product.recalcular ? product.historico.dados_tecnicos?.fornecedor?.acionamento : selected.oferta_fornecedor.acionamento)}</strong></div>}
         {product.roloKind && (
           <div className="field product-field-drive">
           <label className="field">
@@ -659,7 +660,7 @@ export function BudgetProductRow({
         </div>
       </div>
       </fieldset>
-      {!product.acessorioRolo && (!product.historico || product.recalcular) && <>
+      {!product.acessorioRolo && !product.ofertaFornecedor && !selected?.oferta_fornecedor && !selected?.oferta_fornecedor_indisponivel && (!product.historico || product.recalcular) && <>
       <details className="product-technical-details">
         <summary>Simulação técnica</summary>
       <RomanaSimulation product={product} profile={commercialType} onResult={onRomana} />

@@ -27,7 +27,7 @@ from app.schemas.fornecedor import FornecedorCreate
 from app.schemas.produto import ProdutoCreate
 from app.services import cliente_importacao_service as leitor, produto_service
 from app.services.catalogo_fornecedor import (
-    CHAVE_CATALOGOS, calcular_custo_liquido, enriquecer_catalogo_fornecedores, localizar_catalogo_fornecedor,
+    CHAVE_CATALOGOS, acionamento_oferta, calcular_custo_liquido, enriquecer_catalogo_fornecedores, localizar_catalogo_fornecedor,
 )
 from app.tenant.isolation import require_tenant
 
@@ -42,6 +42,7 @@ PESSOAS = [
 PRODUTOS = [
     ("nome", "Nome"), ("modalidade", "Forma de fornecimento"),
     ("fornecedor", "Fornecedor"), ("tabela", "Tabela do fornecedor"),
+    ("acionamento", "Acionamento"),
     ("codigo_fornecedor", "Código no fornecedor"),
     ("codigo_interno", "Código interno"), ("grupo_produto", "Grupo do produto"),
     ("unidade", "Unidade de venda"), ("preco", "Preço de custo / tabela (R$)"),
@@ -77,9 +78,11 @@ INSTRUCOES = {
         "Para produto comprado: cadastre primeiro o fornecedor. Informe seu nome exato, tabela e código.",
         "Sob medida: unidade M2 e área mínima por peça da tabela (0 somente quando não houver mínimo).",
         "Pronto: unidade UN. Deixe a área mínima vazia. Cores separam-se por ponto e vírgula.",
+        "Acionamento do produto comprado: Manual, Motorizada ou Não se aplica. Informe explicitamente.",
+        "Motorizada: o preço da tabela inclui o motor e os componentes fornecidos; não some o motor outra vez.",
         "Preço de tabela é bruto, antes dos descontos de compra existentes no ERP para o fornecedor.",
-        "O mesmo código pode existir em fornecedores/tabelas diferentes. Não reutilize SKU na mesma tabela.",
-        "Para catálogo próprio, não informe tabela, área mínima ou código de oferta. Use código interno.",
+        "O mesmo código pode existir em fornecedores/tabelas e acionamentos diferentes. Cada versão tem seu preço.",
+        "Para catálogo próprio, deixe acionamento da oferta, tabela, área mínima e código de oferta vazios. Use classificação técnica e código interno.",
         "Nenhum saldo de estoque, receita técnica ou cadastro fiscal é criado.",
         "Não altere os cabeçalhos; preencha apenas a primeira aba. Até 2.000 linhas por lote.",
     ],
@@ -116,6 +119,15 @@ def gerar_modelo(entidade):
     wb.save(output)
     wb.close()
     return output.getvalue()
+
+
+def _acionamento(valor):
+    modo = normalizar(valor).replace("_", " ")
+    resultado = {"MANUAL":"MANUAL", "MOTORIZADA":"MOTORIZADA", "MOTORIZADO":"MOTORIZADA",
+                 "NAO SE APLICA":"NAO_SE_APLICA"}.get(modo)
+    if not resultado:
+        raise ValueError("Informe o acionamento: Manual, Motorizada ou Não se aplica.")
+    return resultado
 
 
 def _texto(valor, campo, limite=255, obrigatorio=False):
@@ -245,7 +257,7 @@ def _dados_produto(db, tenant, empresa, fornecedores, d):
     if modo == "PROPRIO":
         if not grupo:
             raise ValueError("Grupo do produto é obrigatório no catálogo próprio.")
-        if any(d.get(k) for k in ("tabela", "codigo_fornecedor", "area_minima", "cores")):
+        if any(d.get(k) for k in ("tabela", "codigo_fornecedor", "area_minima", "cores", "acionamento")):
             raise ValueError("Campos de tabela/código de oferta, área mínima e cores são exclusivos de produto comprado.")
         dados["nome_fornecedor"] = _texto(d.get("fornecedor"), "Fornecedor")
     else:
@@ -278,6 +290,7 @@ def _dados_produto(db, tenant, empresa, fornecedores, d):
                      valor_custo=float(calcular_custo_liquido(custo, descontos)),
                      varia_cor=bool(cores))
         oferta = dict(fornecedor_id=f.id, tabela_id=tabela, modalidade=modo,
+                      acionamento=_acionamento(d.get("acionamento")),
                       unidade=unidade, preco_bruto=custo, codigo_fornecedor=sku,
                       area_minima_m2=minima, cores=cores, status="ATIVO",
                       condicao=condicao, descontos=descontos)
@@ -303,7 +316,7 @@ def _chaves_fornecedor(data):
 def _identidade_produto(data, oferta):
     if oferta:
         return ("oferta", oferta["fornecedor_id"], normalizar(oferta["tabela_id"]),
-                normalizar(oferta["codigo_fornecedor"]))
+                normalizar(oferta["codigo_fornecedor"]), oferta["acionamento"])
     return ("proprio", normalizar(data["nome"]), normalizar(data.get("unidade_venda")))
 
 
@@ -321,7 +334,7 @@ def _existentes_produtos(produtos, catalogos):
             continue
         sku = oferta.get("codigo_fornecedor") or p.codigo_fornecedor
         if sku:
-            keys.add(("oferta", fid, normalizar(tid), normalizar(sku)))
+            keys.add(("oferta", fid, normalizar(tid), normalizar(sku), acionamento_oferta(oferta)))
         associados.add(pid)
     for p in produtos:
         if p.codigo_interno:
@@ -331,6 +344,12 @@ def _existentes_produtos(produtos, catalogos):
             if p.nome_fornecedor and p.codigo_fornecedor:
                 legados.add((normalizar(p.nome_fornecedor), normalizar(p.codigo_fornecedor)))
     return keys, legados
+
+
+def _exigir_identidade_oferta(keys, oferta):
+    if oferta and ("oferta", oferta["fornecedor_id"], normalizar(oferta["tabela_id"]),
+                    normalizar(oferta["codigo_fornecedor"]), None) in keys:
+        raise ValueError("SKU existente sem acionamento informado. Classifique a oferta antiga antes de incluir versões.")
 
 
 def _cadastrar_oferta(catalogos, produto_id, oferta):
@@ -366,7 +385,7 @@ def _plano(db, entidade, content, filename, tenant, bloquear=False):
     seen = set()
     for nr, values in tabela.linhas:
         raw = dict(zip((k for k, _ in COLUNAS[entidade]), values))
-        row = {"linha": nr, "nome": raw.get("nome", ""), "status": "inserir", "motivo": "", "fornecedor": raw.get("fornecedor", ""), "tabela": raw.get("tabela", "")}
+        row = {"linha": nr, "nome": raw.get("nome", ""), "status": "inserir", "motivo": "", "fornecedor": raw.get("fornecedor", ""), "tabela": raw.get("tabela", ""), "acionamento": raw.get("acionamento", "")}
         try:
             if entidade == "fornecedores":
                 data, oferta = _dados_fornecedor(raw), None
@@ -374,9 +393,12 @@ def _plano(db, entidade, content, filename, tenant, bloquear=False):
             else:
                 data, oferta = _dados_produto(db, tenant, empresa, fornecedores, raw)
                 keys = _chaves_produto(data, oferta)
+                _exigir_identidade_oferta(existing, oferta)
                 if oferta and (normalizar(data["nome_fornecedor"]), normalizar(data["codigo_fornecedor"])) in legados:
                     raise ValueError("Existe SKU legado deste fornecedor sem tabela identificada. Revise o cadastro existente.")
             row["nome"] = data["nome"]
+            if oferta:
+                row["acionamento"] = oferta["acionamento"]
             if set(keys) & (existing | seen):
                 row.update(status="ignorado", motivo="Identificação existente ou repetida; nenhum cadastro será sobrescrito.")
             else:
@@ -434,6 +456,7 @@ class ProdutoFornecedorInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     nome: str = Field(min_length=1, max_length=255)
     modalidade: str = Field(max_length=32)
+    acionamento: str = Field(min_length=1, max_length=32)
     fornecedor: str = Field(default="", max_length=255)
     fornecedor_id: int = Field(gt=0)
     tabela: str = Field(min_length=1, max_length=100)
@@ -456,6 +479,7 @@ def cadastrar_produto_fornecedor(db, tenant, entrada: ProdutoFornecedorInput):
             raise ValueError("Selecione uma forma de compra de fornecedor.")
         catalogos = _catalogos(empresa)
         keys, legados = _existentes_produtos(db.query(ProdutoDB).filter_by(empresa_id=empresa.id).all(), catalogos)
+        _exigir_identidade_oferta(keys, oferta)
         if set(_chaves_produto(data, oferta)) & keys:
             raise ValueError("Produto já cadastrado nesta tabela ou código interno em uso.")
         if (normalizar(data["nome_fornecedor"]), normalizar(data["codigo_fornecedor"])) in legados:
@@ -477,6 +501,7 @@ def cadastrar_produto_fornecedor(db, tenant, entrada: ProdutoFornecedorInput):
 
 class ProdutoFornecedorUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    acionamento: str | None = Field(default=None, max_length=32)
     nome: str = Field(min_length=1, max_length=255)
     preco: str = Field(max_length=30)
     area_minima: str = Field(default="", max_length=30)
@@ -513,6 +538,17 @@ def atualizar_produto_fornecedor(db, tenant, produto_id, entrada: ProdutoFornece
         config = deepcopy(empresa.configuracoes or {})
         row = config[CHAVE_CATALOGOS][str(oferta["fornecedor_id"])]["tabelas"][oferta["tabela_id"]]["produtos"][str(produto.id)]
         antes = deepcopy(row)
+        if entrada.acionamento is not None:
+            drive = _acionamento(entrada.acionamento)
+            if oferta["acionamento"] is not None and drive != oferta["acionamento"]:
+                raise ValueError("Acionamento faz parte da identidade da oferta. Cadastre a outra versão separadamente.")
+            if oferta["acionamento"] is None:
+                keys, _ = _existentes_produtos(db.query(ProdutoDB).filter_by(empresa_id=empresa.id).all(), _catalogos(empresa))
+                ident = ("oferta", oferta["fornecedor_id"], normalizar(oferta["tabela_id"]),
+                         normalizar(row.get("codigo_fornecedor") or produto.codigo_fornecedor), drive)
+                if ident in keys:
+                    raise ValueError("Já existe oferta com o acionamento selecionado.")
+                row["acionamento"] = drive
         row.update(preco_bruto=preco, area_minima_m2=minima, cores=cores)
         custo = float(calcular_custo_liquido(preco, oferta["descontos"]))
         changes = {}

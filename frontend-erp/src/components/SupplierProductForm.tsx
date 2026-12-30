@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createSupplierProduct, updateSupplierProduct, getFornecedoresCadastro, type CadastroRecord, type ProdutoFornecedorPayload } from '../services/api'
 import { getEmpresaId } from '../services/auth'
-import type { ApiProduct } from '../types/budget'
+import { labelAcionamentoFornecedor, type ApiProduct, type AcionamentoFornecedor } from '../types/budget'
 
 export function SupplierProductForm({ modalidade, product, onCancel, onSaved, onBusy, allowCreateAnother }: {
   modalidade: ProdutoFornecedorPayload['modalidade']; product?: ApiProduct
@@ -17,6 +17,7 @@ export function SupplierProductForm({ modalidade, product, onCancel, onSaved, on
     tabela: oferta?.tabela_id || '', codigo_fornecedor: product?.codigo_fornecedor || '', codigo_interno: product?.codigo_interno || '',
     preco: String(oferta?.preco_bruto ?? ''), area_minima: String(oferta?.area_minima_m2 ?? ''),
     cores: oferta?.cores?.join(';') || '', descricao: product?.descricao || '' })
+  const [acionamento, setAcionamento] = useState<AcionamentoFornecedor | ''>(oferta?.acionamento || '')
   const [situacao, setSituacao] = useState<'Ativo' | 'Inativo'>(product?.situacao?.toLowerCase() === 'inativo' ? 'Inativo' : 'Ativo')
   const company = useRef(getEmpresaId())
   const locked = useRef(false)
@@ -41,14 +42,15 @@ export function SupplierProductForm({ modalidade, product, onCancel, onSaved, on
     if (locked.current) return
     const another = (event.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute('data-another') === 'true'
     const fornecedor = fornecedores.find(f => String(f.id) === draft.fornecedor_id)
+    if (!acionamento && !product) { setError('Selecione o acionamento.'); return }
     if (!product && !fornecedor) { setError('Selecione um fornecedor ativo.'); return }
     if (getEmpresaId() !== company.current) { setError('A empresa ativa mudou. Reabra o cadastro.'); return }
     locked.current = true; setBusy(true); setError(''); onBusy(true)
     try {
       const area_minima = sobMedida ? draft.area_minima : ''
       const result = product ? await updateSupplierProduct(product.id, { nome: draft.nome, preco: draft.preco, area_minima,
-        cores: draft.cores, descricao: draft.descricao, situacao }, company.current) :
-        await createSupplierProduct({ ...draft, fornecedor_id: fornecedor!.id, modalidade,
+        cores: draft.cores, descricao: draft.descricao, situacao, ...(acionamento ? { acionamento } : {}) }, company.current) :
+        await createSupplierProduct({ ...draft, fornecedor_id: fornecedor!.id, modalidade, acionamento: acionamento as AcionamentoFornecedor,
           unidade: sobMedida ? 'M2' : 'UN', area_minima }, company.current)
       if (getEmpresaId() !== company.current) throw new Error('A empresa ativa mudou. Consulte o cadastro na empresa original.')
       onSaved(result, another)
@@ -66,12 +68,16 @@ export function SupplierProductForm({ modalidade, product, onCancel, onSaved, on
         {field('tabela', 'Tabela do fornecedor', true)}
         {field('codigo_fornecedor', 'Código na tabela (SKU)', true)}
         {field('codigo_interno', 'Código interno (opcional)')}</>}
+        <label className="modal-field">Acionamento<select required={!product} value={acionamento} disabled={Boolean(oferta?.acionamento)} onChange={e => setAcionamento(e.target.value as AcionamentoFornecedor | '')}>
+          <option value="">{product ? 'Não informado' : 'Selecione'}</option>
+          {(['MANUAL','MOTORIZADA','NAO_SE_APLICA'] as const).map(a => <option key={a} value={a}>{labelAcionamentoFornecedor(a)}</option>)}
+        </select></label>
         {field('preco', `Preço bruto da tabela (R$ / ${sobMedida ? 'm²' : 'unidade'})`, true, 30)}
         {sobMedida && field('area_minima', 'Área mínima da tabela por peça (m²)', true, 30)}
         {field('cores', 'Cores separadas por ; (opcional)', false, 4000)}
         <label className="modal-field">Descrição<textarea maxLength={4000} value={draft.descricao} onChange={e => setDraft(d => ({ ...d, descricao: e.target.value }))} /></label>
       </div>
-      <p>O orçamento usará o preço da tabela do fornecedor e sua condição de compra, sem calcular componentes de fabricação.</p>
+      <p>{acionamento === 'MOTORIZADA' ? 'Informe o preço completo da versão motorizada, incluindo o motor fornecido. O ERP não adicionará outro motor.' : 'O orçamento usa a tabela do fornecedor, sem calcular componentes de fabricação.'}</p>
       {!product && !loading && !fornecedores.length && <p role="status">Cadastre um fornecedor ativo antes de criar produtos comprados.</p>}
       {error && <p role="alert" className="modal-error">{error}</p>}
       <div className="modal-actions">

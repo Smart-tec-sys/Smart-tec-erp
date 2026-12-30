@@ -200,7 +200,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? ''
   assert.deepEqual(nodes(colorField).filter(node => node.type === 'option' && node.props.value).map(node => node.props.value),
     ['BEGE', 'BRANCO', 'CINZA', 'PRETO'], 'manual colors remain dynamic from synthetic fabric catalog')
   assert.deepEqual(nodes(drive()).filter(option => option.type === 'option').map(option => [option.props.value, option.props.children]),
-    [['manual', 'Não'], ['motorizado', 'Sim']], 'orçamento oferece Motor? Sim/Não')
+    [['manual', 'Manual'], ['motorizado', 'Motorizado']], 'orçamento diferencia acionamento manual e motorizado')
 
   const profiles = [
     { code: 'DECORADOR', label: 'Decorador', manual: 115.8, motor: 157.89, motorSubtotal: 1200 },
@@ -222,6 +222,11 @@ const text = tree => tree == null || typeof tree === 'boolean' ? ''
     profileSelect().props.onChange({ target: { value: profile.code } })
     await settle()
     assert.deepEqual(identity(row().product), expectedIdentity)
+    // RoloMotorSelector é simulado; reproduz o preço sugerido que o seletor real grava.
+    if (motorized) {
+      row().onChange({...row().product, motorSuggestedPrice: 300, motorPrice: 300, motorPriceManual:false})
+      await settle()
+    }
     const key = roloKey(row().product, profile.label)
     assert.equal(row().product.rolo, undefined, 'changing commercial profile invalidates its prior simulation')
     assert.equal(productLineSubtotal(row().product, profile.label), 0, 'pending profile must not expose an old subtotal')
@@ -232,7 +237,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? ''
       assert.equal(row().product.rolo, undefined, 'a delayed simulation from another profile/drive must be ignored')
     }
     const unitPrice = motorized ? profile.motor : profile.manual
-    const subtotal = motorized ? profile.motorSubtotal : Math.round(profile.manual * 7.6 * 100) / 100
+    const subtotal = Math.round(unitPrice * 7.6 * 100) / 100
     const state = { key, result: result(unitPrice, subtotal, motorized) }
     row().onRolo(row().product.id, state)
     await settle()
