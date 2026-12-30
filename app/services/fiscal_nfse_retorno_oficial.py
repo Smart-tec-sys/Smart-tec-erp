@@ -1,9 +1,10 @@
-"""Verificação do retorno nacional observado, exclusivamente produção restrita.
+"""Verificação do retorno nacional, com política separada por ambiente.
 
 Manual Integrado NFS-e, 6.1.4: a SEFIN Nacional assina com certificado SERPRO.
-Cadeia oficial: https://certificados.serpro.gov.br/serproacfssl/ifr-certificate-chain
-Identidade de aplicação e perfil XMLDSig fixados pelo retorno de homologação
-observado (não são regras generalizadas para produção ou outras prefeituras).
+Produção exige confirmação independente pelo GET autenticado da SEFIN V2,
+CNPJ institucional do SERPRO, identidade DNS no domínio nacional não restrito,
+perfil criptográfico permitido, cadeia fixada e revogação. Não presume o CN
+exato de produção nem confia em certificados municipais ou de usuários.
 Sem transporte fiscal, sem chave privada e sem alteração do XML original.
 """
 import base64
@@ -54,7 +55,7 @@ def _b64(no):
     return base64.b64decode("".join((no.text or "").split()), validate=True)
 
 
-def _identidade(cert, agora):
+def _identidade(cert, agora, ambiente="HOMOLOGACAO"):
     cn = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
     chave = cert.public_key()
     try:
@@ -66,8 +67,22 @@ def _identidade(cert, agora):
     nomes = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     cnpjs = [n.value for n in nomes.get_values_for_type(x509.OtherName) if n.type_id == CNPJ_OID]
     politicas = cert.extensions.get_extension_for_class(x509.CertificatePolicies).value
+    if len(cn) != 1:
+        return False
+    nome = cn[0].value
+    if ambiente == "HOMOLOGACAO":
+        nome_valido = nome == CN_HOMOLOG
+    elif ambiente == "PRODUCAO":
+        # Não adivinhar o nome exato do aplicativo. Exigir domínio nacional
+        # e excluir qualquer identidade explicitamente não produtiva.
+        nome = nome.upper()
+        nome_valido = (re.fullmatch(r"(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+NFSE\.GOV\.BR", nome)
+                       is not None and not any(token in nome for token in (
+                           "PRODUCAORESTRITA", "HOMOLOG", "TESTE", "STAGING", "HML", "SANDBOX", "DESENV")))
+    else:
+        return False
     return (
-        len(cn) == 1 and cn[0].value == CN_HOMOLOG
+        nome_valido
         and cnpjs == [b"\x04\x0e" + CNPJ_SERPRO]
         and any(p.policy_identifier == POLITICA for p in politicas)
         and isinstance(chave, rsa.RSAPublicKey) and chave.key_size >= 2048
@@ -138,7 +153,7 @@ def _criptografia(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGA
     if not 0 < len(der) <= MAX_CERT:
         raise ValueError("Certificado fora do limite.")
     cert = x509.load_der_x509_certificate(der)
-    if cert.public_bytes(serialization.Encoding.DER) != der or not _identidade(cert, datetime.now(timezone.utc)):
+    if cert.public_bytes(serialization.Encoding.DER) != der or not _identidade(cert, datetime.now(timezone.utc), ambiente):
         raise ValueError("Identidade de aplicação não confirmada.")
     cert.public_key().verify(_b64(assinatura), canon(si), padding.PKCS1v15(), hashes.SHA256())
     numero = inf.findtext(f"{{{NS}}}nNFSe")
@@ -147,15 +162,16 @@ def _criptografia(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGA
     return cert, numero
 
 
-def verificar_retorno_oficial(xml, *, dps_original, chave_acesso, id_dps, ambiente="HOMOLOGACAO"):
-    """Status informativo; jamais libera produção ou reenvio.
+def verificar_retorno_oficial(xml, *, dps_original, chave_acesso, id_dps,
+                              ambiente="HOMOLOGACAO", origem_confirmada=False):
+    """Produção exige confirmação da origem oficial pelo orquestrador.
 
-    A identidade fixada acima só foi comprovada na produção restrita. Enquanto
-    o contrato/identidade do assinante de produção não estiverem comprovados,
-    nenhum certificado (inclusive o de homologação) recebe confiança em produção.
-    As verificações de assinatura, cadeia e revogação aprovadas permanecem intactas.
+    O indicador é exclusivamente interno: confere o SHA-256 persistido após
+    GET autenticado DPS + NFS-e, não pode vir do cliente. Não substitui XSD,
+    assinatura, cadeia ou LCR; um perfil novo continua falhando fechado.
     """
-    if ambiente != "HOMOLOGACAO":
+    if ambiente not in ("HOMOLOGACAO", "PRODUCAO") or (
+            ambiente == "PRODUCAO" and origem_confirmada is not True):
         return NAO_CONFIRMADA, None
     try:
         cert, numero = _criptografia(xml, dps_original=dps_original,
