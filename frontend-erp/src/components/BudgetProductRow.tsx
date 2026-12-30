@@ -1,4 +1,4 @@
-import { configTranspassada, larguraTranspassada, larguraVaoAoVoltar, roloCompradoSobMedida, type RoloInstallation } from '../utils/roloInstallation'
+import { configTranspassada, larguraTranspassada, larguraVaoAoVoltar, roloCompradoSobMedida, medidasIniciaisPecas, medidaPecaValida, type RoloPieceDraft, type RoloInstallation } from '../utils/roloInstallation'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { FloatingProductSuggestions } from './FloatingProductSuggestions'
 import { CurtainColorField } from './CurtainColorField'
@@ -201,6 +201,7 @@ type Props = {
   commercialType: CommercialType
   onChange: (next: BudgetProduct) => void
   onRemove: () => void
+  onIndividualizar?: (pieces: RoloPieceDraft[]) => void
   onCreateProduct?: (productId: number) => void
   onRomana: (id: number, state: RomanaState) => void
   onRomanaTeto: (id: number, state: RomanaTetoState) => void
@@ -245,6 +246,7 @@ export function BudgetProductRow({
   commercialType,
   onChange,
   onRemove,
+  onIndividualizar,
   onCreateProduct,
   onRomana,
   onRomanaTeto,
@@ -271,19 +273,29 @@ export function BudgetProductRow({
     : selected ? commercialDisplayText(displayModel(selected), [selected.codigo_interno || '', selected.codigo || '', selected.codigo_barras || '']) : fabricDisplay({ id: product.productId ?? 0, nome: product.product }).name
   const [query, setQuery] = useState(selectedDisplay)
   const aceitaTranspassada = Boolean(!product.acessorioRolo && !modoTrocaTecido && (product.roloKind || (selected && roloCompradoSobMedida(selected))))
-  const transpassada = aceitaTranspassada ? product.instalacaoRolo : undefined
+  const individual = aceitaTranspassada && product.instalacaoRolo?.modo === 'INDIVIDUAL' ? product.instalacaoRolo : undefined
+  const transpassada = aceitaTranspassada && !individual ? product.instalacaoRolo : undefined
+  const pecasDraft=product.pecasRoloDraft ?? null
+  const setPecasDraft=(value:RoloPieceDraft[]|null|((old:RoloPieceDraft[]|null)=>RoloPieceDraft[]|null))=>{
+    const next=typeof value==='function'?value(pecasDraft):value
+    onChange({...product,pecasRoloDraft:next??undefined})
+  }
+  const draftValido=pecasDraft?.length===product.quantity && pecasDraft.every(p=>medidaPecaValida(p,transpassada?.transpasse_cm ?? '0'))
+  const podeIndividualizar=Boolean(onIndividualizar && aceitaTranspassada && !individual && Number.isInteger(product.quantity) && product.quantity>=2 && product.quantity<=13 && parseDecimal(product.width)>0 && (!transpassada || larguraTranspassada(transpassada,product.quantity)))
   const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => {
-    const next = { ...product, [key]: value }
+    if (individual && key === 'quantity') return
+    const next = { ...product, [key]: value, ...(['quantity','width','height'].includes(key)?{pecasRoloDraft:undefined}:{}) }
     if (transpassada && key === 'quantity') next.width = larguraTranspassada(transpassada, next.quantity)
     onChange(next)
   }
-  const mudarTranspasse = (config: RoloInstallation, quantity = product.quantity) =>
-    onChange({ ...product, instalacaoRolo: config, quantity, width: larguraTranspassada(config, quantity) })
+  const mudarTranspasse = (config: RoloInstallation, quantity = product.quantity) => {
+    onChange({ ...product, pecasRoloDraft:undefined, instalacaoRolo: config, quantity, width: larguraTranspassada(config, quantity) })
+  }
   const mudarInstalacao = (value: string) => {
     if (value === 'TRANSPASSADA') {
       const quantity = Math.max(2, Math.min(13, Math.floor(product.quantity || 1)))
       mudarTranspasse(configTranspassada(product.width, product.quantity), quantity)
-    } else if (transpassada) onChange({ ...product, instalacaoRolo: undefined, width: larguraVaoAoVoltar(transpassada, product.quantity) })
+    } else if (transpassada) onChange({ ...product, pecasRoloDraft:undefined, instalacaoRolo: undefined, width: larguraVaoAoVoltar(transpassada, product.quantity) })
   }
   const matches = useMemo(() => {
     const normalized = normalizeSearch(query).trim()
@@ -381,7 +393,7 @@ export function BudgetProductRow({
     setQuery('Cortina de tecido')
     onChange({
       ...product,
-      instalacaoRolo: undefined, ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
+      pecasRoloDraft:undefined, instalacaoRolo: undefined, ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
       groupTechnical: 'TECIDOS_CORTINA', modelTechnical: 'CORTINA', unit: 'M²',
       color: curtain.cor, curtain, price: 0, priceManual:false, suggestedPrice:undefined,
       motorPrice:undefined, motorPriceManual:false, motorSuggestedPrice:undefined,
@@ -412,7 +424,7 @@ export function BudgetProductRow({
           modelTechnical:p.modelo_tecnico || '',
           acessorioRolo:false, curtain:undefined
         })),
-      instalacaoRolo: (rlKind || roloCompradoSobMedida(p)) ? product.instalacaoRolo : undefined,
+      pecasRoloDraft:undefined, instalacaoRolo: (rlKind || roloCompradoSobMedida(p)) ? product.instalacaoRolo : undefined,
       ofertaFornecedor: oferta,
       productId: p.id,
       product: p.nome,
@@ -496,7 +508,7 @@ export function BudgetProductRow({
     <article className={`budget-product-row${product.acessorioRolo ? " product-accessory-row" : ""}`} onFocusCapture={selectZeroOnFocus}>
       <div className="product-row-head">
         <span className="product-row-index">{String(product.id).padStart(2, '0')}</span>
-        <strong>{product.acessorioRolo ? "Acessorio - UN" : "Produto"}</strong>
+        <strong>{product.acessorioRolo ? "Acessorio - UN" : individual ? `Peça ${individual.peca} de ${individual.total_pecas} · medidas individuais` : "Produto"}</strong>
         <button type="button" className="row-remove" aria-label={`Remover ${product.product}`} onClick={onRemove}>
           <Trash2 size={15} />
         </button>
@@ -604,6 +616,7 @@ export function BudgetProductRow({
           )}
         </label>
         {aceitaTranspassada && <div className="product-field-installation">
+          {individual ? <small>{individual.tipo==='TRANSPASSADA' ? `Transpassada · transpasse de referência ${individual.transpasse_cm} cm` : 'Lado a lado'} · medidas físicas da peça</small> : <>
           <label className="field"><span>Tipo de instalação</span>
             <select value={transpassada ? 'TRANSPASSADA' : 'LADO_A_LADO'} onChange={e => mudarInstalacao(e.target.value)}>
               <option value="LADO_A_LADO">Lado a lado</option><option value="TRANSPASSADA">Transpassada</option>
@@ -611,6 +624,21 @@ export function BudgetProductRow({
           </label>
           {transpassada && <label className="field"><span>Transpasse por encontro (cm)</span><input inputMode="decimal" value={transpassada.transpasse_cm} onChange={e => mudarTranspasse({...transpassada, transpasse_cm:e.target.value})} /></label>}
           {transpassada && <small role={product.width ? 'status' : 'alert'}>{product.width ? `${product.quantity} peças de ${product.width} m de largura cada (medida para fabricação/compra)` : 'Informe o vão, transpasse positivo e 2 a 13 peças.'}</small>}
+          {podeIndividualizar && !pecasDraft && <button type="button" className="secondary-button" onClick={()=>setPecasDraft(medidasIniciaisPecas(product))}>Ajustar peças individualmente</button>}
+          {podeIndividualizar && pecasDraft && <div className="rolo-piece-editor">
+            <small>Informe a largura física (com transpasse, se houver) e altura de cada peça.</small>
+            {pecasDraft.map((p,i)=><div className="rolo-piece-measures" key={i}>
+              <strong>Peça {i+1}</strong>
+              <label className="field"><span>Largura (m)</span><input aria-label={`Largura peça ${i+1}`} inputMode="decimal" value={p.width} onChange={e=>setPecasDraft(old=>old?.map((x,j)=>j===i?{...x,width:e.target.value}:x)??null)}/></label>
+              <label className="field"><span>Altura (m)</span><input aria-label={`Altura peça ${i+1}`} inputMode="decimal" value={p.height} onChange={e=>setPecasDraft(old=>old?.map((x,j)=>j===i?{...x,height:e.target.value}:x)??null)}/></label>
+            </div>)}
+            <div className="rolo-piece-actions">
+              <button type="button" className="secondary-button" onClick={()=>setPecasDraft(null)}>Cancelar</button>
+              <button type="button" className="primary-button" disabled={!draftValido} onClick={()=>{if(draftValido){onIndividualizar?.(pecasDraft)}}}>Aplicar medidas</button>
+            </div>
+          </div>}
+          </>}
+
         </div>}
         {selected?.oferta_fornecedor && <div className="field"><span>Fornecedor</span><strong>{selected.oferta_fornecedor.fornecedor_nome}</strong><small>Compra: {selected.oferta_fornecedor.condicao} | Tabela: {selected.oferta_fornecedor.tabela_id}</small></div>}
         {selected?.oferta_fornecedor && <div className="field product-field-drive"><span>Acionamento</span><strong>{labelAcionamentoFornecedor(product.historico && !product.recalcular ? product.historico.dados_tecnicos?.fornecedor?.acionamento : selected.oferta_fornecedor.acionamento)}</strong></div>}
@@ -658,11 +686,11 @@ export function BudgetProductRow({
         <label className={`field product-field-quantity${validationAttempted && quantityInvalid ? ' field-invalid' : ''}`}>
           <span>{product.acessorioRolo ? "Quantidade (UN)" : "Quant. *"}</span>
           <div className="stepper">
-            <button type="button" onClick={() => update('quantity', Math.max(transpassada ? 2 : 1, product.quantity - 1))}>
+            <button type="button" disabled={Boolean(individual)} onClick={() => update('quantity', Math.max(transpassada ? 2 : 1, product.quantity - 1))}>
               <Minus size={13} />
             </button>
-            <input value={product.quantity} onChange={(e) => update('quantity', Math.max(transpassada ? 2 : 1, Math.min(transpassada ? 13 : Infinity, Number(e.target.value) || 1)))} />
-            <button type="button" onClick={() => update('quantity', Math.min(transpassada ? 13 : Infinity, product.quantity + 1))}>
+            <input value={product.quantity} readOnly={Boolean(individual)} onChange={(e) => update('quantity', Math.max(transpassada ? 2 : 1, Math.min(transpassada ? 13 : Infinity, Number(e.target.value) || 1)))} />
+            <button type="button" disabled={Boolean(individual)} onClick={() => update('quantity', Math.min(transpassada ? 13 : Infinity, product.quantity + 1))}>
               <Plus size={13} />
             </button>
           </div>

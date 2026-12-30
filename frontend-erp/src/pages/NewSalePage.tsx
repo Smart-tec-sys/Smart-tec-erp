@@ -1,3 +1,4 @@
+import { individualizarRolo, instalacaoRoloValida } from '../utils/roloInstallation'
 import { montarItemTroca, trocaTecidoValida } from '../utils/technicalSimulation'
 import { BudgetPaymentSection, paymentPlanIsConsistent, type BudgetPaymentState } from '../components/BudgetPaymentSection'
 import { decimalSum, commercialPercentage, commercialNet, commercialBankTotal, commercialDifference } from '../utils/commercialDecimal'
@@ -242,7 +243,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
   const pending = products.some(p =>
     (p.romanaKind && (p.romanaKind === 'MOTORIZADA' || p.romana?.key !== romanaKey(p, profileLabel[profile]) || p.romana?.error || !p.romana?.result?.preco_disponivel)) ||
     (p.romanaTetoKind && (p.romanaTetoKind === 'MOTORIZADA' || p.romanaTeto?.key !== romanaTetoKey(p, profileLabel[profile]) || p.romanaTeto?.error || !p.romanaTeto?.result || (!p.romanaTeto.result.preco_disponivel && !romanaTetoPrecoManualPendente(p)))) ||
-    (p.roloKind && (p.roloKind === 'MOTORIZADA' || p.rolo?.key !== roloKey(p, profileLabel[profile]) || p.rolo?.error || !p.rolo?.result?.preco_disponivel)) ||
+    (p.roloKind && (p.rolo?.key !== roloKey(p, profileLabel[profile]) || p.rolo?.error || !p.rolo?.result?.preco_disponivel)) ||
     (p.doubleVisionKind && (p.doubleVisionKind === 'MOTORIZADA' || p.doubleVision?.key !== doubleVisionKey(p, profileLabel[profile]) || p.doubleVision?.error || !p.doubleVision?.result?.preco_disponivel || p.doubleVision.result.estado_validacao !== 'permitido')) ||
     (p.curtain && (!p.curtain.result?.preco_disponivel || p.curtain.error || p.curtain.simulationKey !== curtainKey(p,profileLabel[profile]))))
 
@@ -264,7 +265,8 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
         products.some(p => p.quantity <= 0 || p.price < 0 || p.discount < 0 || parseDecimal(p.width) < 0 || parseDecimal(p.height) < 0)) {
       setError('Revise quantidades, preços e descontos: os valores não podem ser negativos.'); return
     }
-    if (products.some(p => p.instalacaoRolo && (!p.width || parseDecimal(p.height)<=0))) { setError('Revise as medidas da instalação transpassada.'); return }
+    if (products.some(p=>p.pecasRoloDraft)) { setError('Aplique ou cancele o ajuste individual das peças antes de salvar.'); return }
+    if (products.some(p => !instalacaoRoloValida(p))) { setError('Revise as medidas da instalação transpassada.'); return }
     if (pending) { setError('Confirme as medidas e aguarde as simulações dos produtos antes de salvar.'); return }
     if (includeRt && representativeId === null) { setError('Selecione um representante para informar RT.'); return }
     if (rtEnabled && (rtType === 'PERCENTUAL' ? rtPercent <= 0 || rtPercent > 100 : rtValue <= 0)) { setError('Informe um RT válido e maior que zero.'); return }
@@ -561,7 +563,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
         <Section title="Dados da venda" subtitle="Venda manual, sem vínculo com orçamento de origem." icon={<FileText size={17} />}><div className="form-grid general-grid"><Field label="Situação"><input value="Em aberto" readOnly /></Field><Field label="Data da venda"><input type="date" value={saleDate} onChange={e => setSaleDate(e.target.value)} /></Field><Field label="Prazo de entrega"><input type="date" value={deadline} onChange={e => setDeadline(e.target.value)} /></Field><Field label="Canal de venda"><input maxLength={100} value={channel} onChange={e => setChannel(e.target.value)} /></Field></div></Section>
 
 
-        <Section title="Produtos" subtitle="Selecione produtos e configure suas medidas e detalhes." icon={<PackagePlus size={17} />}><div className="product-rows">{products.map(p => <BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={attempted} allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onChange={updateProduct} onRemove={() => setProducts(rows => rows.filter(row => row.id !== p.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addProduct}><Plus size={16} /> Adicionar produto</button></Section>
+        <Section title="Produtos" subtitle="Selecione produtos e configure suas medidas e detalhes." icon={<PackagePlus size={17} />}><div className="product-rows">{products.map(p => <BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={attempted} allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onIndividualizar={pecas=>{const next=individualizarRolo(products,p.id,pecas,crypto.randomUUID());nextId.current=Math.max(nextId.current,...next.map(r=>r.id+1));setProducts(next)}} onChange={updateProduct} onRemove={() => setProducts(rows => rows.filter(row => row.id !== p.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addProduct}><Plus size={16} /> Adicionar produto</button></Section>
 <RoloAccessoriesPanel products={products} profile={profile} onAdd={(item, ambiente) => {
           try {
             const next = createRoloAccessoryProduct(item, catalog, profileLabel[profile], nextId.current++, ambiente)

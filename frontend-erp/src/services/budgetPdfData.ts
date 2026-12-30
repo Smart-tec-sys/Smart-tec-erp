@@ -20,6 +20,7 @@ const money=(value:number)=>value.toLocaleString('pt-BR',{style:'currency',curre
 const measure=(item:ApiBudgetItem)=>{
  const base=[numeric(item.largura),numeric(item.altura)].some(value=>value!=null&&value>0)?`${numeric(item.largura)?.toLocaleString('pt-BR')??'—'} x ${numeric(item.altura)?.toLocaleString('pt-BR')??'—'} m`:''
  const t=item.dados_tecnicos?.instalacao_rolo
+ if(t?.modo==='INDIVIDUAL') return `${base} | Peça ${t.peca}/${t.total_pecas} · ${t.tipo==='TRANSPASSADA'?`Transpassada (${t.transpasse_cm} cm)`:'Lado a lado'}`
  return t?.tipo==='TRANSPASSADA'?`${base} por peça | Transpassada (vão ${t.largura_vao_m} m, transpasse ${t.transpasse_cm} cm)`:base
 }
 export function budgetFinancialVisibility(mode:BudgetPdfMode){return {itemPrices:true,internalComposition:mode==='reseller_internal',customerTotal:mode!=='direct'}}

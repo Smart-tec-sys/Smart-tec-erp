@@ -155,3 +155,60 @@ def test_fabricacao_propria_simulacao_com_motor_e_kit_reais_da_fixture(configura
     assert alt["proposta"]["total"] > original["total"] > 0
     assert a.aplicar(db, original["id"], TENANT, alt["revisao"])["total"] == alt["proposta"]["total"]
     assert db.query(PedidoDB).count() == 0
+
+
+GRUPO_PECAS = "2add7229-925b-4761-a075-02bd01846350"
+
+
+def _individual(index, total=3, tipo="TRANSPASSADA"):
+    return {"tipo": tipo, "modo": "INDIVIDUAL", "grupo": GRUPO_PECAS,
+            "peca": index, "total_pecas": total, "largura_vao_m": "5.22",
+            "transpasse_cm": "7" if tipo == "TRANSPASSADA" else "0"}
+
+
+def test_pecas_individuais_compra_alternativa_preservam_medidas(banco):
+    medidas = [(0.64, .95), (2.2, 2.1), (2.52, 2.35)]
+    with patch.object(s, "_numero", return_value="1003"):
+        doc = s.criar(banco, OrcamentoInput(cliente_id=1, perfil_comercial="VAREJO", itens=[
+            dict(produto_id=1, descricao="Rolô Screen Manual", cor="BRANCO", unidade="M²", acionamento="manual",
+                quantidade=1, largura=l, altura=h, dados_tecnicos={"instalacao_rolo":_individual(i)})
+            for i,(l,h) in enumerate(medidas,1)]), TENANT)
+    assert [(i["largura"], i["altura"]) for i in doc["itens"]] == medidas
+    assert len(doc["itens"]) == 3 and all(i["quantidade"] == 1 for i in doc["itens"])
+    # Preço mínimo individual por peça, não média da área do grupo.
+    assert doc["total"] == pytest.approx(sum(max(1, l*h)*85*2 for l,h in medidas),abs=.02)
+    alt = a.gerar(banco,doc["id"],TENANT,OrcamentoAlternativaInput(acionamento="motorizado",itens=[
+        {"item_id":i["id"],"produto_id":2} for i in doc["itens"]]))
+    assert [(i["largura"], i["altura"]) for i in alt["proposta"]["itens"]] == medidas
+    assert [i["dados_tecnicos"]["instalacao_rolo"]["peca"] for i in alt["proposta"]["itens"]] == [1,2,3]
+    atual = a.aplicar(banco,doc["id"],TENANT,alt["revisao"])
+    assert atual["total"] == pytest.approx(sum(max(1,l*h)*180*2 for l,h in medidas),abs=.02)
+    assert banco.query(OrcamentoDB).count() == 1 and banco.query(PedidoDB).count() == 0
+
+
+@pytest.mark.parametrize("quantidade,largura,altura",[(2,1.0,2.0),(1,.07,2.0),(1,1.0,0),(1,1.0001,2)])
+def test_peca_individual_invalida(banco, quantidade, largura, altura):
+    entrada=OrcamentoInput(cliente_id=1,itens=[
+        dict(produto_id=1,descricao="Rolô",cor="BRANCO",quantidade=quantidade,largura=largura,altura=altura,
+             dados_tecnicos={"instalacao_rolo":_individual(1)})])
+    with pytest.raises(ValueError,match="peça individual"):
+        calcular_itens(banco,SimpleNamespace(itens=[]),entrada,1,SimpleNamespace)
+
+
+def test_fabricacao_individual_sem_motor_compartilhado(configurada):
+    db, p, _, _ = configurada
+    Base.metadata.create_all(db.get_bind(), tables=[Base.metadata.tables[n] for n in ("fornecedores", "formas_pagamento", "orcamento_parcelas")])
+    db.add(ClienteDB(id=1, empresa_id=1, nome="Cliente", tipo="Pessoa Física"))
+    db.commit()
+    medidas=[(.9,.95),(1.3,2),(1.9,2.2)]
+    with patch.object(s, "_numero", return_value="1004"):
+        doc=s.criar(db,OrcamentoInput(cliente_id=1,perfil_comercial="VAREJO",itens=[
+            dict(produto_id=p.id,descricao=p.nome,cor="AMENDOA",largura=l,altura=h,quantidade=1,acionamento="manual",
+                 unidade="M2",dados_tecnicos={"instalacao_rolo":_individual(i)})
+            for i,(l,h) in enumerate(medidas,1)]),TENANT)
+    alt=a.gerar(db,doc["id"],TENANT,OrcamentoAlternativaInput(acionamento="motorizado",itens=[
+        dict(item_id=item["id"],produto_id=p.id,motor_produto_id=p._motores_teste[bitola],kit_produto_id=p._kits_teste[bitola])
+        for item,bitola in zip(doc["itens"],["41mm","56mm","70mm"])]))
+    assert [i["dados_tecnicos"]["rolo"]["bitola"] for i in alt["proposta"]["itens"]] == ["41mm","56mm","70mm"]
+    assert [(i["largura"],i["altura"]) for i in alt["proposta"]["itens"]] == medidas
+    assert a.aplicar(db,doc["id"],TENANT,alt["revisao"])["total"] == alt["proposta"]["total"]

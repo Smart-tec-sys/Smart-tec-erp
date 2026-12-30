@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js'
-import { larguraTranspassada, type RoloInstallation } from '../utils/roloInstallation'
+import { instalacaoRoloValida, type RoloInstallation, type RoloPieceDraft } from '../utils/roloInstallation'
 import { romanaKey } from './romana'
 import { romanaTetoKey } from './romana_teto'
 import { normalizeRoloDrive, roloKey } from './rolo'
@@ -295,7 +295,7 @@ export type CurtainState = {
   }
 }
 
-export type BudgetProduct = { instalacaoRolo?: RoloInstallation; ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; motorPrice?:number; motorPriceManual?:boolean; motorSuggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; comandoManual?: 'CONVENCIONAL' | 'JETTA'; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
+export type BudgetProduct = { pecasRoloDraft?: RoloPieceDraft[]; instalacaoRolo?: RoloInstallation; ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; motorPrice?:number; motorPriceManual?:boolean; motorSuggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; comandoManual?: 'CONVENCIONAL' | 'JETTA'; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
 export type BudgetService = { trocaPreview?: BudgetProduct; id:number; historico?:ApiBudgetItem; recalcular?:boolean; service:string; details:string; quantity:number; value:number; discount:number; serviceId?:number|null; unit?:string; heightCm?:number; priceManual?:boolean }
 export type BudgetInstallment = { id:number; dueDate:string; description:string; value:number; paymentMethod:string; note:string }
 export const formatCurrency = (value:number) => value.toLocaleString('pt-BR', { style:'currency', currency:'BRL' })
@@ -382,7 +382,7 @@ export const precoUnitarioFornecimento = (item: BudgetProduct) =>
 
 export const productLineSubtotal = (item:BudgetProduct, profile?:CommercialType) => {
   if (item.historico && !item.recalcular) return item.historico.subtotal
-  if (item.instalacaoRolo && (!larguraTranspassada(item.instalacaoRolo,item.quantity) || parseDecimal(larguraTranspassada(item.instalacaoRolo,item.quantity)) !== parseDecimal(item.width) || parseDecimal(item.height) <= 0)) return 0
+  if (!instalacaoRoloValida(item)) return 0
   if (item.ofertaFornecedor) {
     const oferta = item.ofertaFornecedor
     if (oferta.cores?.length && !oferta.cores.includes(item.color)) return 0

@@ -102,6 +102,34 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
   const { larguraTranspassada } = await import(pathToFileURL(path.join(root, 'utils/roloInstallation.ts')))
   assert.equal(Number(larguraTranspassada({ ...changed.instalacaoRolo, transpasse_cm: '5' }, 2).replace(',', '.')), 0.775)
   assert.equal(larguraTranspassada(changed.instalacaoRolo, 1), '')
+  const { individualizarRolo, instalacaoRoloValida } = await import(pathToFileURL(path.join(root,'utils/roloInstallation.ts')))
+  const trans = {...changed, discount:10.01, quantity:3, width:'1,787', height:'2,35',
+    instalacaoRolo:{tipo:'TRANSPASSADA',largura_vao_m:'5,22',transpasse_cm:'7'}}
+  let split
+  const splitProps=p=>({...rowProps(p),onIndividualizar:pieces=>{split=individualizarRolo([trans,{...emptyProduct(7),product:'Outro'}],trans.id,pieces,'2add7229-925b-4761-a075-02bd01846350')}})
+  const button=(tree,text)=>nodes(tree).find(n=>n.type==='button'&&n.props.children===text)
+  button(BudgetProductRow(splitProps(trans)),'Ajustar peças individualmente').props.onClick()
+  assert.equal(changed.pecasRoloDraft.length,3)
+  assert.equal(changed.pecasRoloDraft[0].width,'1,787')
+  const edit=(label,value)=>{
+    const input=nodes(BudgetProductRow(splitProps(changed))).find(n=>n.type==='input'&&n.props['aria-label']===label)
+    assert.ok(input,label)
+    input.props.onChange({target:{value}})
+  }
+  edit('Largura peça 1','0,64');edit('Altura peça 1','0,95')
+  edit('Largura peça 2','2,20');edit('Altura peça 2','2,11')
+  edit('Largura peça 3','2,52');edit('Altura peça 3','2,35')
+  button(BudgetProductRow(splitProps(changed)),'Aplicar medidas').props.onClick()
+  assert.equal(split.length,4)
+  assert.deepEqual(split.slice(0,3).map(p=>[p.width,p.height,p.quantity,p.id,p.instalacaoRolo.peca]),[['0,64','0,95',1,1,1],['2,20','2,11',1,8,2],['2,52','2,35',1,9,3]])
+  assert.equal(split.slice(0,3).reduce((c,p)=>c+Math.round(p.discount*100),0),1001)
+  assert.ok(split.slice(0,3).every(p=>!p.rolo&&instalacaoRoloValida(p)&&!p.pecasRoloDraft))
+  assert.equal(instalacaoRoloValida({...split[0],width:'0'}),false)
+  assert.equal(instalacaoRoloValida({...split[0],quantity:2}),false)
+  assert.equal(split[3].product,'Outro')
+  const {technicalItemData}=await import(pathToFileURL(path.join(root,'utils/technicalSimulation.ts')))
+  assert.equal(technicalItemData(split[0]).instalacao_rolo.peca,1)
+
   for (const priceManual of [false, true]) {
     const product = { ...initial, priceManual }
     const select = drive(BudgetProductRow(rowProps(product)))

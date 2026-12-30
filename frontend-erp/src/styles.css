@@ -3577,3 +3577,9 @@ textarea { font: inherit; }
 .product-field-installation > small { grid-column: 1 / -1; }
 
 .budget-edit-page .product-fields > .product-field-profile { order: 2; }
+
+.product-field-installation > .secondary-button, .rolo-piece-editor { grid-column:1 / -1; }
+.rolo-piece-editor { display:grid; gap:8px; padding:10px; border:1px solid #ddd; border-radius:8px; }
+.rolo-piece-measures { display:grid; grid-template-columns:minmax(60px,auto) minmax(0,1fr) minmax(0,1fr); gap:8px; align-items:end; }
+.rolo-piece-measures > strong { align-self:center; }
+.rolo-piece-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }

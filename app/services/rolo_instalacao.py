@@ -27,8 +27,32 @@ def validar_instalacao(item, produto, oferta=None):
     else:
         from app.services.rolo_simulacao import _tipo_rolo
         permitido = _tipo_rolo(produto) in {"MANUAL", "MOTORIZADA"}
-    if not permitido or not isinstance(config, dict) or set(config) != {"tipo", "largura_vao_m", "transpasse_cm"} or config["tipo"] != "TRANSPASSADA":
-        raise ValueError("Instalação transpassada disponível somente para Rolô sob medida.")
+    if not permitido or not isinstance(config, dict):
+        raise ValueError("Instalação disponível somente para Rolô sob medida.")
+    if config.get("modo") == "INDIVIDUAL":
+        if set(config) != {"tipo", "largura_vao_m", "transpasse_cm", "modo", "grupo", "peca", "total_pecas"}:
+            raise ValueError("Configuração da peça individual inválida.")
+        vao = _decimal(config["largura_vao_m"])
+        transpasse = _decimal(config["transpasse_cm"]) / 100
+        peca, total = config["peca"], config["total_pecas"]
+        largura, altura = Decimal(str(item.largura)), Decimal(str(item.altura))
+        if (config["tipo"] not in {"TRANSPASSADA", "LADO_A_LADO"}
+                or not isinstance(config["grupo"], str)
+                or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", config["grupo"])
+                or type(peca) is not int or type(total) is not int
+                or not 2 <= total <= 13 or not 1 <= peca <= total
+                or Decimal(str(item.quantidade)) != 1
+                or not 0 <= transpasse < vao
+                or (config["tipo"] == "TRANSPASSADA") != (transpasse > 0)
+                or largura <= transpasse or altura <= 0
+                or largura != largura.quantize(Decimal(".001"))
+                or altura != altura.quantize(Decimal(".001"))):
+            raise ValueError("Medidas ou quantidade da peça individual inválidas.")
+        # Vão inicial e transpasse são referências, não a largura da peça.
+        # O motor técnico/comercial recebe exatamente largura × altura (qtd=1).
+        return config
+    if set(config) != {"tipo", "largura_vao_m", "transpasse_cm"} or config["tipo"] != "TRANSPASSADA":
+        raise ValueError("Configuração de instalação transpassada inválida.")
     vao = _decimal(config["largura_vao_m"])
     transpasse = _decimal(config["transpasse_cm"]) / 100
     qtd = Decimal(str(item.quantidade))

@@ -53,6 +53,13 @@ registerHooks({
  assert.equal(tetoPdf.products[0].unitPrice,125)
  assert.equal(tetoPdf.products[0].subtotal,7000)
  assert.equal(tetoPdf.products[0].color,'BRANCO')
+ const individual={...tetoBudget,itens:[{...tetoBudget.itens[0],descricao:'Rolô Screen 3% Manual',modelo_tecnico:'ROLO',
+   quantidade:1,largura:.64,altura:.95,preco_unitario:85,subtotal:85,acionamento:'manual',
+   dados_tecnicos:{instalacao_rolo:{tipo:'TRANSPASSADA',modo:'INDIVIDUAL',grupo:'2add7229-925b-4761-a075-02bd01846350',peca:1,total_pecas:3,largura_vao_m:'5,22',transpasse_cm:'7'}}}]}
+ const individualPdf=prepareBudgetPdfData(individual,'direct')
+ assert.equal(individualPdf.products[0].quantity,1)
+ assert.equal(individualPdf.products[0].measure,'0,64 x 0,95 m | Peça 1/3 · Transpassada (7 cm)')
+
  const logo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII='
  const context={companyName:'Razão Social Teste',companyTradeName:'Empresa de teste',companyDocument:'Documento sintético da empresa',companyLogo:logo,companyAddress:'Rua Sintética, 123, Centro, Cidade Teste, SP, 01000-000',companyPhones:['(11) 3333-4444','(11) 99999-8888'],companyEmail:'vendas@example.invalid',companySite:'https://example.invalid',resellerName:'Revenda Teste',sellerName:'André',representativeName:'Representante Teste'}
  const text=node=>{if(node==null||typeof node==='boolean')return '';if(typeof node==='string'||typeof node==='number')return String(node);if(Array.isArray(node))return node.map(text).join(' ');if(typeof node.type==='function')return text(node.type(node.props));return text(node.props?.children)}
