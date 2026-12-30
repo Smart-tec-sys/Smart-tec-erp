@@ -10,6 +10,7 @@ from decimal import Decimal, ROUND_DOWN
 from hashlib import sha256
 import json
 import re
+import unicodedata
 from types import SimpleNamespace
 
 from fastapi.encoders import jsonable_encoder
@@ -18,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from app.models.orcamento import OrcamentoDB
 from app.models.pedido import PedidoDB
 from app.models.produto import ProdutoDB
+from app.models.servico import ServicoDB
 from app.schemas.orcamento import OrcamentoInput, OrcamentoItemInput, OrcamentoAlternativaInput
 from app.services import orcamento_service as service
 from app.services.catalogo_fornecedor import localizar_catalogo_fornecedor, acionamento_item
@@ -111,6 +113,77 @@ def _entrada_item(db, doc, original, escolha, drive):
     return OrcamentoItemInput(**valores)
 
 
+VERSAO_ALTERNATIVA = 2
+
+
+def _instalacao_drive(descricao, categoria=None):
+    texto = " ".join("".join(c for c in unicodedata.normalize("NFD", descricao or "")
+                              if not unicodedata.combining(c)).upper().split())
+    cat = "".join(c for c in unicodedata.normalize("NFD", categoria or "")
+                  if not unicodedata.combining(c)).upper()
+    if "INSTALAC" in cat and re.fullmatch(r"PERSIANAS? ROLO", texto):
+        return "manual"
+    if re.fullmatch(r"INSTALACAO (?:DE )?PERSIANAS?(?: ROLO)? MOTORIZADAS?", texto):
+        return "motorizado"
+    if re.fullmatch(r"INSTALACAO (?:DE )?PERSIANAS?(?: ROLO)?(?: MANUA(?:L|IS))?", texto):
+        return "manual"
+    return None
+
+
+def _drive_item(item):
+    fornecedor = (item.dados_tecnicos or {}).get("fornecedor") or {}
+    valor = str(fornecedor.get("acionamento") or item.acionamento or "").casefold()
+    return "motorizado" if valor in {"motorizado", "motorizada"} else "manual" if valor == "manual" else None
+
+
+def _entradas(db, doc, entrada):
+    escolhas = {i.item_id: i for i in entrada.itens}
+    servicos = {i.item_id: i.servico_id for i in entrada.servicos}
+    if len(escolhas) != len(entrada.itens) or not escolhas.keys() <= {i.id for i in doc.itens}:
+        raise ValueError("Itens da alternativa não pertencem ao orçamento.")
+    if len(servicos) != len(entrada.servicos) or escolhas.keys() & servicos.keys():
+        raise ValueError("Serviços da alternativa duplicados ou inválidos.")
+    oposto = "manual" if entrada.acionamento == "motorizado" else "motorizado"
+    convertidos = [i for i in doc.itens if i.id in escolhas and _drive_item(i) == oposto]
+    # O catálogo legado possui "PERSIANA ROLÔ" na categoria Instalação.
+    # Reconhecer esse nome somente quando a categoria confirma o serviço.
+    catalogo = db.query(ServicoDB).filter_by(empresa_id=doc.empresa_id).all()
+    por_id = {s.id: s for s in catalogo}
+    def drive_servico(i):
+        salvo = por_id.get(i.servico_id)
+        return _instalacao_drive(i.descricao, salvo.categoria if salvo else None)
+    instalacoes = [i for i in doc.itens if i.tipo_item == "SERVICO" and
+                   drive_servico(i) == oposto]
+    if not servicos.keys() <= {i.id for i in instalacoes}:
+        raise ValueError("Somente a instalação do acionamento anterior pode ser substituída.")
+    if instalacoes:
+        if any(i.tipo_item == "PRODUTO" and _drive_item(i) == oposto and
+               i.id not in escolhas for i in doc.itens):
+            raise ValueError("Revise a instalação compartilhada: nem todas as peças do acionamento anterior foram convertidas.")
+        if sum(Decimal(str(i.quantidade)) for i in instalacoes if i.unidade == "UN") > sum(
+                Decimal(str(i.quantidade)) for i in convertidos):
+            raise ValueError("Quantidade de instalações maior que as peças convertidas. Revise os serviços do orçamento.")
+    substituicoes = {}
+    for original in instalacoes:
+        candidatos = [s for s in catalogo if s.situacao == "ATIVO"
+                      and _instalacao_drive(s.descricao, s.categoria) == entrada.acionamento
+                      and s.unidade == original.unidade and s.tipo_calculo == "POR_UNIDADE"]
+        if original.id in servicos:
+            candidatos = [s for s in candidatos if s.id == servicos[original.id]]
+        if len(candidatos) != 1:
+            raise ValueError("Selecione um serviço de instalação correspondente ativo na empresa, com a mesma unidade.")
+        destino = candidatos[0]
+        valores = service._item_dict(original)
+        valores.update(servico_id=destino.id, descricao="Instalação de Persianas" if
+                       entrada.acionamento == "manual" else "Instalação de Persianas Motorizadas",
+                       codigo_interno=destino.codigo, recalcular=True, preco_unitario_manual=False,
+                       dados_tecnicos=None)
+        substituicoes[original.id] = OrcamentoItemInput(**valores)
+    return [_entrada_item(db, doc, i, escolhas[i.id], entrada.acionamento) if i.id in escolhas
+            else substituicoes[i.id] if i.id in substituicoes
+            else OrcamentoItemInput(**service._item_dict(i)) for i in doc.itens]
+
+
 def _parcelas(base, total):
     parcelas = deepcopy(base["pagamento_parcelas"])
     if not parcelas:
@@ -133,15 +206,12 @@ def _parcelas(base, total):
 
 def calcular(db, doc, entrada):
     base = _base(doc)
-    escolhas = {i.item_id: i for i in entrada.itens}
-    if len(escolhas) != len(entrada.itens) or not escolhas.keys() <= {i.id for i in doc.itens}:
-        raise ValueError("Itens da alternativa não pertencem ao orçamento.")
     # Acessórios compartilhados podem depender do acionamento anterior.
     if any((i.dados_tecnicos or {}).get("acessorio_rolo") for i in doc.itens):
         raise ValueError("Revise os acessórios de acionamento antes de criar a alternativa.")
     if "CONDICOES DE PAGAMENTO (alternativas" in (doc.observacao or ""):
         raise ValueError("Atualize as condições de pagamento antigas para os campos estruturados antes de gerar a alternativa.")
-    itens = [_entrada_item(db, doc, i, escolhas[i.id], entrada.acionamento) if i.id in escolhas else OrcamentoItemInput(**service._item_dict(i)) for i in doc.itens]
+    itens = _entradas(db, doc, entrada)
     # Cópias não mapeadas, sem alterar a sessão/itens originais durante a simulação.
     copia = SimpleNamespace(itens=[SimpleNamespace(id=i.id, **{k: deepcopy(getattr(i, k)) for k in ITEM_PERSISTED_FIELDS}) for i in doc.itens])
     data = OrcamentoInput(**{**base, "itens": itens})
@@ -162,7 +232,7 @@ def consultar(db, oid, tenant):
     alt = doc.alternativa_acionamento
     if not alt:
         return None
-    return {**deepcopy(alt), "vigente": alt["base"] == _hash(_base(doc)), "editavel": doc.status == "EM_ABERTO"}
+    return {**deepcopy(alt), "vigente": alt.get("versao") == VERSAO_ALTERNATIVA and alt["base"] == _hash(_base(doc)), "editavel": doc.status == "EM_ABERTO"}
 
 
 def gerar(db, oid, tenant, entrada):
@@ -170,7 +240,7 @@ def gerar(db, oid, tenant, entrada):
         doc = _doc(db, oid, tenant, lock=True)
         _editavel(db, doc)
         proposta = calcular(db, doc, entrada)
-        alt = {"base": _hash(_base(doc)), "acionamento": entrada.acionamento, "entrada": entrada.model_dump(), "proposta": proposta}
+        alt = {"versao": VERSAO_ALTERNATIVA, "base": _hash(_base(doc)), "acionamento": entrada.acionamento, "entrada": entrada.model_dump(), "proposta": proposta}
         alt["revisao"] = _hash(alt)
         doc.alternativa_acionamento = alt
         db.commit()
@@ -185,7 +255,7 @@ def aplicar(db, oid, tenant, revisao):
         doc = _doc(db, oid, tenant, lock=True)
         _editavel(db, doc)
         alt = doc.alternativa_acionamento
-        if not alt or alt["revisao"] != revisao or alt["base"] != _hash(_base(doc)):
+        if not alt or alt.get("versao") != VERSAO_ALTERNATIVA or alt["revisao"] != revisao or alt["base"] != _hash(_base(doc)):
             raise ValueError("O orçamento principal ou a alternativa mudou. Gere uma nova alternativa.")
         entrada = OrcamentoAlternativaInput(**alt["entrada"])
         nova = calcular(db, doc, entrada)
@@ -193,8 +263,7 @@ def aplicar(db, oid, tenant, revisao):
             raise ValueError("Preço ou composição técnica mudou desde o PDF. Gere uma nova proposta antes de aplicar.")
         # _fill recalcula os itens alterados e valida o pagamento; os demais itens
         # preservam seus snapshots e IDs. Não cria outra venda nem aprova sozinho.
-        escolhas = {i.item_id: i for i in entrada.itens}
-        itens = [_entrada_item(db, doc, i, escolhas[i.id], entrada.acionamento) if i.id in escolhas else OrcamentoItemInput(**service._item_dict(i)) for i in doc.itens]
+        itens = _entradas(db, doc, entrada)
         data = OrcamentoInput(**{**nova, "itens": itens})
         service._fill(db, doc, data, doc.empresa_id)
         doc.alternativa_acionamento = None

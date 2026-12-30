@@ -6,7 +6,7 @@ import type { ApiBudget } from '../types/budget'
 import { formatCurrency } from '../types/budget'
 import type { BudgetPdfMode } from '../services/budgetPdfData'
 import { BudgetDriveAlternativePanel } from './BudgetDriveAlternativePanel'
-import type { DriveAlternative } from '../services/budgetDriveAlternative'
+import { budgetDrive, driveLabel, type DriveAlternative } from '../services/budgetDriveAlternative'
 import './rowActionsMenu.css'
 
 export function BudgetPreviewDialog({ id, onClose, onUpdated }: { id: number; onClose: () => void; onUpdated?: (budget: ApiBudget) => void }) {
@@ -70,6 +70,7 @@ export function BudgetPreviewDialog({ id, onClose, onUpdated }: { id: number; on
     document.addEventListener('keydown', keys)
     return () => { cancelled = true; document.removeEventListener('keydown', keys); previous?.focus() }
   }, [id, onClose])
+  const principalDrive=budget ? budgetDrive(budget) : undefined
   return createPortal(<div className="modal-overlay"><section ref={dialog} className="budget-preview" role="dialog" aria-modal="true" aria-labelledby="budget-preview-title">
     <header><h2 id="budget-preview-title">{commercialDisplayText(`Orçamento ${budget ? `#${budget.numero}` : `#${id}`}`, [budget?.numero || ''])}</h2><button type="button" className="secondary-button" disabled={pdfBusy} onClick={onClose}>Fechar</button></header>
     {pdfPreview && previewUrl ? (
@@ -94,7 +95,7 @@ export function BudgetPreviewDialog({ id, onClose, onUpdated }: { id: number; on
       </div>
     ) : error ? <div className="api-message error" role="alert">{error}</div> : !budget ? <p>Carregando orçamento...</p> : <>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }} aria-label="PDF do orçamento">
-        {budget.parceiro_id == null ? <button type="button" className="primary-button" disabled={pdfBusy} onClick={() => void exportPdf('direct')}>Gerar PDF</button> : <>
+        {budget.parceiro_id == null ? <button type="button" className="primary-button" disabled={pdfBusy} onClick={() => void exportPdf('direct')}>{principalDrive?`PDF Rolô ${driveLabel(principalDrive)}`:'Gerar PDF'}</button> : <>
           <button type="button" className="secondary-button" disabled={pdfBusy} onClick={() => void exportPdf('reseller_commercial')}>PDF Revenda</button>
           <button type="button" className="secondary-button" disabled={pdfBusy} onClick={() => void exportPdf('reseller_internal')}>PDF Interno Smart-tec</button>
           <button type="button" className="primary-button" disabled={pdfBusy} onClick={() => void exportPdf('reseller_client')}>PDF Cliente Final</button>

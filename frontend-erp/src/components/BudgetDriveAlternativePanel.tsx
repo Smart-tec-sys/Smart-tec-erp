@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { getAllProducts, getRoloMotors } from '../services/api'
+import { getAllProducts, getRoloMotors, request } from '../services/api'
 import { budgetPdfCompanyId } from '../services/budgetPdf'
-import { applyDriveAlternative, automaticSupplierAlternative, driveEligible, driveLabel, driveOf, generateDriveAlternative, getDriveAlternative, supplierAlternatives, type Drive, type DriveAlternative, type DriveChoice } from '../services/budgetDriveAlternative'
-import { formatCurrency, type ApiBudget, type ApiProduct } from '../types/budget'
+import { applyDriveAlternative, automaticSupplierAlternative, budgetDrive, driveEligible, driveLabel, driveOf, generateDriveAlternative, getDriveAlternative, supplierAlternatives, type Drive, type DriveAlternative, type DriveChoice, type InstallationChoice } from '../services/budgetDriveAlternative'
+import { listarServicos, type Servico } from '../services/servicos'
+import { installationDrive, installationLabel } from '../utils/installationDrive'
+import { formatCurrency, type ApiBudget, type ApiProduct, type ApiBudgetItem } from '../types/budget'
 import type { RoloMotor } from '../types/rolo'
 import type { BudgetPdfMode } from '../services/budgetPdfData'
 
@@ -14,6 +16,8 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
   const [alternative,setAlternative]=useState<DriveAlternative|null>(null)
   const [drive,setDrive]=useState<Drive>('motorizado')
   const [choices,setChoices]=useState<Record<number,DriveChoice>>({})
+  const [services,setServices]=useState<Servico[]>([])
+  const [serviceChoices,setServiceChoices]=useState<Record<number,number>>({})
   const [motors,setMotors]=useState<Record<number,RoloMotor[]>>({})
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -35,19 +39,59 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
   }
   const eligible=budget.itens.filter(i=>driveEligible(i,catalog.find(p=>p.id===i.produto_id)))
   const targets=eligible.filter(i=>driveOf(i)!==drive)
-  const start=()=>void run(async()=>{
-    const [list,alt]=await Promise.all([getAllProducts(),getDriveAlternative(budget.id)])
-    if(await budgetPdfCompanyId()!==company.current)return
-    setCatalog(list);setAlternative(alt);setOpen(true)
-    const items=budget.itens.filter(i=>driveEligible(i,list.find(p=>p.id===i.produto_id)))
-    const target=items.some(i=>driveOf(i)==='manual')?'motorizado':'manual'
-    setDrive(target)
-    await prepare(target,list)
+  const principal=budgetDrive(budget)
+  const opposite:Drive=principal==='motorizado'?'manual':'motorizado'
+  const installationRows=(target:Drive,list=services)=>budget.itens.filter(i=>{
+    const install=installationDrive(i.descricao,list.find(s=>s.id===i.servico_id)?.categoria)
+    return i.id&&i.tipo_item==='SERVICO'&&install&&install!==target
   })
-  const prepare=async(target:Drive,list=catalog)=>{
-    setDrive(target);setChoices({});setMotors({})
+  const optionsFor=(row:ApiBudgetItem,list:Servico[],target:Drive)=>list.filter(s=>s.situacao==='ATIVO'&&s.tipo_calculo==='POR_UNIDADE'&&s.unidade===row.unidade&&installationDrive(s.descricao,s.categoria)===target)
+  const serviceRows=installationRows(drive)
+  const isMissing=(rows:ApiBudgetItem[],list:ApiProduct[],target:Drive,selected:Record<number,DriveChoice>,selectedServices:Record<number,number>,serviceList=services)=>rows.some(row=>{
+    const p=list.find(p=>p.id===row.produto_id)
+    const c=selected[row.id!]
+    return !c||(p?.oferta_fornecedor?!c.produto_id:target==='motorizado'&&(!c.motor_produto_id||!c.kit_produto_id))
+  }) || installationRows(target,serviceList).some(row=>!selectedServices[row.id!])
+  const saveAndPdf=async(target:Drive,rows:ApiBudgetItem[],selected:Record<number,DriveChoice>,selectedServices:Record<number,number>,serviceList=services)=>{
+    const servicos:InstallationChoice[]=installationRows(target,serviceList).map(row=>({item_id:row.id!,servico_id:selectedServices[row.id!]}))
+    const a=await generateDriveAlternative(budget.id,{acionamento:target,itens:rows.map(row=>selected[row.id!]),servicos})
+    if(await budgetPdfCompanyId()===company.current){
+      setAlternative(a)
+      onPdf(budget.parceiro_id==null?'direct':'reseller_client',a)
+    }
+  }
+  const start=(direct=true)=>void run(async()=>{
+    const alt=await getDriveAlternative(budget.id)
+    if(await budgetPdfCompanyId()!==company.current)return
+    setAlternative(alt)
+    if(direct&&principal&&alt?.vigente&&alt.acionamento===opposite){
+      onPdf(budget.parceiro_id==null?'direct':'reseller_client',alt)
+      return
+    }
+    // Fabricação própria só precisa dos produtos do orçamento, não do
+    // catálogo inteiro. Compras consultam a tabela para achar a outra versão.
+    const ids=[...new Set(budget.itens.filter(i=>i.tipo_item==='PRODUTO'&&driveOf(i)&&i.produto_id&&!i.dados_tecnicos?.acessorio_rolo).map(i=>i.produto_id!))]
+    const [originais,serviceList]=await Promise.all([Promise.all(ids.map(id=>request<ApiProduct>(`/produtos/${id}`))),listarServicos('',true)])
+    const list=originais.some(p=>p.oferta_fornecedor)?await getAllProducts():originais
+    if(await budgetPdfCompanyId()!==company.current)return
+    setCatalog(list);setServices(serviceList);setOpen(true)
+    const items=budget.itens.filter(i=>driveEligible(i,list.find(p=>p.id===i.produto_id)))
+    const target=principal?opposite:items.some(i=>driveOf(i)==='manual')?'motorizado':'manual'
+    setDrive(target)
+    if(budget.status!=='EM_ABERTO')return
+    const prepared=await prepare(target,list,serviceList)
+    if(direct&&principal&&prepared.rows.length&&!isMissing(prepared.rows,list,target,prepared.next,prepared.nextServices,serviceList))
+      await saveAndPdf(target,prepared.rows,prepared.next,prepared.nextServices,serviceList)
+  })
+  const prepare=async(target:Drive,list=catalog,serviceList=services)=>{
+    setDrive(target);setChoices({});setMotors({});setServiceChoices({})
     const rows=budget.itens.filter(i=>driveEligible(i,list.find(p=>p.id===i.produto_id))&&driveOf(i)!==target)
     const next:Record<number,DriveChoice>={}
+    const nextServices:Record<number,number>={}
+    for(const row of installationRows(target,serviceList)){
+      const options=optionsFor(row,serviceList,target)
+      if(options.length===1)nextServices[row.id!]=options[0].id
+    }
     const options:Record<number,RoloMotor[]>={}
     for(const row of rows){
       const p=list.find(p=>p.id===row.produto_id)!
@@ -65,18 +109,13 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
       }
     }
     if(await budgetPdfCompanyId()!==company.current)throw new Error('A empresa ativa mudou. Reabra o orçamento.')
-    setChoices(next);setMotors(options)
+    setChoices(next);setMotors(options);setServiceChoices(nextServices)
+    return {rows,next,nextServices}
   }
-  const missing=targets.some(row=>{
-    const p=catalog.find(p=>p.id===row.produto_id)
-    const c=choices[row.id!]
-    return !c||(p?.oferta_fornecedor?!c.produto_id:drive==='motorizado'&&(!c.motor_produto_id||!c.kit_produto_id))
-  })
+  const missing=isMissing(targets,catalog,drive,choices,serviceChoices)
   const generate=()=>void run(async()=>{
     if(missing||!targets.length)return
-    if(alternative&& !window.confirm('Substituir a alternativa salva por uma nova proposta? O orçamento principal não muda.'))return
-    const a=await generateDriveAlternative(budget.id,{acionamento:drive,itens:targets.map(row=>choices[row.id!])})
-    if(await budgetPdfCompanyId()===company.current)setAlternative(a)
+    await saveAndPdf(drive,targets,choices,serviceChoices)
   })
   const apply=()=>void run(async()=>{
     if(!alternative?.vigente||!alternative.editavel)return
@@ -86,7 +125,10 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
   })
   const allowed=budget.status==='EM_ABERTO'
   return <section aria-label="Alternativas de acionamento" style={{display:'grid',gap:10,marginBottom:16,padding:12,border:'1px solid #ddd',borderRadius:8}}>
-    {!open?<button type="button" className="secondary-button" disabled={disabled||busy} onClick={start}>{busy?'Carregando…':'PDF Manual / Motorizado'}</button>:<>
+    {!open?<div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+      <button type="button" className="primary-button" disabled={disabled||busy} onClick={()=>start()}>{busy?'Carregando…':principal?`PDF Rolô ${driveLabel(opposite)}`:'PDF Manual / Motorizado'}</button>
+      <button type="button" className="secondary-button" disabled={disabled||busy} onClick={()=>start(false)}>Opções da alternativa</button>
+    </div>:<>
       {alternative&&<div style={{display:'grid',gap:8}}>
         <strong>Proposta alternativa {driveLabel(alternative.acionamento)} — {formatCurrency(Number(alternative.proposta.total_cliente_final??alternative.proposta.total_final))}</strong>
         {!alternative.vigente?<p role="status">O orçamento principal mudou. Gere uma nova alternativa.</p>:<>
@@ -101,7 +143,7 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
         </>}
       </div>}
       {allowed&&<>
-        <label className="field"><span>Gerar alternativa</span><select value={drive} disabled={busy||disabled} onChange={e=>void run(()=>prepare(e.target.value as Drive))}><option value="manual">Manual</option><option value="motorizado">Motorizada</option></select></label>
+        <label className="field"><span>Gerar alternativa</span><select value={drive} disabled={busy||disabled} onChange={e=>void run(async()=>{await prepare(e.target.value as Drive)})}><option value="manual">Manual</option><option value="motorizado">Motorizada</option></select></label>
         {targets.map(row=>{
           const p=catalog.find(p=>p.id===row.produto_id)!
           const id=row.id!, choice=choices[id]
@@ -118,8 +160,13 @@ export function BudgetDriveAlternativePanel({budget,disabled,onBudget,onPdf}:Pro
           </div>
         })}
         {!targets.length&&<small>Nenhum produto com versão de acionamento diferente disponível para esta opção.</small>}
-        <small>Outros produtos e serviços permanecem iguais. Os preços negociados dos itens alterados são recalculados; os descontos fixos são preservados. Confira as observações e condições de pagamento no PDF.</small>
-        <button type="button" className="secondary-button" disabled={busy||disabled||missing||!targets.length} onClick={generate}>{busy?'Processando…':'Calcular e salvar alternativa'}</button>
+        {serviceRows.map(row=><label className="field" key={row.id}><span>{installationLabel(drive)} · {row.quantidade} {row.unidade}</span>
+          <select value={serviceChoices[row.id!]||''} disabled={busy||disabled} onChange={e=>setServiceChoices(old=>({...old,[row.id!]:Number(e.target.value)}))}>
+            <option value="">{optionsFor(row,services,drive).length?'Selecione a instalação':'Cadastre a instalação correspondente em Serviços'}</option>
+            {optionsFor(row,services,drive).map(s=><option key={s.id} value={s.id}>{installationLabel(drive)} · {s.codigo} · {formatCurrency(s.preco_venda)}</option>)}
+          </select></label>)}
+        <small>Produtos, instalação e condições de pagamento são recalculados na alternativa. Os demais serviços e o orçamento principal permanecem iguais.</small>
+        <button type="button" className="primary-button" disabled={busy||disabled||missing||!targets.length} onClick={generate}>{busy?'Processando…':`Gerar PDF Rolô ${driveLabel(drive)}`}</button>
       </>}
       <button type="button" className="secondary-button" disabled={busy||disabled} onClick={()=>setOpen(false)}>Fechar alternativas</button>
     </>}

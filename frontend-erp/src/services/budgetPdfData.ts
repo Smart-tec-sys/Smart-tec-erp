@@ -1,3 +1,4 @@
+import { installationDrive, installationLabel } from '../utils/installationDrive'
 import { moneyToCents, commercialPercentage, commercialBankTotal } from '../utils/commercialDecimal'
 import type { ApiBudget,ApiBudgetItem,ApiClient } from '../types/budget'
 import { externalBudgetNotes, externalItemObservation, finalItemPrices, structuredPaymentNotes, assertCustomerTextSafe, splitSaleCustomerNotes, assertSaleCustomerNotesSafe } from './budgetPdfVisibility'
@@ -91,9 +92,12 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
   const models:Record<string,string>={WAVE:'Wave',FRANZIDO:'Franzido',PREGA_MACHO:'Prega macho',PREGA_FEMEA:'Prega fêmea'}
   const model=curtain?.modeloPrega?models[curtain.modeloPrega]:undefined
   let description=model&&!item.descricao.toLocaleLowerCase('pt-BR').includes(model.toLocaleLowerCase('pt-BR'))?`${item.descricao} — ${model}`:item.descricao
-  const drive=item.acionamento?.toLowerCase()
+  const install=item.tipo_item==='SERVICO'?installationDrive(item.descricao):undefined
+  if(install)description=installationLabel(install)
+  const drive=(item.dados_tecnicos?.fornecedor?.acionamento??item.acionamento)?.toLowerCase()
   if(item.tipo_item!=='SERVICO' && (drive==='manual'||drive==='motorizado'||drive==='motorizada')) {
     const motor=drive!=='manual'
+    description=description.replace(motor?/\s*(?:[—–-]\s*)?\bmanual\b\s*$/i:/\s*(?:[—–-]\s*)?\bmotorizad[oa]\b\s*$/i,'').trim()
     if(!(motor?/\bmotorizad[oa]\b/i:/\bmanual\b/i).test(description))
       description+=motor?' — Motorizada':' — Manual'
   }

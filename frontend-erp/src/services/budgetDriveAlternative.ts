@@ -4,7 +4,8 @@ import { roloKind } from '../types/rolo'
 
 export type Drive = 'manual' | 'motorizado'
 export type DriveChoice = { item_id: number; produto_id?: number; motor_produto_id?: number; kit_produto_id?: number }
-export type DriveAlternativeInput = { acionamento: Drive; itens: DriveChoice[] }
+export type InstallationChoice = { item_id:number; servico_id:number }
+export type DriveAlternativeInput = { acionamento: Drive; itens: DriveChoice[]; servicos?: InstallationChoice[] }
 export type DriveAlternative = { revisao: string; acionamento: Drive; proposta: ApiBudget; vigente: boolean; editavel: boolean }
 export const getDriveAlternative = (id: number) => request<DriveAlternative | null>(`/orcamentos/${id}/alternativa-acionamento`)
 export const generateDriveAlternative = (id: number, data: DriveAlternativeInput) => request<DriveAlternative>(`/orcamentos/${id}/alternativa-acionamento`, { method: 'POST', body:JSON.stringify(data) })
@@ -22,6 +23,11 @@ export function driveOf(item: ApiBudgetItem): Drive | undefined {
   if (['motorizado','motorizada'].includes(item.acionamento?.toLowerCase() || '')) return 'motorizado'
   return undefined
 }
+export function budgetDrive(budget: ApiBudget): Drive | undefined {
+  const drives=new Set(budget.itens.filter(i=>i.tipo_item==='PRODUTO' && !i.dados_tecnicos?.acessorio_rolo).map(driveOf).filter(Boolean))
+  return drives.size===1 ? [...drives][0] : undefined
+}
+
 export function driveEligible(item: ApiBudgetItem, product?: ApiProduct): boolean {
   if (!item.id || !product || !active(product) || item.tipo_item !== 'PRODUTO' || item.dados_tecnicos?.acessorio_rolo || item.dados_tecnicos?.tipo_fornecimento === 'SUBSTITUICAO_TECIDO') return false
   if (!driveOf(item)) return false

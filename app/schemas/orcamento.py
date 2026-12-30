@@ -162,10 +162,17 @@ class OrcamentoAlternativaItem(BaseModel):
     kit_produto_id: Optional[int] = Field(default=None, gt=0)
 
 
+class OrcamentoAlternativaServico(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: int = Field(gt=0)
+    servico_id: int = Field(gt=0)
+
+
 class OrcamentoAlternativaInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     acionamento: Literal["manual", "motorizado"]
     itens: list[OrcamentoAlternativaItem] = Field(min_length=1, max_length=100)
+    servicos: list[OrcamentoAlternativaServico] = Field(default_factory=list, max_length=100)
 
 
 class OrcamentoAlternativaAplicarInput(BaseModel):

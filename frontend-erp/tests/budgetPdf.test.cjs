@@ -5,7 +5,7 @@ const {pathToFileURL}=require('node:url')
 const {registerHooks}=require('node:module')
 const compiled=new Map()
 const calls=[]
-let mockBudget,mockSale,mockCompany,mockClients=[],mockResellers=[],mockSellers=[{id:10,nome:'André'}],mockRepresentatives=[],queryFailure=false,activeCompanyId=1,switchCompanyDuringLoad=false
+let mockBudget,mockAlternative,mockSale,mockCompany,mockClients=[],mockResellers=[],mockSellers=[{id:10,nome:'André'}],mockRepresentatives=[],queryFailure=false,activeCompanyId=1,switchCompanyDuringLoad=false
 global.__budgetPdfMocks={
  getBudget:async()=>{calls.push('budget');if(queryFailure)throw new Error('simulated');return mockBudget},
  getOrder:async()=>{calls.push('sale');return mockSale},
@@ -17,7 +17,7 @@ global.__budgetPdfMocks={
  getCurrentCompany:async()=>{calls.push('company');if(queryFailure)throw new Error('simulated');if(switchCompanyDuringLoad)activeCompanyId=2;return mockCompany},
  getEmpresaId:()=>activeCompanyId,
  getApiAuthHeaders:async()=>({'X-Empresa-ID':String(activeCompanyId)}),
- request:async path=>{assert.equal(path,'/empresa/atual');calls.push('local-company');if(queryFailure)throw new Error('simulated');return mockCompany},
+ request:async path=>{if(path==='/orcamentos/1004/alternativa-acionamento')return mockAlternative;assert.equal(path,'/empresa/atual');calls.push('local-company');if(queryFailure)throw new Error('simulated');return mockCompany},
 }
 registerHooks({
  resolve(spec,context,next){try{return next(spec,context)}catch(error){if(spec.startsWith('.')&&!path.extname(spec)){for(const extension of ['.ts','.tsx']){try{return next(spec+extension,context)}catch{}}}throw error}},
@@ -41,7 +41,7 @@ registerHooks({
  assert.equal(commercialPdfFilename({numero:'1044',cliente_final_nome:'Cliente A'},'reseller_internal',{resellerName:'Loja B'}),'Orcamento-1044-Loja-B-Cliente-A-Interno-Smart-tec.pdf')
  assert.equal(commercialPdfFilename({numero:'1'},'direct',{}),'Orcamento-1-Cliente.pdf')
  const {finalItemPrices}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdfVisibility.ts')))
- const {generateBudgetPdf,downloadBudgetPdf,loadBudgetPdfContext,prepareSavedBudgetPdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdf.ts')))
+ const {generateBudgetPdf,downloadBudgetPdf,loadBudgetPdfContext,prepareSavedBudgetPdf,prepareAlternativeBudgetPdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/budgetPdf.ts')))
  const {BudgetPdfDocument}=await import(pathToFileURL(path.join(__dirname,'../src/components/budgetPdf/BudgetPdfDocument.tsx')))
  const {prepareSavedSalePdf,salePdfSource,downloadDirectSalePdf}=await import(pathToFileURL(path.join(__dirname,'../src/services/salePdf.ts')))
 
@@ -397,6 +397,30 @@ registerHooks({
  const saved=await prepareSavedBudgetPdf(1004,'direct')
  assert.equal(saved.budget,mockBudget);assert.equal(saved.budget.total_final,700);assert.equal(saved.filename,'Orcamento-2001-Cliente-cadastro.pdf')
  assert.equal(calls[0],'budget');assert.deepEqual(calls.slice(1).sort(),['clients','company','sellers'])
+ // Dois PDFs do mesmo orçamento, com valores e instalação correspondentes.
+ const beforeDrive=mockBudget
+ mockBudget={...direct,numero:'1048',itens:[{...item,descricao:'Rolô Screen',acionamento:'motorizado',subtotal:1000},
+   {...item,tipo_item:'SERVICO',descricao:'INSTALAÇÃO DE PERSIANAS MOTORIZADAS',quantidade:4,preco_unitario:170,subtotal:680}],
+   total:1680,total_final:1680,desconto:0,total_cliente_final:1680}
+ const manual={...mockBudget,itens:[{...mockBudget.itens[0],acionamento:'manual',subtotal:400},
+   {...mockBudget.itens[1],descricao:'Instalação de Persianas',preco_unitario:50,subtotal:200}],
+   total:600,total_final:600,total_cliente_final:600}
+ mockAlternative={vigente:true,revisao:'teste',acionamento:'manual',proposta:manual}
+ const motorPdf=await prepareSavedBudgetPdf(1004,'direct'),manualPdf=await prepareAlternativeBudgetPdf(1004,'direct','teste')
+ assert.match(motorPdf.filename,/-Motorizada.pdf$/)
+ assert.match(manualPdf.filename,/-Manual.pdf$/)
+ assert.notDeepEqual(Buffer.from(await motorPdf.blob.arrayBuffer()),Buffer.from(await manualPdf.blob.arrayBuffer()))
+ const manualData=prepareBudgetPdfData(manualPdf.budget,'direct')
+ assert.equal(manualData.products[0].description,'Rolô Screen — Manual')
+ assert.equal(manualData.services[0].description,'Instalação de Persianas')
+ assert.equal(manualData.services[0].subtotal,200)
+ assert.equal(manualData.finance.finalTotal,600)
+ const motorData=prepareBudgetPdfData(mockBudget,'direct')
+ assert.equal(motorData.services[0].subtotal,680)
+ assert.equal(motorData.finance.finalTotal,1680)
+ assert.equal(mockBudget.numero,'1048')
+ mockBudget=beforeDrive
+
  const companyContext=await loadBudgetPdfContext(direct,'direct')
  assert.equal(companyContext.companyTradeName,mockCompany.nome_fantasia);assert.equal(companyContext.companyDocument,mockCompany.documento)
  assert.equal(companyContext.companyLogo,undefined);assert.deepEqual(companyContext.warnings,[])
