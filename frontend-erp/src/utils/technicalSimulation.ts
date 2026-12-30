@@ -61,7 +61,8 @@ function technicalItemDataBase(product: BudgetProduct) {
 
 
 export function technicalItemData(product: BudgetProduct) {
-  const dados = technicalItemDataBase(product)
+  const base = technicalItemDataBase(product)
+  const dados = product.instalacaoRolo ? { ...base, instalacao_rolo: product.instalacaoRolo } : base
   return product.substituicaoTecido
     ? { ...dados, tipo_fornecimento: 'SUBSTITUICAO_TECIDO' as const }
     : dados

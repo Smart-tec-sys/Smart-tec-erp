@@ -92,6 +92,16 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : Array.isArray(tre
   const initial = { ...emptyProduct(1), productId: 503, product: catalog[0].nome, color: 'CINZA',
     width: '1,50', height: '2,00', price: 77.5, suggestedPrice: 132.16,
     roloKind: 'MANUAL', acionamento: 'manual', rolo: { key: 'anterior' } }
+  const installation = tree => nodes(tree).find(n => n.type === 'div' && n.props.className === 'product-field-installation')
+  const selectInstallation = nodes(installation(BudgetProductRow(rowProps(initial)))).find(n => n.type === 'select')
+  assert.ok(selectInstallation, 'instalação disponível após selecionar a cor')
+  selectInstallation.props.onChange({ target: { value: 'TRANSPASSADA' } })
+  assert.equal(changed.quantity, 2)
+  assert.equal(Number(changed.width.replace(',', '.')), 0.785)
+  assert.equal(changed.instalacaoRolo.transpasse_cm, '7')
+  const { larguraTranspassada } = await import(pathToFileURL(path.join(root, 'utils/roloInstallation.ts')))
+  assert.equal(Number(larguraTranspassada({ ...changed.instalacaoRolo, transpasse_cm: '5' }, 2).replace(',', '.')), 0.775)
+  assert.equal(larguraTranspassada(changed.instalacaoRolo, 1), '')
   for (const priceManual of [false, true]) {
     const product = { ...initial, priceManual }
     const select = drive(BudgetProductRow(rowProps(product)))

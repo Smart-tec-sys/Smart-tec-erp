@@ -1,6 +1,7 @@
 """Regras compartilhadas de itens e composição; não salva documentos."""
 from decimal import Decimal, ROUND_HALF_UP
 from app.models.produto import ProdutoDB
+from app.services.rolo_instalacao import validar_instalacao
 from app.services.area_faturavel import calcular_area_faturavel, AreaFaturavelResultado
 
 ITEM_PERSISTED_FIELDS = {
@@ -431,6 +432,8 @@ def calcular_itens(db, o, data, tenant_id, item_model):
             continue
         valores = item.dict(include=ITEM_PERSISTED_FIELDS)
         valores["empresa_id"] = tenant_id
+        if (item.dados_tecnicos or {}).get("instalacao_rolo") is not None and (item.tipo_item != "PRODUTO" or not item.produto_id):
+            raise ValueError("Instalação transpassada exige produto Rolô sob medida.")
         if (
             item.tipo_item == "SERVICO"
             and (item.dados_tecnicos or {}).get("tipo_fornecimento")
@@ -503,6 +506,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                 if produto_fornecedor is None or str(produto_fornecedor.situacao).upper() != "ATIVO" or str(produto_fornecedor.status_comercial or "ATIVO").upper() in {"INATIVO", "INATIVA"}:
                     raise ValueError("Produto de fornecedor indisponivel.")
                 entrada = item.dados_tecnicos or {}
+                instalacao = validar_instalacao(item, produto_fornecedor, oferta)
                 if entrada.get("tipo_fornecimento") == "SUBSTITUICAO_TECIDO" or entrada.get("acessorio_rolo") is not None:
                     raise ValueError("Oferta de fornecedor nao se aplica a este servico ou acessorio.")
                 drive = acionamento_item(oferta)
@@ -523,7 +527,10 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                 # Identificação inequívoca também no orçamento, venda e PDF, sem expor o custo.
                 if drive:
                     label = "Manual" if drive == "manual" else "Motorizada"
-                    valores["descricao"] = f"{produto_fornecedor.nome} — {label}"
+                    import re
+                    nome = produto_fornecedor.nome
+                    termos = r"\bmanual\b" if drive == "manual" else r"\bmotorizad[oa]\b"
+                    valores["descricao"] = nome if re.search(termos, nome, re.IGNORECASE) else f"{nome} — {label}"
                 valores.update(acionamento=drive, modelo_tecnico=produto_fornecedor.modelo_tecnico,
                     grupo_tecnico=produto_fornecedor.grupo_tecnico,
                     unidade="M²" if oferta["unidade"] == "M2" else "UN",
@@ -536,6 +543,8 @@ def calcular_itens(db, o, data, tenant_id, item_model):
                             "acionamento": oferta.get("acionamento"), "codigo_fornecedor": oferta.get("codigo_fornecedor") or getattr(produto_fornecedor, "codigo_fornecedor", None),
                             "preco_bruto": oferta["preco_bruto"], "custo_unitario": str(r["custo_unitario"]),
                             "base_faturavel": str(base), "area_minima_m2": oferta.get("area_minima_m2")}})
+                if instalacao is not None:
+                    valores["dados_tecnicos"]["instalacao_rolo"] = instalacao
                 _aplicar_preco_comercial(valores, item, preco, base)
                 total += Decimal(str(valores["subtotal"]))
                 o.itens.append(item_model(**valores))
@@ -558,6 +567,7 @@ def calcular_itens(db, o, data, tenant_id, item_model):
             produto = db.query(ProdutoDB).filter(ProdutoDB.id == item.produto_id, ProdutoDB.empresa_id == tenant_id).first()
             if not produto:
                 raise ValueError(f"Produto {item.produto_id} não encontrado para a empresa ativa")
+            validar_instalacao(item, produto)
             from app.services.romana_simulacao import tipo_romana, simular_romana, RomanaSimulacaoInput
             from app.services.double_vision_simulacao import _tipo_double_vision, simular_double_vision, DoubleVisionSimulacaoInput
             romana = tipo_romana(produto)

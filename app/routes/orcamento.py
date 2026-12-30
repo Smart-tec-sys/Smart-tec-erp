@@ -182,3 +182,31 @@ def alterar_status_orcamento(
         raise HTTPException(404, "Orcamento nao encontrado")
 
     return resultado
+
+
+from app.schemas.orcamento import OrcamentoAlternativaInput, OrcamentoAlternativaAplicarInput
+from app.services import orcamento_alternativa
+
+
+@router.get("/{oid}/alternativa-acionamento")
+def obter_alternativa_acionamento(oid: int, db: Session = Depends(get_db), tenant: TenantContext = Depends(get_current_tenant)):
+    try:
+        return orcamento_alternativa.consultar(db, oid, tenant)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/{oid}/alternativa-acionamento")
+def gerar_alternativa_acionamento(oid: int, data: OrcamentoAlternativaInput, db: Session = Depends(get_db), tenant: TenantContext = Depends(get_current_tenant)):
+    try:
+        return orcamento_alternativa.gerar(db, oid, tenant, data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/{oid}/alternativa-acionamento/aplicar")
+def aplicar_alternativa_acionamento(oid: int, data: OrcamentoAlternativaAplicarInput, db: Session = Depends(get_db), tenant: TenantContext = Depends(get_current_tenant)):
+    try:
+        return orcamento_alternativa.aplicar(db, oid, tenant, data.revisao)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

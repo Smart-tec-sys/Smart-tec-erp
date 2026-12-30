@@ -3564,3 +3564,16 @@ textarea { font: inherit; }
     gap: 10px;
     flex-wrap: wrap;
 }
+
+/* Instalação aparece imediatamente depois da cor/perfil, antes das medidas. */
+.budget-edit-page .product-fields > .product-field-installation {
+    grid-column: 1 / -1;
+    order: 3;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 8px 12px;
+}
+.product-field-installation { display: grid; gap: 8px; grid-column: 1 / -1; }
+.product-field-installation > small { grid-column: 1 / -1; }
+
+.budget-edit-page .product-fields > .product-field-profile { order: 2; }

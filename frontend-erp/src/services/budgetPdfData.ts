@@ -17,7 +17,11 @@ const date=(value?:string|null)=>value?value.slice(0,10).split('-').reverse().jo
 const quantity=(value:unknown)=>numeric(value)??0
 const formatNumber=(value:number)=>value.toLocaleString('pt-BR',{maximumFractionDigits:4})
 const money=(value:number)=>value.toLocaleString('pt-BR',{style:'currency',currency:'BRL'})
-const measure=(item:ApiBudgetItem)=>[numeric(item.largura),numeric(item.altura)].some(value=>value!=null&&value>0)?`${numeric(item.largura)?.toLocaleString('pt-BR')??'—'} x ${numeric(item.altura)?.toLocaleString('pt-BR')??'—'} m`:''
+const measure=(item:ApiBudgetItem)=>{
+ const base=[numeric(item.largura),numeric(item.altura)].some(value=>value!=null&&value>0)?`${numeric(item.largura)?.toLocaleString('pt-BR')??'—'} x ${numeric(item.altura)?.toLocaleString('pt-BR')??'—'} m`:''
+ const t=item.dados_tecnicos?.instalacao_rolo
+ return t?.tipo==='TRANSPASSADA'?`${base} por peça | Transpassada (vão ${t.largura_vao_m} m, transpasse ${t.transpasse_cm} cm)`:base
+}
 export function budgetFinancialVisibility(mode:BudgetPdfMode){return {itemPrices:true,internalComposition:mode==='reseller_internal',customerTotal:mode!=='direct'}}
 export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context:BudgetPdfContext={}):BudgetPdfData{
  if(!['direct','reseller_internal','reseller_client','reseller_commercial'].includes(mode))throw new Error('Modo de PDF inválido.')
@@ -85,7 +89,14 @@ export function prepareBudgetPdfData(budget:ApiBudget,mode:BudgetPdfMode,context
   const curtain=item.modelo_tecnico?.trim().toUpperCase()==='CORTINA'?item.dados_tecnicos?.cortina:undefined
   const models:Record<string,string>={WAVE:'Wave',FRANZIDO:'Franzido',PREGA_MACHO:'Prega macho',PREGA_FEMEA:'Prega fêmea'}
   const model=curtain?.modeloPrega?models[curtain.modeloPrega]:undefined
-  return {internalCode:item.codigo_interno??'',description:model&&!item.descricao.toLocaleLowerCase('pt-BR').includes(model.toLocaleLowerCase('pt-BR'))?`${item.descricao} — ${model}`:item.descricao,
+  let description=model&&!item.descricao.toLocaleLowerCase('pt-BR').includes(model.toLocaleLowerCase('pt-BR'))?`${item.descricao} — ${model}`:item.descricao
+  const drive=item.acionamento?.toLowerCase()
+  if(item.tipo_item!=='SERVICO' && (drive==='manual'||drive==='motorizado'||drive==='motorizada')) {
+    const motor=drive!=='manual'
+    if(!(motor?/\bmotorizad[oa]\b/i:/\bmanual\b/i).test(description))
+      description+=motor?' — Motorizada':' — Manual'
+  }
+  return {internalCode:item.codigo_interno??'',description,
    material:('material' in item&&typeof item.material==='string'?item.material.trim():'')||curtain?.tecido||'',
    observation:external?externalItemObservation(item):item.observacao_item||'',measure:measure(item),quantity:quantity(item.quantidade),
    unit:curtain?'UN':item.unidade||'—',color:item.cor||curtain?.cor||''}

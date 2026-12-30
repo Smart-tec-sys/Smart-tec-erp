@@ -1,3 +1,4 @@
+import { configTranspassada, larguraTranspassada, larguraVaoAoVoltar, roloCompradoSobMedida, type RoloInstallation } from '../utils/roloInstallation'
 import { commercialDisplayText } from '../utils/commercialDisplay'
 import { FloatingProductSuggestions } from './FloatingProductSuggestions'
 import { CurtainColorField } from './CurtainColorField'
@@ -129,7 +130,12 @@ const isFabricCatalogItem = (p: ApiProduct) => {
 }
 
 const displayModel = (p: ApiProduct) => {
-  if (p.oferta_fornecedor) return p.oferta_fornecedor.acionamento && p.oferta_fornecedor.acionamento !== 'NAO_SE_APLICA' ? p.nome + ' — ' + labelAcionamentoFornecedor(p.oferta_fornecedor.acionamento) : p.nome
+  if (p.oferta_fornecedor) {
+    const a = p.oferta_fornecedor.acionamento
+    const nome = normalizeSearch(p.nome)
+    return a && a !== 'NAO_SE_APLICA' && !(a === 'MANUAL' ? /\bMANUAL\b/ : /\bMOTORIZAD[OA]\b/).test(nome)
+      ? p.nome + ' — ' + labelAcionamentoFornecedor(a) : p.nome
+  }
   if (isFinishedProduct(p)) {
     if (romanaTetoKind(p)) return catalogModelName(p)
     if (/\bSCREEN\b/.test(normalizeSearch(p.nome || ''))) return `ROL\u00d4 ${screenCollectionLabel(p).toUpperCase()}`
@@ -264,7 +270,21 @@ export function BudgetProductRow({
     ? 'Cortina de tecido'
     : selected ? commercialDisplayText(displayModel(selected), [selected.codigo_interno || '', selected.codigo || '', selected.codigo_barras || '']) : fabricDisplay({ id: product.productId ?? 0, nome: product.product }).name
   const [query, setQuery] = useState(selectedDisplay)
-  const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => onChange({ ...product, [key]: value })
+  const aceitaTranspassada = Boolean(!product.acessorioRolo && !modoTrocaTecido && (product.roloKind || (selected && roloCompradoSobMedida(selected))))
+  const transpassada = aceitaTranspassada ? product.instalacaoRolo : undefined
+  const update = <K extends keyof BudgetProduct>(key: K, value: BudgetProduct[K]) => {
+    const next = { ...product, [key]: value }
+    if (transpassada && key === 'quantity') next.width = larguraTranspassada(transpassada, next.quantity)
+    onChange(next)
+  }
+  const mudarTranspasse = (config: RoloInstallation, quantity = product.quantity) =>
+    onChange({ ...product, instalacaoRolo: config, quantity, width: larguraTranspassada(config, quantity) })
+  const mudarInstalacao = (value: string) => {
+    if (value === 'TRANSPASSADA') {
+      const quantity = Math.max(2, Math.min(13, Math.floor(product.quantity || 1)))
+      mudarTranspasse(configTranspassada(product.width, product.quantity), quantity)
+    } else if (transpassada) onChange({ ...product, instalacaoRolo: undefined, width: larguraVaoAoVoltar(transpassada, product.quantity) })
+  }
   const matches = useMemo(() => {
     const normalized = normalizeSearch(query).trim()
     const terms = normalized.split(/\s+/).filter(Boolean)
@@ -361,7 +381,7 @@ export function BudgetProductRow({
     setQuery('Cortina de tecido')
     onChange({
       ...product,
-      ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
+      instalacaoRolo: undefined, ofertaFornecedor: undefined, substituicaoTecido: false, productId: null, product: 'Cortina de tecido', code: '', family: '',
       groupTechnical: 'TECIDOS_CORTINA', modelTechnical: 'CORTINA', unit: 'M²',
       color: curtain.cor, curtain, price: 0, priceManual:false, suggestedPrice:undefined,
       motorPrice:undefined, motorPriceManual:false, motorSuggestedPrice:undefined,
@@ -392,6 +412,7 @@ export function BudgetProductRow({
           modelTechnical:p.modelo_tecnico || '',
           acessorioRolo:false, curtain:undefined
         })),
+      instalacaoRolo: (rlKind || roloCompradoSobMedida(p)) ? product.instalacaoRolo : undefined,
       ofertaFornecedor: oferta,
       productId: p.id,
       product: p.nome,
@@ -462,8 +483,8 @@ export function BudgetProductRow({
 
   const measureFields = <>
         <label className={`field product-field-measure${widthInvalid ? ' field-invalid' : ''}`}>
-          <span>Largura</span>
-          <input inputMode="decimal" placeholder="0,00" aria-invalid={widthInvalid || undefined} aria-describedby={compactMotorHelp && (product.roloKind || widthInvalid || heightInvalid) ? measureHelpId : undefined} value={zeroInputValue(product.width)} onChange={(e) => update('width', e.target.value)} />
+          <span>{transpassada ? 'Largura total do vão' : 'Largura'}</span>
+          <input inputMode="decimal" placeholder="0,00" aria-invalid={widthInvalid || undefined} aria-describedby={compactMotorHelp && (product.roloKind || widthInvalid || heightInvalid) ? measureHelpId : undefined} value={zeroInputValue(transpassada?.largura_vao_m ?? product.width)} onChange={(e) => transpassada ? mudarTranspasse({...transpassada, largura_vao_m:e.target.value}) : update('width', e.target.value)} />
         </label>
         <label className={`field product-field-measure${heightInvalid ? ' field-invalid' : ''}`}>
           <span>Altura</span>
@@ -582,6 +603,15 @@ export function BudgetProductRow({
             </select>
           )}
         </label>
+        {aceitaTranspassada && <div className="product-field-installation">
+          <label className="field"><span>Tipo de instalação</span>
+            <select value={transpassada ? 'TRANSPASSADA' : 'LADO_A_LADO'} onChange={e => mudarInstalacao(e.target.value)}>
+              <option value="LADO_A_LADO">Lado a lado</option><option value="TRANSPASSADA">Transpassada</option>
+            </select>
+          </label>
+          {transpassada && <label className="field"><span>Transpasse por encontro (cm)</span><input inputMode="decimal" value={transpassada.transpasse_cm} onChange={e => mudarTranspasse({...transpassada, transpasse_cm:e.target.value})} /></label>}
+          {transpassada && <small role={product.width ? 'status' : 'alert'}>{product.width ? `${product.quantity} peças de ${product.width} m de largura cada (medida para fabricação/compra)` : 'Informe o vão, transpasse positivo e 2 a 13 peças.'}</small>}
+        </div>}
         {selected?.oferta_fornecedor && <div className="field"><span>Fornecedor</span><strong>{selected.oferta_fornecedor.fornecedor_nome}</strong><small>Compra: {selected.oferta_fornecedor.condicao} | Tabela: {selected.oferta_fornecedor.tabela_id}</small></div>}
         {selected?.oferta_fornecedor && <div className="field product-field-drive"><span>Acionamento</span><strong>{labelAcionamentoFornecedor(product.historico && !product.recalcular ? product.historico.dados_tecnicos?.fornecedor?.acionamento : selected.oferta_fornecedor.acionamento)}</strong></div>}
         {product.roloKind && (
@@ -628,11 +658,11 @@ export function BudgetProductRow({
         <label className={`field product-field-quantity${validationAttempted && quantityInvalid ? ' field-invalid' : ''}`}>
           <span>{product.acessorioRolo ? "Quantidade (UN)" : "Quant. *"}</span>
           <div className="stepper">
-            <button type="button" onClick={() => update('quantity', Math.max(1, product.quantity - 1))}>
+            <button type="button" onClick={() => update('quantity', Math.max(transpassada ? 2 : 1, product.quantity - 1))}>
               <Minus size={13} />
             </button>
-            <input value={product.quantity} onChange={(e) => update('quantity', Math.max(1, Number(e.target.value) || 1))} />
-            <button type="button" onClick={() => update('quantity', product.quantity + 1)}>
+            <input value={product.quantity} onChange={(e) => update('quantity', Math.max(transpassada ? 2 : 1, Math.min(transpassada ? 13 : Infinity, Number(e.target.value) || 1)))} />
+            <button type="button" onClick={() => update('quantity', Math.min(transpassada ? 13 : Infinity, product.quantity + 1))}>
               <Plus size={13} />
             </button>
           </div>

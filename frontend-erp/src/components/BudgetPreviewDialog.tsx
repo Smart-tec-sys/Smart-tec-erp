@@ -5,9 +5,11 @@ import { getBudget } from '../services/api'
 import type { ApiBudget } from '../types/budget'
 import { formatCurrency } from '../types/budget'
 import type { BudgetPdfMode } from '../services/budgetPdfData'
+import { BudgetDriveAlternativePanel } from './BudgetDriveAlternativePanel'
+import type { DriveAlternative } from '../services/budgetDriveAlternative'
 import './rowActionsMenu.css'
 
-export function BudgetPreviewDialog({ id, onClose }: { id: number; onClose: () => void }) {
+export function BudgetPreviewDialog({ id, onClose, onUpdated }: { id: number; onClose: () => void; onUpdated?: (budget: ApiBudget) => void }) {
   const [budget, setBudget] = useState<ApiBudget | null>(null)
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
@@ -35,13 +37,13 @@ export function BudgetPreviewDialog({ id, onClose }: { id: number; onClose: () =
     const { downloadBudgetPdf } = await import('../services/budgetPdf')
     downloadBudgetPdf(pdfPreview.blob, pdfPreview.filename)
   }
-  async function exportPdf(mode: BudgetPdfMode) {
+  async function exportPdf(mode: BudgetPdfMode, alternative?: DriveAlternative) {
     if (!budget || generating.current) return
     generating.current = true; setPdfBusy(true); setPdfError(''); setPdfWarning('')
     try {
-      const { prepareSavedBudgetPdf } = await import('../services/budgetPdf')
-      const result = await prepareSavedBudgetPdf(id, mode)
-      setBudget(result.budget)
+      const { prepareSavedBudgetPdf, prepareAlternativeBudgetPdf } = await import('../services/budgetPdf')
+      const result = alternative ? await prepareAlternativeBudgetPdf(id, mode, alternative.revisao) : await prepareSavedBudgetPdf(id, mode)
+      if (!alternative) setBudget(result.budget)
       setPdfPreview({
         blob: result.blob,
         filename: result.filename
@@ -99,6 +101,7 @@ export function BudgetPreviewDialog({ id, onClose }: { id: number; onClose: () =
         </>}
         {pdfBusy && <span role="status">Gerando PDF...</span>}
       </div>
+      <BudgetDriveAlternativePanel budget={budget} disabled={pdfBusy} onBudget={updated => { setBudget(updated); onUpdated?.(updated) }} onPdf={(mode,alt)=>void exportPdf(mode,alt)}/>
       {pdfError && <div className="api-message error" role="alert">{pdfError}</div>}
       {pdfWarning && <p role="status">{pdfWarning}</p>}
       <dl><div><dt>Cliente</dt><dd>{commercialDisplayText(budget.cliente_nome || (budget.cliente_id == null ? '—' : `Cliente #${budget.cliente_id}`))}</dd></div><div><dt>Status</dt><dd>{budget.status}</dd></div><div><dt>Perfil comercial</dt><dd>{budget.perfil_comercial || '—'}</dd></div><div><dt>Validade</dt><dd>{budget.validade || '—'}</dd></div></dl>

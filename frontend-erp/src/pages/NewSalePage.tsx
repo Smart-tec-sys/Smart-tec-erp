@@ -264,6 +264,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
         products.some(p => p.quantity <= 0 || p.price < 0 || p.discount < 0 || parseDecimal(p.width) < 0 || parseDecimal(p.height) < 0)) {
       setError('Revise quantidades, preços e descontos: os valores não podem ser negativos.'); return
     }
+    if (products.some(p => p.instalacaoRolo && (!p.width || parseDecimal(p.height)<=0))) { setError('Revise as medidas da instalação transpassada.'); return }
     if (pending) { setError('Confirme as medidas e aguarde as simulações dos produtos antes de salvar.'); return }
     if (includeRt && representativeId === null) { setError('Selecione um representante para informar RT.'); return }
     if (rtEnabled && (rtType === 'PERCENTUAL' ? rtPercent <= 0 || rtPercent > 100 : rtValue <= 0)) { setError('Informe um RT válido e maior que zero.'); return }
