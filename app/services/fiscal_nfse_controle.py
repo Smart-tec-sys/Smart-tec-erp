@@ -137,11 +137,12 @@ def _verificar_numero_nacional(db, tenant, empresa, cnpj, municipio, serie, nume
     if titular.id != empresa.id or cnpj_a1 != cnpj:
         raise ValueError("Certificado não pertence à empresa ativa.")
     ident = f"{municipio}2{cnpj}{serie:05d}{numero:015d}"
-    resposta = fiscal_nfse_transporte.consultar_dps(contexto, "/v2", ident)
-    if not fiscal_nfse_transporte.dps_sem_nfse_producao(resposta, ident):
-        if resposta.codigo_http == 200:
+    sem_nfse, resposta, head = fiscal_nfse_transporte.verificar_ausencia_dps_producao(contexto, "/v2", ident)
+    if not sem_nfse:
+        if resposta.codigo_http == 200 or (head is not None and head.codigo_http == 200):
             raise ValueError("Já existe NFS-e para esta DPS. Nenhuma sequência foi gravada; escolha uma série própria diferente.")
-        raise ValueError("A SEFIN não confirmou a inexistência da NFS-e para esta DPS. Nenhuma sequência foi gravada. Tente novamente ou consulte o suporte.")
+        diagnostico = fiscal_nfse_transporte.resumo_consulta_ausencia(resposta, head)
+        raise ValueError("A SEFIN não confirmou a inexistência da NFS-e para esta DPS. Nenhuma sequência foi gravada. " + diagnostico)
 
 
 def configurar_numeracao(db, tenant, dados):

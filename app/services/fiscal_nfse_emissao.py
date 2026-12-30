@@ -278,7 +278,8 @@ def processar(db, tenant, pedido_id, dados):
             # de documento anterior ou a consulta esteja indisponível.
             anterior = transporte.consultar_dps(contexto, base, ident[3:])
             if ambiente_dps == "PRODUCAO":
-                sem_nfse = transporte.dps_sem_nfse_producao(anterior, ident[3:])
+                sem_nfse, _, _ = transporte.verificar_ausencia_dps_producao(
+                    contexto, base, ident[3:], resposta=anterior)
             else:
                 sem_nfse = (anterior.codigo_http == 404 and not
                             (isinstance(anterior.dados, dict) and anterior.dados.get("chaveAcesso")))

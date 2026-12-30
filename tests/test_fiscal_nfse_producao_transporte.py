@@ -168,3 +168,57 @@ def test_configuracao_consulta_primeira_dps_sem_post(producao, monkeypatch):
         with pytest.raises(ValueError):
             controle._verificar_numero_nacional(Mock(),tenant,empresa,cnpj,"3550308",10001,1)
     enviar.assert_not_called()
+
+
+def _erro_inexistente(ambiente=0):
+    return {"tipoAmbiente": ambiente,
+            "dataHoraProcessamento": "2026-12-30T00:00:00.1234567-03:00",
+            "erro": {"codigo": "E2404",
+                     "descricao": "Não foi gerada uma NFS-e com o identificador de DPS informado"}}
+
+
+@pytest.mark.parametrize("amb", [0, 1])
+@pytest.mark.parametrize("head,esperado", [(404, True), (200, False), (403, False), (None, False)])
+def test_e2404_incompleto_exige_head_producao(producao, monkeypatch, amb, head, esperado):
+    resposta = t.RespostaLeitura(404, _erro_inexistente(amb))
+    consulta = Mock(return_value=t.RespostaLeitura(head))
+    monkeypatch.setattr(t, "consultar_existencia_dps", consulta)
+    assert not t.dps_sem_nfse_producao(resposta, "1"*42)
+    ok, get, confirmacao = t.verificar_ausencia_dps_producao(object(), "/v2", "1"*42, resposta)
+    assert ok is esperado
+    assert get is resposta and confirmacao.codigo_http == head
+    consulta.assert_called_once()
+
+
+@pytest.mark.parametrize("dados", [
+    {},
+    None,
+    _erro_inexistente(2),
+    {**_erro_inexistente(), "chaveAcesso": "1"*50},
+    {**_erro_inexistente(), "idDps": "2"*42},
+    {**_erro_inexistente(), "erro": {"codigo": "E2404", "descricao": "outra mensagem"}},
+    {**_erro_inexistente(), "erro": {"codigo": "E9999", "descricao": "Não foi gerada uma NFS-e com o identificador de DPS informado"}},
+    {**_erro_inexistente(), "dataHoraProcessamento": "não é data"},
+])
+def test_404_generico_ou_divergente_nao_consulta_head(producao, monkeypatch, dados):
+    consulta = Mock(side_effect=AssertionError("HEAD proibido para resposta sem E2404 válido"))
+    monkeypatch.setattr(t, "consultar_existencia_dps", consulta)
+    ok, _, head = t.verificar_ausencia_dps_producao(object(), "/v2", "1"*42, t.RespostaLeitura(404,dados))
+    assert not ok and head is None
+    consulta.assert_not_called()
+
+
+def test_head_v2_sem_corpo(http):
+    _, sessao, resposta, ctx = http
+    resposta.status = 404
+    assert t.consultar_existencia_dps(ctx, "/v2", "1"*42).codigo_http == 404
+    assert sessao.request.call_args.args == ("HEAD", "/v2/dps/" + "1"*42)
+    resposta.read.assert_not_called()
+
+
+def test_diagnostico_nao_expoe_descricao_ou_identificador(producao):
+    dados = _erro_inexistente()
+    dados["erro"]["descricao"] = "texto privado que não deve sair no diagnóstico"
+    dados["idDps"] = "1"*42
+    resumo = t.resumo_consulta_ausencia(t.RespostaLeitura(404,dados), t.RespostaLeitura(200))
+    assert resumo == "GET: 404; JSON: sim; ambiente: 0; códigos: E2404; HEAD: 200."
