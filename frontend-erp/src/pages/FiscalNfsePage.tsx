@@ -140,7 +140,7 @@ function NfseA1Lab({ record }: { record: NfseLocalDps }) {
   </details>
 }
 
-export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | undefined; canEdit: boolean }) {
+export function FiscalNfsePage({ companyId, canEdit, technicalAdmin = false }: { companyId: number | undefined; canEdit: boolean; technicalAdmin?: boolean }) {
   const [data, setData] = useState<NfseParameters | null>(null)
   const [month, setMonth] = useState(currentCompetence)
   const [percent, setPercent] = useState('')
@@ -285,14 +285,14 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
 
   return <main className="fiscal-v1">
     <header className="fiscal-v1-head"><h1>Notas fiscais de serviços</h1>
-      <p>Configure a tributação da empresa e prepare a NFS-e pela venda.</p>
+      <p>Emita suas notas pela venda. Configure os dados fiscais da empresa quando necessário.</p>
     </header>
     <section className="fiscal-v1-panel">
       <div className="fiscal-v1-selected-product">
-        <div><strong>Preparação de NFS-e</strong><small>{production ? 'Produção · SEFIN Nacional V2' : 'Homologação · sem valor fiscal'}</small></div>
+        <div><strong>{production ? 'Emitir NFS-e' : technicalAdmin ? 'Preparação de NFS-e' : 'NFS-e indisponível'}</strong><small>{production ? 'Selecione a venda, confira e emita.' : technicalAdmin ? 'Homologação · sem valor fiscal' : 'Emissão real ainda não disponível.'}</small></div>
         <a className="fiscal-v1-save fiscal-v1-sales-link" href="#/vendas">Ir para vendas</a>
       </div>
-      {production && !data?.emissao_habilitada && <p role="status" className="fiscal-v1-muted">Emissão em produção bloqueada.</p>}
+      {production && !data?.emissao_habilitada && <p role="status" className="fiscal-v1-muted">{technicalAdmin ? 'Emissão em produção bloqueada.' : 'Emissão de NFS-e ainda indisponível.'}</p>}
       <h2>Parâmetros fiscais por competência</h2>
       <p>Configure os parâmetros da empresa. O ERP recupera os dados nas vendas do mesmo mês.</p>
       <div className="fiscal-v1-tabs">
@@ -326,16 +326,16 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         </form>
       </>}
       {!data && busy && <p role="status">Carregando configuração…</p>}
-      <details className="fiscal-v1-setup fiscal-v1-setup-compact">
+      {technicalAdmin && <details className="fiscal-v1-setup fiscal-v1-setup-compact">
         <summary>Limites do desenvolvimento</summary>
         <p>Conferência local dos serviços e parâmetros fiscais. Numeração, documentos e retornos isolados por ambiente. {production ? (data?.emissao_habilitada ? 'Produção habilitada explicitamente para esta empresa.' : 'Emissão em produção bloqueada.') : 'Homologação sem valor fiscal.'}</p>
-      </details>
+      </details>}
     </section>
-    {control?.disponivel && <section className="fiscal-v1-panel">
-      <h2>{production ? 'Controle de produção' : 'Controle de homologação'}</h2>
-      <p>{control.aviso}</p>
-      <p>Certificado A1 no cofre: <strong>{control.cofre_a1_armazenado === true ? 'Envelope armazenado (não validado)' : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
-      {!production && canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
+    {control?.disponivel && (production || technicalAdmin) && <section className="fiscal-v1-panel">
+      <h2>{technicalAdmin ? (production ? 'Controle de produção' : 'Controle de homologação') : 'Configuração de emissão'}</h2>
+      {technicalAdmin && <p>{control.aviso}</p>}
+      <p>{technicalAdmin ? 'Certificado A1 no cofre:' : 'Certificado digital:'} <strong>{control.cofre_a1_armazenado === true ? (technicalAdmin ? 'Envelope armazenado (não validado)' : 'Cadastrado (será validado na emissão)') : control.cofre_a1_armazenado === false ? 'Não encontrado' : 'Disponibilidade não verificada'}</strong></p>
+      {!production && technicalAdmin && canEdit && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <div className="fiscal-v1-selected-product" style={{display:'grid',gap:8,marginBottom:16}}>
         <p>Verifica o A1, a conexão segura e, quando habilitada, a resposta da consulta municipal em homologação. Não envia documentos fiscais.</p>
         <button type="button" className="fiscal-v1-add" disabled={diagnosticBusy} onClick={verifyConnection}>
           {diagnosticBusy ? 'Verificando conexão…' : 'Verificar conexão de teste'}
@@ -349,9 +349,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
           <small>Credenciamento individual e autorização de emissão ainda não verificados. Este diagnóstico não envia DPS.</small>
         </>}
       </div>}
-      {canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
+      {technicalAdmin && canEdit && companyId && control.consulta_dps_disponivel === true && control.cofre_a1_armazenado === true &&
         <NfseContractDiagnostic key={`${companyId}/${environment}`} companyId={companyId} environment={environment} />}
-      {!production && canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
+      {!production && technicalAdmin && canEdit && control.diagnostico_conexao_disponivel === true && <details className="fiscal-v1-setup fiscal-v1-setup-compact" style={{marginBottom:16}}>
         <summary>Ensaio de assinatura e retorno</summary>
         <p>Teste local com dados fictícios. Não usa o A1 real, não envia DPS nem reserva números.</p>
         <button type="button" className="fiscal-v1-add" disabled={labBusy} onClick={runSignatureLab}>
@@ -388,9 +388,9 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
         {sequenceError && <p role="alert" className="fiscal-v1-error">{sequenceError}</p>}
         <button className="fiscal-v1-save" type="submit" disabled={!sequenceConfirmed || sequenceBusy || dpsBusy || dpsQuery?.codigo_http === 200 || !validSequence}>{sequenceBusy ? 'Salvando…' : production ? 'Configurar numeração de produção' : 'Configurar numeração de teste'}</button>
       </form> : <p>Numeração {production ? 'de produção' : 'de teste'} ainda não configurada. Solicite a um administrador.</p>}
-      <h3>DPS locais recentes</h3>
+      <h3>{technicalAdmin ? 'DPS locais recentes' : 'Documentos recentes'}</h3>
       {control.registros.length ? <div className="fiscal-v1-selected-product" style={{display:'grid',gap:12}}>
-        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>DPS {r.numero} / {r.serie}</strong><small>Venda #{r.pedido_id} · Reserva local de {production ? 'produção' : 'homologação'}</small>
+        {control.registros.map(r => <div key={`${r.empresa_id}/${r.pedido_id}/${r.serie}/${r.numero}`}><strong>{technicalAdmin ? `DPS ${r.numero} / ${r.serie}` : `Venda #${r.pedido_id}`}</strong><small>{technicalAdmin ? `Venda #${r.pedido_id} · Reserva local de ${production ? 'produção' : 'homologação'}` : 'Documento fiscal em acompanhamento'}</small>
           {canEdit && <NfseHomologEmission record={r} enabled={production ? control.emissao_habilitada === true : control.envio_teste_disponivel === true} />}
           {!production && canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.diagnostico_conexao_disponivel === true && control.cofre_a1_armazenado === true && <NfseA1Lab record={r} />}
           {!production && canEdit && !control.envio_teste_disponivel && control.contexto_valido && control.cofre_a1_armazenado === true &&
@@ -398,7 +398,7 @@ export function FiscalNfsePage({ companyId, canEdit }: { companyId: number | und
               ? <NfseDpsRemoteQuery record={r} />
               : <small>Consulta externa de homologação indisponível.</small>)}
         </div>)}
-      </div> : <p>Nenhuma DPS local registrada.</p>}
+      </div> : <p>{technicalAdmin ? 'Nenhuma DPS local registrada.' : 'Nenhum documento registrado.'}</p>}
       <a className="fiscal-v1-add" href="#/vendas">Ir para vendas</a>
     </section>}
   </main>
