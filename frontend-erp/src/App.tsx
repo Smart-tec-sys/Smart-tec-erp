@@ -138,19 +138,25 @@ function App() {
     const authSession = useAuthSession()
     const [adminAvailable, setAdminAvailable] = useState(false)
     const [adminChecked, setAdminChecked] = useState(false)
+    const [fiscalTechnicalAdminUserId, setFiscalTechnicalAdminUserId] = useState<string | null>(null)
 
     useEffect(() => {
         let cancelled = false
+        const userId = authSession?.user?.id
+        setFiscalTechnicalAdminUserId(null)
 
-        if (!authSession?.user?.id) {
+        if (!userId) {
             setAdminAvailable(false)
             setAdminChecked(true)
             return
         }
 
         void getAdminMe()
-            .then(() => {
-                if (!cancelled) setAdminAvailable(true)
+            .then(member => {
+                if (!cancelled) {
+                    setAdminAvailable(true)
+                    setFiscalTechnicalAdminUserId(member.equipe?.is_owner === true || member.equipe?.is_administrator === true ? String(userId) : null)
+                }
             })
             .catch(() => {
                 if (!cancelled) setAdminAvailable(false)
@@ -603,7 +609,7 @@ function App() {
                     {view === 'profile' && <MyProfilePage />}
             {view === 'settings' && <SettingsPage />}
             {view === 'certificate' && <CertificadoDigitalPage key={authSession?.empresa.id} />}
-                    {view === 'nfse' && <FiscalNfsePage key={authSession?.empresa.id} companyId={authSession?.empresa.id} canEdit={authSession?.empresa.papel === 'OWNER' || authSession?.empresa.papel === 'ADMIN'} />}
+                    {view === 'nfse' && <FiscalNfsePage key={authSession?.empresa.id} companyId={authSession?.empresa.id} canEdit={authSession?.empresa.papel === 'OWNER' || authSession?.empresa.papel === 'ADMIN'} technicalAdmin={fiscalTechnicalAdminUserId !== null && fiscalTechnicalAdminUserId === String(authSession?.user?.id)} />}
                     {view === 'fiscal' && <FiscalPage key={authSession?.empresa.id} secaoInicial="nfe" />}
             {view === 'admin' && (
                 <AdminDashboardPage

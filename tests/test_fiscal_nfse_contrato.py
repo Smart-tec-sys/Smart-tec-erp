@@ -304,3 +304,70 @@ def test_rota_html_nao_identificado_e_conteudo_incompativel(consulta_contrato):
     assert r.status_code == 200
     assert r.json()["detalhe_documentacao"] == "HTML_SEM_REFERENCIA"
     get.assert_called_once()
+
+
+def test_swagger_v2_documentado_redoc_emissao_normal(monkeypatch):
+    monkeypatch.setenv("SMARTTEC_NFSE_AMBIENTE", "PRODUCAO")
+    # Recorte dos campos do Swagger 2.0 exportado do ReDoc oficial em
+    # 29/12/2026. A declaração http jamais é usada pelo transporte TLS.
+    spec = {
+        "swagger": "2.0", "host": "sefin.nfse.gov.br",
+        "basePath": "/v2/", "schemes": ["http"],
+        "paths": {
+            "/decisao-judicial/nfse": {"post": {}},
+            "/nfse": {"post": {"parameters": [{"in": "body", "schema": {
+                "$ref": "#/definitions/NFSePostRequest"
+            }}]}},
+            "/dps/{id}": {"get": {}, "head": {}},
+            "/nfse/{chaveAcesso}": {"get": {}},
+        },
+        "definitions": {"NFSePostRequest": {
+            "required": ["dpsXmlGZipB64"],
+            "properties": {"dpsXmlGZipB64": {"type": "string"}},
+        }},
+    }
+    assert contrato._resumo_openapi(json.dumps(spec).encode()) == {
+        "formato": "SWAGGER_2", "base_documentada": "/v2",
+        "rota_post_documentada": "/nfse", "rota_head_documentada": "/dps/{id}",
+        "campo_dps_gzip_documentado": True,
+    }
+    spec["basePath"] = "/v2//"
+    assert contrato._resumo_openapi(json.dumps(spec).encode())["base_documentada"] is None
+    spec["paths"].pop("/nfse")
+    assert contrato._resumo_openapi(json.dumps(spec).encode())["rota_post_documentada"] is None
+
+
+@pytest.mark.parametrize("html", [
+    b'<redoc spec-url="../swagger/v1/swagger.json"></redoc>',
+    b'<script>Redoc.init("../swagger/v1/swagger.json", {}, document.body)</script>',
+])
+def test_redoc_referencia_explicita_mesmo_host(monkeypatch, html):
+    monkeypatch.setenv("SMARTTEC_NFSE_AMBIENTE", "PRODUCAO")
+    assert contrato._url_anunciada(html) == "/v2/swagger/v1/swagger.json"
+
+
+@pytest.mark.parametrize("html", [
+    b'<redoc spec-url="https://outro.invalid/v2/swagger.json"></redoc>',
+    b'<redoc spec-url="http://sefin.nfse.gov.br/v2/swagger.json"></redoc>',
+    b'<redoc spec-url="/v2/nfse"></redoc>',
+    b'<redoc spec-url="/API/SefinNacional/swagger.json"></redoc>',
+    b'<redoc spec-url="/v2/swagger.json"></redoc><redoc spec-url="/v2/openapi.json"></redoc>',
+])
+def test_redoc_nao_segue_referencias_inseguras_ou_ambiguas(monkeypatch, html):
+    monkeypatch.setenv("SMARTTEC_NFSE_AMBIENTE", "PRODUCAO")
+    assert contrato._url_anunciada(html) is None
+
+
+def test_diagnostico_producao_exige_admin_da_plataforma(monkeypatch):
+    from fastapi import HTTPException
+    from app.routes import fiscal_nfse as rota
+
+    monkeypatch.setenv("SMARTTEC_NFSE_AMBIENTE", "PRODUCAO")
+    bloqueado = Mock(side_effect=AssertionError("não acessar o diagnóstico"))
+    monkeypatch.setattr(rota, "_controle_local", bloqueado)
+    with pytest.raises(HTTPException) as erro:
+        rota.diagnosticar_contrato_producao(None, None, None, SimpleNamespace(
+            is_platform_owner=False, is_platform_administrator=False,
+        ))
+    assert erro.value.status_code == 403
+    bloqueado.assert_not_called()

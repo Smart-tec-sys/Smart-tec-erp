@@ -13,11 +13,11 @@ process.env.VITE_AUTH_MODE = 'dev'
 let server,browser
 try{
   await writeFile(join(dir,'index.html'),'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="./app.tsx"></script></html>')
-  await writeFile(join(dir,'app.tsx'),"import React from 'react'; import {createRoot} from 'react-dom/client'; import {FiscalNfsePage} from '../src/pages/FiscalNfsePage'; import '../src/theme/tokens.css'; import '../src/styles.css'; createRoot(document.getElementById('root')!).render(<FiscalNfsePage companyId={1} canEdit={!location.search.includes('readonly')}/>);")
+  await writeFile(join(dir,'app.tsx'),"import React from 'react'; import {createRoot} from 'react-dom/client'; import {FiscalNfsePage} from '../src/pages/FiscalNfsePage'; import '../src/theme/tokens.css'; import '../src/styles.css'; createRoot(document.getElementById('root')!).render(<FiscalNfsePage companyId={1} canEdit={!location.search.includes('readonly')} technicalAdmin={!location.search.includes('assinante')}/>);")
   server=await createServer({server:{host:'127.0.0.1',port:4179,strictPort:true,hmr:false}})
   await server.listen()
   browser=await chromium.launch({headless:true,...(process.env.FISCAL_CHROMIUM_EXECUTABLE?{executablePath:process.env.FISCAL_CHROMIUM_EXECUTABLE}:{})})
-  for(const [width,height,allowed,controlEnabled,diagnosticEnabled,municipalDenied=false,dpsCode=null,production=false] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false],[390,844,true,true,true,true],[1280,900,true,true,true,false,404],[390,844,true,true,true,false,200],[390,844,true,true,true,false,403],[390,844,false,true,true,false,404],[1280,900,true,true,false,false,null,true],[390,844,true,false,false,false,null,true]]){
+  for(const [width,height,allowed,controlEnabled,diagnosticEnabled,municipalDenied=false,dpsCode=null,production=false,technicalAdmin=true] of [[1280,900,true,false,false],[390,844,true,false,false],[390,844,false,false,false],[1280,900,true,true,true],[390,844,true,true,true],[390,844,false,true,true],[390,844,true,true,false],[390,844,true,true,true,true],[1280,900,true,true,true,false,404],[390,844,true,true,true,false,200],[390,844,true,true,true,false,403],[390,844,false,true,true,false,404],[1280,900,true,true,false,false,null,true],[390,844,true,false,false,false,null,true],[390,844,true,true,true,false,404,true,false]]){
     const page=await browser.newPage({viewport:{width,height},isMobile:width<500,hasTouch:width<500})
     const environment=production?'PRODUCAO':'HOMOLOGACAO', controlKey=production?'controle_producao':'controle_homologacao'
     const numberLabel=production?'Próximo número da DPS de produção':'Próximo número da DPS de teste'
@@ -68,7 +68,7 @@ try{
       unexpected.push(req.method()+' '+url.pathname);return route.fulfill({status:404})
     })
     try{
-      await page.goto(origin+'/'+basename(dir)+'/'+(allowed?'':'?readonly'))
+      await page.goto(origin+'/'+basename(dir)+'/'+('?'+(!allowed?'readonly&':'')+(!technicalAdmin?'assinante':'')))
       await page.getByText('Competência ainda não configurada.').waitFor()
       await page.getByLabel('Competência',{exact:true}).fill('2026-12')
       if(allowed){
@@ -89,13 +89,19 @@ try{
         assert.equal(puts,0)
       }
       if(controlEnabled){
-        await page.getByText('Envelope armazenado (não validado)').waitFor()
+        await page.getByText(technicalAdmin?'Envelope armazenado (não validado)':'Cadastrado (será validado na emissão)').waitFor()
+        if(!technicalAdmin){
+          await page.getByText('Configuração de emissão',{exact:true}).waitFor()
+          assert.equal(await page.getByText('Controle de produção',{exact:true}).count(),0)
+          assert.equal(await page.getByText('Contrato da API de produção',{exact:true}).count(),0)
+          assert.equal(await page.getByText('Limites do desenvolvimento',{exact:true}).count(),0)
+        }
         if(allowed){
           await page.getByLabel('Série da DPS (API)').fill('12')
           await page.getByLabel(numberLabel).fill('7')
           assert(await page.getByRole('button',{name:sequenceButton}).isDisabled())
           const query=page.getByRole('button',{name:'Consultar número de teste'})
-          if(dpsCode!==null){
+          if(dpsCode!==null&&!production&&technicalAdmin){
             await query.click()
             await page.getByText('DPS 7 / 12: HTTP '+dpsCode,{exact:false}).waitFor()
             assert.equal(dpsPosts,1)
@@ -123,7 +129,7 @@ try{
       }else assert.equal(await page.getByText('Controle de homologação',{exact:true}).count(),0)
       assert.equal(diagnosticPosts,0)
       const verify=page.getByRole('button',{name:'Verificar conexão de teste'})
-      if(allowed&&controlEnabled&&diagnosticEnabled){
+      if(allowed&&controlEnabled&&diagnosticEnabled&&!production&&technicalAdmin){
         await verify.click()
         await page.getByText((width>500||municipalDenied)?'A1 validado (ICP-Brasil e revogação). Conexão TLS estabelecida.':'A1 validado (ICP-Brasil e revogação). Conexão TLS indisponível.',{exact:true}).waitFor()
         await page.getByText('Este diagnóstico não envia DPS.',{exact:false}).waitFor()
@@ -137,7 +143,7 @@ try{
       }else assert.equal(await verify.count(),0)
       assert.equal(labPosts,0)
       const lab=page.getByText('Ensaio de assinatura e retorno',{exact:true})
-      if(allowed&&controlEnabled&&diagnosticEnabled){
+      if(allowed&&controlEnabled&&diagnosticEnabled&&!production&&technicalAdmin){
         await lab.click()
         await page.getByRole('button',{name:'Executar ensaio local'}).click()
         await page.getByText('Ensaio concluído: assinaturas SHA-1 e SHA-256',{exact:false}).waitFor()

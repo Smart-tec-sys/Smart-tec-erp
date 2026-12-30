@@ -24,3 +24,39 @@ O transporte mantém o identificador DPS de consulta com 42 posições, sem o li
 ## Proteções preservadas
 
 Assinatura A1, cofre, identidade do emitente, cadeia ICP-Brasil, revogação/LCR e preparação do contexto TLS reutilizam os serviços existentes, sem relaxamento. Produção exige flags próprias, empresa explicitamente autorizada e bind PostgreSQL com host e database iguais à configuração de produção, distintos da homologação. A emissão real permanece dependente das barreiras do orquestrador e desabilitada por padrão.
+
+
+## Evidência documental recebida em 29/12/2026
+
+O operador abriu a documentação oficial de produção V2 (ReDoc) e utilizou
+"Download OpenAPI specification". O JSON fornecido, extraído do bloco de
+texto sem a formatação Markdown, tem SHA-256
+`edac1d1ccdfeeef0e16c64a181ca7ef610c2652b7809283a6272b401d22a1dfd`.
+A análise local desta cópia, sem emissão, confirmou:
+
+- Swagger 2.0, host `sefin.nfse.gov.br`, base `/v2/` (normalizada para `/v2`).
+- `POST /nfse`: JSON com `dpsXmlGZipB64` obrigatório (string Base64 de GZip);
+  HTTP 201 documenta `tipoAmbiente`, `versaoAplicativo`,
+  `dataHoraProcessamento`, `idDps`, `chaveAcesso` e `nfseXmlGZipB64`.
+  Erros HTTP 400/403/500 documentam `erros` e `idDPS` opcional.
+- `GET /dps/{id}`, `HEAD /dps/{id}` e `GET /nfse/{chaveAcesso}`.
+  A consulta de chave declara 50 posições; o parâmetro de ID de DPS é string,
+  sem expressar comprimento/padrão no Swagger. Preserva-se a validação existente.
+- O contrato inclui uma operação distinta `/decisao-judicial/nfse`; esta não
+  é a emissão normal do ERP e não foi habilitada.
+- A descrição exige autenticação mútua ICP-Brasil, XMLDSIG e GZip/Base64.
+  O campo `schemes` declara `http`, divergente da descrição e do endereço
+  HTTPS oficial. O transporte permanece exclusivamente HTTPS/TLS seguro,
+  sem downgrade nem redirecionamento.
+
+A base e os envelopes essenciais foram comparados com a implementação atual.
+O leitor de documentação aceita agora referências literais ReDoc, a barra
+final em `basePath` e distingue a rota judicial. O resultado foi conferido
+na cópia fornecida e em cenários isolados; a releitura remota depende da
+referência documental efetivamente publicada.
+
+**Limites restantes:** o JSON não comprova algoritmo/perfil XMLDSIG aceito
+nem identidade/cadeia do assinante dos retornos de produção. Não confirma
+credenciamento individual, dados fiscais, nem disponibilidade de numeração.
+As flags de contrato integral e envio continuam bloqueadas; nenhuma emissão
+fiscal foi efetuada nesta revisão.
