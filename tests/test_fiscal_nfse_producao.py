@@ -162,6 +162,7 @@ def test_timeout_marca_antes_post_nao_reenvia_e_concilia_so_com_get(producao,mon
     assert result.status==t.COMPATIVEL and result.ambiente=="PRODUCAO"
     assert result.assinatura_retorno=="NAO_CONFIRMADA" and result.autorizado is False
     assert bytes(db.query(ResultadoNfseDB).one().xml_retorno)==xml
+    assert db.query(TentativaNfseDB).filter_by(ambiente="PRODUCAO").one().retorno_sha256 == sha256(xml).hexdigest()
     assert enviar.call_count==1
 
 
@@ -176,3 +177,27 @@ def test_retorno_cross_env_e_excecao_cep_homolog_nao_passam_em_producao():
     root=nfse(original)
     root.find('.//'+tag('CEP')).text='1001000'
     assert conferir_retorno_nfse_xml(etree.tostring(root),ambiente="PRODUCAO",**args) is None
+
+
+def test_confirmacao_get_nao_substitui_xml_original(producao, monkeypatch):
+    row, _ = reservar(producao)
+    db, _, tenant, _, _ = producao[0]
+    filtro = t._filtro(tenant.empresa_id, row.pedido_id)
+    db.add(TentativaNfseDB(**filtro, usuario_id=tenant.user_id,
+        xml_original_sha256=row.xml_sha256, xml_assinado_sha256="d"*64,
+        certificado_sha256="e"*64, xml_assinado=b"assinatura sintetica",
+        status=t.INICIADA, tentativas_envio=1))
+    db.flush()
+    db.add(ResultadoNfseDB(**filtro, base="/v2"))
+    db.commit()
+    monkeypatch.setattr(e, "_resumo", lambda *_, **__: None)
+    xml = b"retorno POST sintetico"
+    e._salvar_resultado(db, filtro, 201, (t.COMPATIVEL, CHAVE, xml, []))
+    assert db.query(TentativaNfseDB).filter_by(**filtro).one().retorno_sha256 is None
+    e._salvar_resultado(db, filtro, 200, (t.COMPATIVEL, CHAVE, b"retorno diferente", []),
+                         consulta_confirmada=True)
+    assert db.query(TentativaNfseDB).filter_by(**filtro).one().retorno_sha256 is None
+    assert bytes(db.query(ResultadoNfseDB).filter_by(**filtro).one().xml_retorno) == xml
+    e._salvar_resultado(db, filtro, 200, (t.COMPATIVEL, CHAVE, xml, []),
+                         consulta_confirmada=True)
+    assert db.query(TentativaNfseDB).filter_by(**filtro).one().retorno_sha256 == sha256(xml).hexdigest()

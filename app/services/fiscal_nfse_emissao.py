@@ -87,7 +87,9 @@ def _resumo(db, filtro, *, sondagens=None, estado=None):
             raise ValueError("Integridade do retorno armazenado inválida.")
         assinatura, numero_nfse = verificar_retorno_oficial(
             bytes(resultado.xml_retorno), dps_original=bytes(row.xml),
-            chave_acesso=resultado.chave_acesso, id_dps=row.identificador, ambiente=row.ambiente)
+            chave_acesso=resultado.chave_acesso, id_dps=row.identificador, ambiente=row.ambiente,
+            **({"origem_confirmada": tentativa.retorno_sha256 == resultado.xml_sha256}
+               if row.ambiente == "PRODUCAO" else {}))
     return EmissaoNfseHomolog(
         empresa_id=row.empresa_id, pedido_id=row.pedido_id, ambiente=row.ambiente, serie=row.serie, numero=str(row.numero),
         status=estado or (tentativa.status if tentativa is not None else "PREPARADA_LOCAL"),
@@ -145,7 +147,7 @@ def _consultar(contexto, base, ident, original, *, ambiente_dps="HOMOLOGACAO"):
     return resposta.codigo_http, (t.CONSULTA, None, None, [])
 
 
-def _salvar_resultado(db, filtro, codigo, classificacao):
+def _salvar_resultado(db, filtro, codigo, classificacao, *, consulta_confirmada=False):
     estado, chave, xml, erros = classificacao
     try:
         tentativa = db.query(TentativaNfseDB).filter_by(**filtro).with_for_update().one()
@@ -162,6 +164,16 @@ def _salvar_resultado(db, filtro, codigo, classificacao):
                     resultado.chave_acesso = chave
                     resultado.xml_retorno = xml
                     resultado.xml_sha256 = sha256(xml).hexdigest()
+            tentativa.atualizado_em = datetime.now(timezone.utc)
+        # Na produção, este hash (coluna existente, sem migração) registra
+        # somente o XML confirmado por consulta ao mesmo serviço oficial.
+        # Uma resposta POST correlacionada é preservada antes de consultar.
+        if (filtro["ambiente"] == "PRODUCAO" and consulta_confirmada is True
+                and estado == t.COMPATIVEL and tentativa.status == t.COMPATIVEL
+                and resultado.chave_acesso == chave and resultado.xml_retorno
+                and bytes(resultado.xml_retorno) == xml
+                and resultado.xml_sha256 == sha256(xml).hexdigest()):
+            tentativa.retorno_sha256 = resultado.xml_sha256
             tentativa.atualizado_em = datetime.now(timezone.utc)
         db.commit()
         return _resumo(db, filtro)
@@ -203,9 +215,13 @@ def processar(db, tenant, pedido_id, dados):
                         or not conferir_retorno_nfse_xml(bytes(resultado.xml_retorno), dps_original=original,
                                                        chave_acesso=resultado.chave_acesso, id_dps=ident, ambiente=row.ambiente)):
                     raise ValueError("Integridade do retorno armazenado inválida.")
-                resumo = _resumo(db, filtro)
-                db.rollback()
-                return resumo
+                # Retorno POST preservado mas ainda não confirmado por GET:
+                # permitir exclusivamente conciliação, nunca outro POST.
+                if not (ambiente_dps == "PRODUCAO" and dados.acao == "CONSULTAR"
+                        and tentativa.retorno_sha256 != resultado.xml_sha256):
+                    resumo = _resumo(db, filtro)
+                    db.rollback()
+                    return resumo
             base = resultado.base
             if dados.acao != "CONSULTAR":
                 resumo = _resumo(db, filtro)
@@ -293,4 +309,14 @@ def processar(db, tenant, pedido_id, dados):
             codigo, classificacao = _consultar(contexto, base, ident, original, ambiente_dps=ambiente_dps)
     except Exception:
         classificacao = (t.CONSULTA, None, None, [])
-    return _salvar_resultado(db, filtro, codigo, classificacao)
+    if ambiente_dps == "PRODUCAO" and enviar and classificacao[0] == t.COMPATIVEL:
+        # Primeiro preserva o XML original e a tentativa única. Depois
+        # consulta DPS e NFS-e por mTLS, sem nova transmissão.
+        resumo = _salvar_resultado(db, filtro, codigo, classificacao)
+        try:
+            codigo_get, confirmacao = _consultar(contexto, base, ident, original, ambiente_dps=ambiente_dps)
+        except Exception:
+            return resumo
+        return _salvar_resultado(db, filtro, codigo_get, confirmacao, consulta_confirmada=True)
+    return _salvar_resultado(db, filtro, codigo, classificacao,
+                             consulta_confirmada=not enviar)

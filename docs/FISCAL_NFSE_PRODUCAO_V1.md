@@ -70,11 +70,17 @@ Pendências antes de qualquer liberação operacional, fora desta tarefa:
 1. Conferir o OpenAPI V2 oficial completo, base operacional, schemas JSON,
    formato do parâmetro DPS e perfil de assinatura aceito. Manter
    `SMARTTEC_NFSE_PRODUCAO_CONTRATO_CONFIRMADO=0` até essa revisão.
-2. Confirmar por fonte oficial a identidade e o perfil do certificado que
-   assina o retorno em produção. O CN observado em homologação não foi
-   generalizado. Retornos de produção permanecem `NAO_CONFIRMADA` e
-   `autorizado=false`; a correlação estrutural não equivale a autorização.
-   A cadeia e a revogação aprovadas da homologação permanecem intactas.
+2. A identidade institucional de assinatura está documentada no Manual Integrado
+   NFS-e, seção 6.1.4 (SERPRO, CNPJ 33.683.111/0001-07). Não se presume o CN
+   exato de produção: exige-se certificado de aplicação no domínio nacional,
+   excluídos nomes restritos, CNPJ institucional, política ICP-Brasil, chave
+   RSA >= 2048, validade, cadeia fixada e LCR. O XML 1.02 original só recebe
+   assinatura VALIDADA depois de confirmação independente por GET autenticado
+   de DPS e NFS-e, com XML idêntico preservado (SHA-256 na coluna existente
+   retorno_sha256). Divergência, perfil não reconhecido ou consulta indisponível
+   não autoriza nem permite reenvio. O primeiro retorno nacional real ainda
+   precisa ser observado; a prova de homologação não equivale à de produção.
+   A homologação permanece com seu perfil anterior.
 3. Revisar a instalação das tabelas fiscais e o SQL de produção em ambiente
    descartável, com backup e destino conferido antes de futura aplicação
    autorizada. Não há migração automática no startup e nenhuma foi aplicada.
