@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, conint, root_validator
+from pydantic import BaseModel, Field, conint, root_validator, ConfigDict
 
 
 class RomanaTetoSimulacaoInput(BaseModel):
@@ -152,3 +152,22 @@ class OrcamentoStatusInput(BaseModel):
     status_esperado: str
 
     model_config = {"extra": "forbid"}
+
+
+class OrcamentoAlternativaItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: int = Field(gt=0)
+    produto_id: Optional[int] = Field(default=None, gt=0)
+    motor_produto_id: Optional[int] = Field(default=None, gt=0)
+    kit_produto_id: Optional[int] = Field(default=None, gt=0)
+
+
+class OrcamentoAlternativaInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    acionamento: Literal["manual", "motorizado"]
+    itens: list[OrcamentoAlternativaItem] = Field(min_length=1, max_length=100)
+
+
+class OrcamentoAlternativaAplicarInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revisao: str = Field(min_length=64, max_length=64)

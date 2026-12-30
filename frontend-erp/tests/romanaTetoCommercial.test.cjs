@@ -20,7 +20,7 @@ registerHooks({
   const { transformWithOxc } = await import('vite')
   const rowFile = path.join(__dirname, '../src/components/BudgetProductRow.tsx')
   const rowSource = fs.readFileSync(rowFile, 'utf8')
-    .replace("import { useEffect, useMemo, useState } from 'react'", 'const useMemo=f=>f(); const useEffect=()=>{}; const useState=initial=>[initial,()=>{}]')
+    .replace("import { useEffect, useMemo, useState } from 'react'", 'const useMemo=f=>f(); const useEffect=()=>{}; const useState=initial=>[globalThis.supplierSearchQuery??initial,()=>{}]')
     .replace(/import \{ (FloatingProductSuggestions|CurtainColorField|RoloMotorSelector|MotorHelp) \} from '[^']+'/g, 'const $1=()=>null')
     .replace(/import \{ ZeroNumberInput, zeroInputValue \} from '[^']+'/g, 'const ZeroNumberInput=()=>null; const zeroInputValue=v=>v')
     .replace(/import \{ (\w+Simulation) \} from '[^']+'/g, 'const $1=()=>null')
@@ -85,6 +85,46 @@ registerHooks({
   const supplierSelected = { ...catalogProduct, oferta_fornecedor: oferta }
   const supplierField = colorSelect(render({ ...row, ofertaFornecedor: oferta, romanaTetoKind: undefined, color: 'VERDE' }, supplierSelected))
   assert.deepEqual(nodes(supplierField).filter(node => node.type === 'option').map(node => node.props.value), ['', 'VERDE'], 'a oferta mantém prioridade sobre as cores industriais')
+  const purchased = [
+    { ...catalogProduct, id: 9001, nome: 'ROLÔ 3% ELEGANCE', modelo_tecnico: 'ROLO', tipo_produto: 'Produto Final', codigo_fornecedor: '001', oferta_fornecedor: { ...oferta, fornecedor_id: 42, fornecedor_nome: 'Revenda A', tabela_id:'Tabela 1', acionamento:'MANUAL', custo_liquido:'85', area_minima_m2:1 } },
+    { ...catalogProduct, id: 9002, nome: 'ROLÔ 3% TRADIÇÃO', modelo_tecnico: 'ROLO', tipo_produto: 'Produto Final', codigo_fornecedor: '001', oferta_fornecedor: { ...oferta, fornecedor_id: 43, fornecedor_nome: 'Revenda B', tabela_id:'Tabela 1', acionamento:'MANUAL', custo_liquido:'92', area_minima_m2:1 } },
+  ]
+  purchased.push({...purchased[0], id:9003, oferta_fornecedor:{...purchased[0].oferta_fornecedor, acionamento:'MOTORIZADA', custo_liquido:'180'}})
+  const { roloKind } = await import(pathToFileURL(path.join(__dirname, '../src/types/rolo.ts')))
+  const { romanaTetoKind } = await import(pathToFileURL(path.join(__dirname, '../src/types/romana_teto.ts')))
+  const { doubleVisionKind } = await import(pathToFileURL(path.join(__dirname, '../src/types/double_vision.ts')))
+  const { romanaKind } = await import(pathToFileURL(path.join(__dirname, '../src/types/romana.ts')))
+  assert.equal(roloKind(purchased[2]), null, 'reabrir uma oferta não reativa motor técnico')
+  assert.equal(romanaTetoKind({...purchased[2], nome:'ROMANA TETO MOTORIZADA'}), null)
+  assert.equal(doubleVisionKind({...purchased[2], nome:'DOUBLE VISION MOTORIZADA'}), null)
+  assert.equal(romanaKind({...purchased[2], nome:'ROMANA MOTORIZADA'}), null)
+  const findSuppliers = query => {
+    globalThis.supplierSearchQuery = query
+    const tree = BudgetProductRow({ product:emptyProduct(1), catalog:purchased, commercialType:'Varejo', allowManualPrice:true, onChange:p=>{changed=p}, onRemove(){}, onRolo(){}, onCurtain(){}, onRomana(){}, onRomanaTeto(){}, onDoubleVision(){} })
+    return nodes(tree).filter(node=>node.type==='button' && /Revenda [AB]/.test(text(node)))
+  }
+  const choices = findSuppliers('rolô 3%')
+  assert.equal(choices.length, 3)
+  for (const [index, supplier] of purchased.entries()) {
+    const option = choices.find(node=>String(node.key)===String(supplier.id))
+    assert.ok(option)
+    option.props.onClick()
+    assert.equal(changed.productId,supplier.id)
+    assert.equal(changed.ofertaFornecedor.fornecedor_id,supplier.oferta_fornecedor.fornecedor_id)
+    assert.equal(changed.roloKind,undefined)
+    assert.equal(changed.acionamento,supplier.oferta_fornecedor.acionamento==='MOTORIZADA'?'motorizado':'manual')
+    assert.equal(technicalItemData(changed),null)
+    const configured = {...changed, width:'1', height:'2', quantity:2, color:'VERDE'}
+    assert.equal(productLineSubtotal(configured,'Varejo'),Number(supplier.oferta_fornecedor.custo_liquido)*8)
+    const form = render(configured,supplier)
+    assert.equal(nodes(form).filter(node=>node.type?.name==='RoloMotorSelector').length,0)
+    assert.equal(changed.price,Number(supplier.oferta_fornecedor.custo_liquido)*2)
+  }
+  assert.equal(findSuppliers('Revenda A').length,2)
+  assert.equal(findSuppliers('rolô 3% motorizada').length,1)
+  assert.equal(findSuppliers('Revenda B').length,1)
+  assert.ok(text(findSuppliers('Revenda B')[0]).includes('TRADIÇÃO'))
+  delete globalThis.supplierSearchQuery
   const item = { tipo_item: 'PRODUTO', produto_id: 4175, descricao: catalogProduct.nome, modelo_tecnico: 'ROMANA_TETO', quantidade: 16, largura: .70, altura: 5, unidade: 'M²', cor: 'BRANCO', preco_unitario: 44.0914, subtotal: 2469.12, desconto: 0, dados_tecnicos: { romana_teto: { ...technicalItemData(valid).romana_teto, resultado: { composicao: result.receita_romana_teto.composicao } } } }
   const budget = { id: 1, numero: 'TESTE-SINTETICO', parceiro_id: null, cliente_id: null, perfil_comercial: 'VAREJO', total: 2469.12, desconto: 0, total_final: 2469.12, itens: [item] }
   const pdf = prepareBudgetPdfData(budget, 'direct')

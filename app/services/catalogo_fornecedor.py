@@ -2,6 +2,26 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 CHAVE_CATALOGOS = "catalogos_fornecedores_v1"
+ACIONAMENTOS = {"MANUAL", "MOTORIZADA", "NAO_SE_APLICA"}
+
+
+def acionamento_oferta(oferta):
+    """Nenhum acionamento é presumido para ofertas legadas."""
+    valor = oferta.get("acionamento")
+    if valor is None:
+        return None
+    if valor not in ACIONAMENTOS:
+        raise ValueError("Acionamento inválido na tabela do fornecedor.")
+    return valor
+
+
+def acionamento_item(oferta):
+    return {"MANUAL": "manual", "MOTORIZADA": "motorizado"}.get(acionamento_oferta(oferta))
+
+
+
+class OfertaFornecedorIndisponivel(ValueError):
+    """Existe vínculo comercial, mas não há uma oferta utilizável."""
 
 
 def decimal_positivo(valor):
@@ -42,9 +62,9 @@ def calcular_produto_fornecedor(
         a = decimal_positivo(altura)
         area = l * a
 
-        minimo = decimal_positivo(
-            produto["area_minima_m2"]
-        )
+        minimo = Decimal(str(produto["area_minima_m2"]))
+        if not minimo.is_finite() or minimo < 0:
+            raise ValueError("Área mínima inválida.")
 
         base = max(area, minimo) * qtd
 
@@ -86,24 +106,34 @@ def localizar_catalogo_fornecedor(db, empresa_id, produto_id):
     empresa = db.get(EmpresaDB, empresa_id)
     cfg = (empresa.configuracoes or {}) if empresa else {}
     encontrados = []
+    vinculado = False
     for fid, catalogo in cfg.get(CHAVE_CATALOGOS, {}).items():
         for tabela_id, tabela in catalogo.get("tabelas", {}).items():
             produto = tabela.get("produtos", {}).get(str(produto_id))
-            if not produto or produto.get("status") != "ATIVO":
+            if not produto:
+                continue
+            vinculado = True
+            if produto.get("status") != "ATIVO":
                 continue
             fornecedor = db.query(FornecedorDB).filter_by(id=int(fid), empresa_id=empresa_id).one_or_none()
             if fornecedor is None or str(fornecedor.situacao).upper() != "ATIVO":
-                raise ValueError("Fornecedor da oferta indisponivel.")
+                raise OfertaFornecedorIndisponivel("Fornecedor da oferta indisponível.")
             if int(produto.get("produto_id", 0)) != int(produto_id):
-                raise ValueError("Vinculo de produto inconsistente.")
+                raise OfertaFornecedorIndisponivel("Vínculo de produto inconsistente.")
             condicao = catalogo["condicao_padrao"]
             descontos = catalogo["condicoes_pagamento"][condicao]
-            encontrados.append(dict(produto, fornecedor_id=fornecedor.id,
+            try:
+                acionamento = acionamento_oferta(produto)
+            except ValueError as exc:
+                raise OfertaFornecedorIndisponivel(str(exc)) from exc
+            encontrados.append(dict(produto, acionamento=acionamento, fornecedor_id=fornecedor.id,
                 fornecedor_nome=fornecedor.nome, tabela_id=tabela_id,
                 condicao=condicao, descontos=descontos,
                 custo_liquido=str(calcular_custo_liquido(produto["preco_bruto"], descontos))))
     if len(encontrados) > 1:
-        raise ValueError("Mais de uma oferta ativa para o produto; selecione uma tabela antes de liberar.")
+        raise OfertaFornecedorIndisponivel("Mais de uma oferta ativa para o produto; selecione uma tabela antes de liberar.")
+    if vinculado and not encontrados:
+        raise OfertaFornecedorIndisponivel("Oferta de fornecedor inativa.")
     return encontrados[0] if encontrados else None
 
 
@@ -111,7 +141,14 @@ def enriquecer_catalogo_fornecedores(db, empresa_id, produtos):
     from fastapi.encoders import jsonable_encoder
     resultado = jsonable_encoder(produtos)
     for p in resultado:
-        oferta = localizar_catalogo_fornecedor(db, empresa_id, p["id"])
+        try:
+            oferta = localizar_catalogo_fornecedor(db, empresa_id, p["id"])
+        except OfertaFornecedorIndisponivel:
+            # Um fornecedor desativado não derruba todos os produtos da empresa.
+            # A composição continua recusando o item, sem fallback industrial.
+            p["oferta_fornecedor_indisponivel"] = True
+            p["rolo_liberado_comercial"] = False
+            continue
         if oferta:
             p["oferta_fornecedor"] = oferta
             p["rolo_liberado_comercial"] = True

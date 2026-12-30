@@ -8,7 +8,10 @@ from app.services.fornecedor_service import get_all, get_by_id, create, update, 
 from app.tenant.context import TenantContext
 from app.tenant.dependencies import get_current_tenant
 
+from app.routes.cadastro_importacao import criar_router
+
 router = APIRouter()
+router.include_router(criar_router("fornecedores"))
 
 
 @router.get("/", response_model=List[Fornecedor])

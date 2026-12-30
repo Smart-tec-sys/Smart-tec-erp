@@ -22,7 +22,8 @@ type Props = {
   textoSalvar?: string
   onSubmit?: (payload: RevendaPayload) => Promise<Revenda>
   onClose: () => void
-  onSaved: (revenda: Revenda) => void
+  onSaved: (revenda: Revenda, another?: boolean) => void
+  allowCreateAnother?: boolean
 }
 type Vendedor = { id: number; nome: string; ativo: boolean }
 type ConsultaStatus = { carregando: boolean; mensagem: string; erro: string }
@@ -37,7 +38,7 @@ const labels: Partial<Record<CampoRevenda, string>> = {
 export function RevendaForm({
   revenda, initialValues, somenteLeitura = false, consultasExternas = true,
   camposOriginaisSomenteLeitura = false,
-  titulo, descricao, textoSalvar, onSubmit, onClose, onSaved,
+  titulo, descricao, textoSalvar, onSubmit, onClose, onSaved, allowCreateAnother = false,
 }: Props) {
   const [assistido, setAssistido] = useState(() => iniciarPreenchimento(formularioDaRevenda(revenda ?? initialValues), Boolean(revenda)))
   const current = useRef(assistido)
@@ -229,7 +230,7 @@ export function RevendaForm({
       first?.focus()
     }
   }
-  async function save() {
+  async function save(another = false) {
     if (savingRef.current || somenteLeitura) return
     const failure = validarFormularioRevenda(current.current.valores)
     if (failure) { setErro(failure); return }
@@ -245,7 +246,7 @@ export function RevendaForm({
         : revenda
           ? await atualizarRevenda(revenda.id, payload)
           : await criarRevenda(payload)
-      if (mounted.current) onSaved(result)
+      if (mounted.current) onSaved(result, another)
     } catch (error) {
       if (mounted.current) setErro(error instanceof Error ? error.message : 'Não foi possível salvar a revenda.')
     } finally {
@@ -293,7 +294,7 @@ export function RevendaForm({
         <h2>{commercialDisplayText(revenda?.nome || initialValues?.nome || 'Cadastro de revenda')}</h2><p className="revenda-hint">{descricao || 'Informe CNPJ e CEP para agilizar. Apenas o nome de exibição é obrigatório.'}</p></div>
         <button type="button" aria-label="Fechar" disabled={saving} onClick={close}><X size={19} /></button>
       </div>
-      <form className="revenda-modal-form" onSubmit={event => { event.preventDefault(); void save() }}>
+      <form className="revenda-modal-form" onSubmit={event => { event.preventDefault(); void save((event.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute('data-another') === 'true') }}>
         <div ref={scrollBodyRef} className="revenda-modal-body" role="region" aria-label="Formulário da revenda" tabIndex={0}>
         <section className="revenda-section"><h3 className="commercial-title">1. Dados gerais</h3><div className="revenda-fields">
           {field('tipo_pessoa', 'Tipo de pessoa', [{ value: '', label: 'Não informado' }, { value: 'FISICA', label: 'Pessoa física' }, { value: 'JURIDICA', label: 'Pessoa jurídica' }])}
@@ -355,6 +356,7 @@ export function RevendaForm({
         {erro && <div className="cad-error" role="alert">{erro}</div>}
         </div>
         <div className="cad-modal-footer"><button type="button" className="cad-secondary" disabled={saving} onClick={close}>{somenteLeitura ? 'Voltar' : 'Cancelar'}</button>
+          {!somenteLeitura && !revenda && allowCreateAnother && <button type="submit" data-another="true" className="cad-secondary" disabled={saving}>Salvar e cadastrar outro</button>}
           {!somenteLeitura && <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Salvando...' : textoSalvar || 'Salvar revenda'}</button>}
         </div>
       </form>

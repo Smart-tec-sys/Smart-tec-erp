@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js'
+import { larguraTranspassada, type RoloInstallation } from '../utils/roloInstallation'
 import { romanaKey } from './romana'
 import { romanaTetoKey } from './romana_teto'
 import { normalizeRoloDrive, roloKey } from './rolo'
@@ -9,7 +10,11 @@ import type { RoloState } from './rolo'
 import type { DoubleVisionState } from './double_vision'
 export type CommercialType = 'Decorador' | 'Varejo' | 'Consumidor final'
 export type CommercialProfile = 'DECORADOR' | 'VAREJO' | 'CONSUMIDOR_FINAL'
+export type AcionamentoFornecedor = 'MANUAL' | 'MOTORIZADA' | 'NAO_SE_APLICA'
+export const labelAcionamentoFornecedor = (value?: AcionamentoFornecedor | null) =>
+  value === 'MANUAL' ? 'Manual' : value === 'MOTORIZADA' ? 'Motorizada' : value === 'NAO_SE_APLICA' ? 'Não se aplica' : 'Não informado'
 export type OfertaFornecedor = {
+  acionamento?: AcionamentoFornecedor | null
   modalidade: 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'
   unidade: 'M2' | 'UN'
   fornecedor_id: number
@@ -17,11 +22,15 @@ export type OfertaFornecedor = {
   tabela_id: string
   condicao: string
   custo_liquido: string
-  area_minima_m2?: number
+  preco_bruto?: string | number
+  area_minima_m2?: number | string | null
   cores?: string[]
 }
+export const acionamentoItemFornecedor = (oferta: OfertaFornecedor) =>
+  oferta.acionamento === 'MANUAL' ? 'manual' : oferta.acionamento === 'MOTORIZADA' ? 'motorizado' : undefined
 export type ApiProduct = {
   oferta_fornecedor?: OfertaFornecedor
+  oferta_fornecedor_indisponivel?: boolean
   rolo_liberado_comercial?: boolean
   rolo_cores_disponiveis?: string[]
   romana_teto_cores_disponiveis?: string[]
@@ -105,7 +114,7 @@ export type ApiClient = {
   permitir_exceder?: boolean | null
   observacoes?: string | null
 }
-export type ApiBudgetItem = { dados_tecnicos?: { tipo_fornecimento?: 'SUBSTITUICAO_TECIDO'; cortina?: CurtainState; rolo?: { comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number; preco_unitario_motor_manual?: boolean; preco_unitario_motor_sugerido?: number; preco_unitario_motor_negociado?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
+export type ApiBudgetItem = { dados_tecnicos?: { instalacao_rolo?: RoloInstallation; tipo_fornecimento?: 'SUBSTITUICAO_TECIDO' | 'FORNECEDOR_SOB_MEDIDA' | 'FORNECEDOR_PRONTO'; fornecedor?: { acionamento?: AcionamentoFornecedor | null }; cortina?: CurtainState; rolo?: { comando_manual?: 'CONVENCIONAL' | 'JETTA'; motor_produto_id?: number | null; incluir_kit_instalacao?: boolean; kit_produto_id?: number | null }; acessorio_rolo?: { vinculo: 'AMBIENTE' }; romana_teto?: { acionamento?: string; lado_comando?: string; comprimento_bastao_m?: number; comprimento_corrente_sem_fim_m?: number }; comercial?: { preco_unitario_manual?: boolean; preco_unitario_sugerido?: number; preco_unitario_motor_manual?: boolean; preco_unitario_motor_sugerido?: number; preco_unitario_motor_negociado?: number } } | null; id?:number; recalcular?:boolean; tipo_item:string; produto_id?:number|null; servico_id?:number|null; descricao:string; codigo_interno?:string|null; grupo_tecnico?:string|null; modelo_tecnico?:string|null; unidade?:string|null; quantidade:number; largura:number; altura:number; area:number; preco_unitario:number; preco_unitario_manual?:boolean|null; preco_unitario_sugerido?:number|null; desconto:number; subtotal:number; observacao_item?:string|null; ambiente?:string|null; cor?:string|null; acionamento?:string|null }
 export type PaymentMode = 'AVISTA' | 'PARCELADO' | 'ENTRADA_SALDO'
 export type BudgetPaymentInstallment = {
   id?: number
@@ -286,7 +295,7 @@ export type CurtainState = {
   }
 }
 
-export type BudgetProduct = { ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; motorPrice?:number; motorPriceManual?:boolean; motorSuggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; comandoManual?: 'CONVENCIONAL' | 'JETTA'; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
+export type BudgetProduct = { instalacaoRolo?: RoloInstallation; ofertaFornecedor?: OfertaFornecedor; substituicaoTecido?: boolean; id:number; historico?:ApiBudgetItem; recalcular?:boolean; productId:number|null; product:string; code:string; family:string; groupTechnical:string; modelTechnical:string; unit:string; color:string; details:string; environment:string; quantity:number; width:string; height:string; price:number; priceManual?:boolean; suggestedPrice?:number; motorPrice?:number; motorPriceManual?:boolean; motorSuggestedPrice?:number; discount:number; romanaKind?: 'MANUAL' | 'MOTORIZADA' | null; romana?: RomanaState; romanaTetoKind?: 'MANUAL_BASTAO' | 'MANUAL_CORRENTE' | 'MOTORIZADA' | null; romanaTeto?: RomanaTetoState; roloKind?: 'MANUAL' | 'MOTORIZADA' | null; rolo?: RoloState; comandoManual?: 'CONVENCIONAL' | 'JETTA'; motorProdutoId?: number; kitProdutoId?: number; incluirKitInstalacao?: boolean; acessorioRolo?: boolean; doubleVisionKind?: 'MANUAL' | 'MOTORIZADA' | null; doubleVision?: DoubleVisionState; curtain?: CurtainState; acionamento?: string; acao_acionamento?: string; lado_comando?: string; comprimento_bastao?: string; comprimento_corrente_sem_fim?: string }
 export type BudgetService = { trocaPreview?: BudgetProduct; id:number; historico?:ApiBudgetItem; recalcular?:boolean; service:string; details:string; quantity:number; value:number; discount:number; serviceId?:number|null; unit?:string; heightCm?:number; priceManual?:boolean }
 export type BudgetInstallment = { id:number; dueDate:string; description:string; value:number; paymentMethod:string; note:string }
 export const formatCurrency = (value:number) => value.toLocaleString('pt-BR', { style:'currency', currency:'BRL' })
@@ -361,7 +370,7 @@ export const commercialSubtotal = (
 ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
 
 export const permiteSubstituicaoTecido = (item: BudgetProduct) =>
-  Boolean(item.productId && !item.acessorioRolo && !item.curtain &&
+  Boolean(item.productId && !item.ofertaFornecedor && !item.acessorioRolo && !item.curtain &&
     /^(ROLO|ROMANA|PAINEL|DOUBLE VISION|SHANGRILA|SHANGRI LA)/.test(
       normalizeSearch(item.modelTechnical).replace(/_/g, ' ')
     ))
@@ -373,6 +382,7 @@ export const precoUnitarioFornecimento = (item: BudgetProduct) =>
 
 export const productLineSubtotal = (item:BudgetProduct, profile?:CommercialType) => {
   if (item.historico && !item.recalcular) return item.historico.subtotal
+  if (item.instalacaoRolo && (!larguraTranspassada(item.instalacaoRolo,item.quantity) || parseDecimal(larguraTranspassada(item.instalacaoRolo,item.quantity)) !== parseDecimal(item.width) || parseDecimal(item.height) <= 0)) return 0
   if (item.ofertaFornecedor) {
     const oferta = item.ofertaFornecedor
     if (oferta.cores?.length && !oferta.cores.includes(item.color)) return 0

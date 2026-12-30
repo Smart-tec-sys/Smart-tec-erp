@@ -263,6 +263,7 @@ export const normalizeCurtainFabric = (fabric: ApiProduct) => ({
 export const getFabricColorLabel = (fabric: ApiProduct) => getFabricVariant(fabric).color
 
 export const curtainFabricCatalog = (catalog: ApiProduct[]) => catalog.filter((fabric) => {
+  if (fabric.oferta_fornecedor) return false
   const raw = fabric as ApiProduct & {
     modelo_tecnico?: string | null
     grupo_tecnico?: string | null

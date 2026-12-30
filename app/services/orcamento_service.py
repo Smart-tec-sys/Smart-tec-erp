@@ -481,7 +481,7 @@ def duplicar(db: Session, oid: int, tenant: TenantContext):
 
         copia = OrcamentoDB(
             **valores(OrcamentoDB, origem, {
-                "id", "empresa_id", "numero", "status", "criado_em", "atualizado_em",
+                "id", "empresa_id", "numero", "status", "criado_em", "atualizado_em", "alternativa_acionamento",
             }),
             empresa_id=empresa_id, numero=_numero(db), status="EM_ABERTO",
         )

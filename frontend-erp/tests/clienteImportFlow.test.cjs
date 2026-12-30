@@ -41,6 +41,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     useRef(initial) { const index = slot++; return cells[index] ?? (cells[index] = { current: initial }) },
     useEffect(fn) { const index = slot++; if (!(index in cells)) { cells[index] = true; effects.push(fn()) } },
     getEmpresaId: () => company,
+    async downloadCadastroModel(entity, expectedCompany) { calls.push({action: "modelo", entity, expectedCompany}) },
     async inspectClientImport(file, config) { calls.push({ action: 'inspect', file, config }); if (failInspect) throw Error('Falha de leitura sintética'); return inspectWait ?? table(config) },
     async previewClientImport(file, config) { calls.push({ action: 'preview', file, config }); return { ...table(config), previa_hash: 'hash-do-plano', inserir: 1, complementar: unexpectedComplement ? 1 : 0, ignorados: 2, erros: 1, inconsistencias: 2, linhas: sample, ocorrencias: [] } },
     async confirmClientImport(file, config, hash) { calls.push({ action: 'confirm', file, config, hash }); return confirmWait ?? { concluido: true, mensagem: 'Clientes existentes preservados.', total: 5, inseridos: 1, complementados: 0, ignorados: 2, erros: 1, inconsistencias: 2, nao_importados: 2, linhas: sample, ocorrencias: [] } },
@@ -50,6 +51,7 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
     .replace("import { useEffect, useRef, useState } from 'react'", 'const {useEffect,useRef,useState}=globalThis.importFlow')
     .replace(/import \{\r?\n[\s\S]*?\} from '\.\.\/services\/clienteImport'/, 'const {inspectClientImport,previewClientImport,confirmClientImport}=globalThis.importFlow')
     .replace("import { getEmpresaId } from '../services/auth'", 'const {getEmpresaId}=globalThis.importFlow')
+    .replace("import { downloadCadastroModel } from '../services/cadastroImport'", 'const {downloadCadastroModel}=globalThis.importFlow')
     .replace("import './clienteImport.css'", '')
   compiled = (await transformWithOxc(source, file, { jsx: { runtime: 'automatic' } })).code
   const { ClienteImportPanel } = await import(pathToFileURL(file))
@@ -59,6 +61,12 @@ const text = tree => tree == null || typeof tree === 'boolean' ? '' : Array.isAr
   const input = () => nodes(tree).find(node => node.type === 'input' && node.props.type === 'file')
   const reset = () => { effects.splice(0).forEach(cleanup => cleanup?.()); cells = []; calls = []; completed = 0; company = 1; ambiguous = false; failInspect = false; inspectWait = null; confirmWait = null; unexpectedComplement = false; busyEvents = []; render() }
   const choose = async selected => { input().props.onChange({ target: { files: [selected] } }); await flush() }
+
+  reset()
+  await button(/Baixar planilha modelo/).props.onClick()
+  await flush()
+  assert.deepEqual(calls, [{action:'modelo', entity:'clientes', expectedCompany:1}])
+  assert.equal(completed, 0)
 
   for (const name of ['backup.zip', 'clientes.xlsx', 'clientes.csv']) {
     reset()

@@ -156,7 +156,7 @@ export function BudgetsPage({ onNew, onOpen, onOpenSale, refreshKey }: { onNew: 
     {sharing && <BudgetShareDialog budget={sharing.budget} channel={sharing.channel} onClose={closeShare} />}
     {serviceOrderId !== null && <BudgetServiceOrderDialog key={serviceOrderId} budgetId={serviceOrderId} onClose={closeServiceOrder} />}
     {productionId !== null && budgetProductionEnabled && <BudgetProductionDialog key={productionId} budgetId={productionId} onClose={closeProduction} />}
-    {previewId !== null && <BudgetPreviewDialog key={previewId} id={previewId} onClose={closePreview} />}
+    {previewId !== null && <BudgetPreviewDialog key={previewId} id={previewId} onClose={closePreview} onUpdated={updated => setData(current => current.map(item => item.id === updated.id ? updated : item))} />}
   </div>
 }
 

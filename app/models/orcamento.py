@@ -126,6 +126,7 @@ class OrcamentoDB(Base):
     pagamento_intervalo_dias = Column(Integer, nullable=True)
     pagamento_primeiro_vencimento = Column(Date, nullable=True)
     pagamento_alternativo = Column(JSONB, nullable=True)
+    alternativa_acionamento = Column(JSONB, nullable=True)
 
     observacao = Column(Text)
     observacao_interna = Column(Text)

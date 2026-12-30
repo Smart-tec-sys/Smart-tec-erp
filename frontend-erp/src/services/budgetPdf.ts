@@ -155,6 +155,21 @@ export async function prepareSavedBudgetPdf(id:number,mode:BudgetPdfMode){
  if(await budgetPdfCompanyId()!==empresaId)throw new Error('A empresa ativa mudou. Abra novamente o orçamento.')
  return {budget,blob,warnings:[...(context.warnings??[]),...projection.warnings],filename:commercialPdfFilename(budget,mode,context)}
 }
+export async function prepareAlternativeBudgetPdf(id:number,mode:BudgetPdfMode,revisao:string){
+ const empresaId=await budgetPdfCompanyId()
+ const {getDriveAlternative,driveLabel}=await import('./budgetDriveAlternative')
+ const alt=await getDriveAlternative(id)
+ if(await budgetPdfCompanyId()!==empresaId || !alt?.vigente || alt.revisao!==revisao || alt.proposta.id!==id)
+   throw new Error('A alternativa ou empresa ativa mudou. Reabra o orçamento.')
+ // Diferenciar o PDF do mesmo número sem inventar outro orçamento.
+ const budget={...alt.proposta, numero:`${alt.proposta.numero} — Alternativa ${driveLabel(alt.acionamento)}`}
+ const projection=prepareBudgetPdfData(budget,mode)
+ const context=await loadBudgetPdfContext(budget,mode)
+ if(await budgetPdfCompanyId()!==empresaId)throw new Error('A empresa ativa mudou. Reabra o orçamento.')
+ const blob=await generateBudgetPdf(budget,mode,context)
+ if(await budgetPdfCompanyId()!==empresaId)throw new Error('A empresa ativa mudou. Reabra o orçamento.')
+ return {budget,blob,warnings:[...(context.warnings??[]),...projection.warnings],filename:commercialPdfFilename(alt.proposta,mode,context).replace(/\.pdf$/i,`-Alternativa-${driveLabel(alt.acionamento)}.pdf`)}
+}
 export function downloadBudgetPdf(blob:Blob,filename:string){
  const url=URL.createObjectURL(blob),link=document.createElement('a')
  link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove()

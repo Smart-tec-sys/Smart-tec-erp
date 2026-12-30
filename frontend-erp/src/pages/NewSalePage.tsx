@@ -18,7 +18,7 @@ import { BudgetSummary } from '../components/BudgetSummary'
 import { createClient, createOrder, getAllProducts, getClients, getCommercialPartners, getFuncionariosCadastro, getRepresentatives,
   type ApiCommercialPartner, type ApiRepresentative, type ApiOrder, type OrderCreate } from '../services/api'
 import { listarServicos, type Servico } from '../services/servicos'
-import { precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
+import { acionamentoItemFornecedor, precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, roundHalfUp,
   type ApiClient, type ApiProduct, type BudgetProduct, type BudgetService, type CommercialProfile, type CurtainState } from '../types/budget'
 import { romanaKey, type RomanaState } from '../types/romana'
 import { romanaTetoKey, romanaTetoPrecoManualPendente, type RomanaTetoState } from '../types/romana_teto'
@@ -264,6 +264,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
         products.some(p => p.quantity <= 0 || p.price < 0 || p.discount < 0 || parseDecimal(p.width) < 0 || parseDecimal(p.height) < 0)) {
       setError('Revise quantidades, preços e descontos: os valores não podem ser negativos.'); return
     }
+    if (products.some(p => p.instalacaoRolo && (!p.width || parseDecimal(p.height)<=0))) { setError('Revise as medidas da instalação transpassada.'); return }
     if (pending) { setError('Confirme as medidas e aguarde as simulações dos produtos antes de salvar.'); return }
     if (includeRt && representativeId === null) { setError('Selecione um representante para informar RT.'); return }
     if (rtEnabled && (rtType === 'PERCENTUAL' ? rtPercent <= 0 || rtPercent > 100 : rtValue <= 0)) { setError('Informe um RT válido e maior que zero.'); return }
@@ -302,7 +303,7 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
           grupo_tecnico: p.groupTechnical || null, modelo_tecnico: p.modelTechnical || null, unidade: p.unit || null,
           quantidade: p.quantity, largura: parseDecimal(p.width), altura: parseDecimal(p.height), area: parseDecimal(p.width) * parseDecimal(p.height) * p.quantity,
           preco_unitario: precoUnitarioFornecimento(p), preco_unitario_manual: Boolean(p.priceManual), desconto: p.discount, subtotal: productLineSubtotal(p,profileLabel[profile]), observacao_item: p.details || null, ambiente: p.environment.trim() || null, cor: p.color || null,
-          acionamento: p.acao_acionamento || p.acionamento || null, lado_comando: p.lado_comando || null,
+          acionamento: p.ofertaFornecedor ? acionamentoItemFornecedor(p.ofertaFornecedor) || null : p.acao_acionamento || p.acionamento || null, lado_comando: p.lado_comando || null,
           dados_tecnicos: technicalItemData(p) })),
         ...services.map(s => s.trocaPreview
           ? montarItemTroca(s,profileLabel[profile])
@@ -568,14 +569,6 @@ export function NewSalePage({ onBack, onSaved }: { onBack: () => void; onSaved: 
           } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
         }}/>
 
-
-        <Section title="Produtos" subtitle="Selecione produtos e configure suas medidas e detalhes." icon={<PackagePlus size={17} />}><div className="product-rows">{products.map(p => <BudgetProductRow key={p.id} product={p} catalog={catalog} commercialType={profileLabel[profile]} validationAttempted={attempted} allowManualPrice compactMotorHelp onRomana={onRomana} onRomanaTeto={onRomanaTeto} onRolo={onRolo} onDoubleVision={onDoubleVision} onCurtain={onCurtain} onChange={updateProduct} onRemove={() => setProducts(rows => rows.filter(row => row.id !== p.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addProduct}><Plus size={16} /> Adicionar produto</button></Section>
-<RoloAccessoriesPanel products={products} profile={profile} onAdd={(item, ambiente) => {
-          try {
-            const next = createRoloAccessoryProduct(item, catalog, profileLabel[profile], nextId.current++, ambiente)
-            setProducts(rows => [...rows, next])
-          } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
-        }}/>
 
         <Section title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." icon={<ReceiptText size={17} />}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s => <BudgetServiceRow key={s.id} service={s} catalogServices={serviceCatalog} catalogProducts={catalog} commercialType={profileLabel[profile]} onChange={next => setServices(rows => rows.map(row => row.id === next.id ? next : row))} onRemove={() => setServices(rows => rows.filter(row => row.id !== s.id))} />)}</div><button type="button" className="secondary-button add-product" onClick={addService}><Plus size={16} /> Adicionar serviço</button></Section>
         <Section title="Pagamento"

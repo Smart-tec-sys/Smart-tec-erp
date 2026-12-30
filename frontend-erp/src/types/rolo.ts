@@ -21,6 +21,7 @@ function isComponent(p: ApiProduct): boolean {
 }
 
 export function roloKind(p: ApiProduct): 'MANUAL' | 'MOTORIZADA' | null {
+  if (p.oferta_fornecedor || p.oferta_fornecedor_indisponivel) return null
   if (isComponent(p)) return null
   const text = normalize(`${p.modelo_tecnico || ''} ${p.modelo || ''} ${p.nome}`)
   if (!text.includes('ROL') && !text.includes('ROLÔ')) return null

@@ -10,6 +10,10 @@ export function saleProductionReason(order: ApiOrder): string | undefined {
   if (!saleProductionEnabled) return saleProductionDisabledReason
   if (!['APROVADO', 'FATURADO', 'CONCLUIDO'].includes(order.status || '')) return 'Venda cancelada ou com situação não suportada para fabricação.'
   if (!order.itens.some(item => (item.tipo_item || 'PRODUTO').toUpperCase() !== 'SERVICO')) return 'Esta venda contém somente serviços; instalação não gera peças de fabricação.'
+  if (!order.itens.some(item => (item.tipo_item || 'PRODUTO').toUpperCase() !== 'SERVICO' &&
+    !['FORNECEDOR_SOB_MEDIDA', 'FORNECEDOR_PRONTO'].includes(String(item.dados_tecnicos?.tipo_fornecimento || ''))))
+    return 'Produtos comprados de fornecedores não geram peças de fabricação.'
+
   return undefined
 }
 
