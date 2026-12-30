@@ -5,6 +5,7 @@ As duas bases são candidatas a verificar; não pressupõem contrato confirmado.
 Sem redirecionamento, proxy, log de payload ou autorização fiscal.
 """
 from dataclasses import dataclass
+from datetime import datetime
 import base64
 import gzip
 import http.client
@@ -94,7 +95,7 @@ def _request(contexto, metodo, caminho, corpo=None):
             if type(status) is not int or not 100 <= status <= 599:
                 return RespostaLeitura(None)
             codigo = status
-            if 300 <= codigo <= 399:
+            if metodo == "HEAD" or 300 <= codigo <= 399:
                 return RespostaLeitura(codigo)
             tipo = (resposta.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
             codificacao = (resposta.getheader("Content-Encoding") or "identity").strip().lower()
@@ -114,6 +115,14 @@ def _request(contexto, metodo, caminho, corpo=None):
 def consultar_dps(contexto, base, identificador):
     """Recebe o identificador de 42 dígitos, sem o literal DPS do XML."""
     return _get(contexto, base, "dps", identificador)
+
+
+def consultar_existencia_dps(contexto, base, identificador):
+    """HEAD oficial: somente existência, sem corpo e sem transmissão fiscal."""
+    if (ambiente.atual() != "PRODUCAO" or base != "/v2"
+            or not isinstance(identificador, str) or not ID.fullmatch(identificador)):
+        raise ValueError("Consulta de existência incompatível com produção.")
+    return _request(contexto, "HEAD", f"{base}/dps/{identificador}")
 
 
 def consultar_nfse(contexto, base, chave):
@@ -173,23 +182,86 @@ def codigos_fiscais(obj):
                    if isinstance(v, str) and ERRO.fullmatch(v)})[:8]
 
 
-def dps_sem_nfse_producao(resposta, identificador):
-    """404 fiscal do contrato V2: não há NFS-e para este identificador.
-
-    Não confirma a série inteira livre, nem aceita um 404 de proxy, HTML,
-    ambiente diferente, erro sem envelope oficial ou chave de acesso.
-    """
+def _envelope_404_dps(resposta, identificador):
     obj = resposta.dados
-    return (ambiente.atual() == "PRODUCAO" and ID.fullmatch(identificador) is not None
+    if not (ambiente.atual() == "PRODUCAO" and isinstance(identificador, str)
+            and ID.fullmatch(identificador) is not None
             and resposta.codigo_http == 404 and isinstance(obj, dict)
-            and type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] == 1
-            and isinstance(obj.get("versaoAplicativo"), str) and bool(obj["versaoAplicativo"].strip())
-            and isinstance(obj.get("dataHoraProcessamento"), str) and bool(obj["dataHoraProcessamento"].strip())
+            and type(obj.get("tipoAmbiente")) is int and obj["tipoAmbiente"] in (0, 1)
+            and isinstance(obj.get("dataHoraProcessamento"), str)
+            and 0 < len(obj["dataHoraProcessamento"]) <= 64
             and isinstance(obj.get("erro"), dict) and bool(codigos_fiscais(obj))
             and not obj.get("chaveAcesso") and not obj.get("nfseXmlGZipB64")
             and all(obj[k] in (identificador, "DPS" + identificador)
-                    for k in ("idDps", "idDPS") if k in obj))
+                    for k in ("idDps", "idDPS") if k in obj)):
+        return False
+    try:
+        dt = datetime.fromisoformat(obj["dataHoraProcessamento"].replace("Z", "+00:00"))
+        return dt.tzinfo is not None
+    except ValueError:
+        return False
 
+
+def _erro_dps_inexistente(resposta, identificador):
+    """E2404 específico, sem presumir ambiente em um envelope de erro incompleto."""
+    if not _envelope_404_dps(resposta, identificador):
+        return False
+    obj = resposta.dados
+    erro = obj["erro"]
+    descricao = erro.get("descricao")
+    return (erro.get("codigo") == "E2404"
+            and codigos_fiscais(obj) == ["E2404"]
+            and not obj.get("erros")
+            and isinstance(descricao, str)
+            and descricao.strip().rstrip(".") ==
+                "Não foi gerada uma NFS-e com o identificador de DPS informado")
+
+
+def dps_sem_nfse_producao(resposta, identificador, *, confirmacao_head=None):
+    """404 fiscal V2; variante incompleta exige E2404 e HEAD oficial 404.
+
+    A ausência é restrita ao identificador, não à série inteira. Nenhum 404
+    genérico, HTML, ambiente 2, chave existente ou consulta divergente aprova.
+    A variante de erro com ambiente 0 só indica ausência quando confirmada no
+    host e caminho fixos de produção, com o mesmo A1 e dois métodos oficiais.
+    """
+    if not _envelope_404_dps(resposta, identificador):
+        return False
+    obj = resposta.dados
+    if (obj["tipoAmbiente"] == 1 and isinstance(obj.get("versaoAplicativo"), str)
+            and bool(obj["versaoAplicativo"].strip())):
+        return confirmacao_head is None or confirmacao_head.codigo_http == 404
+    return (_erro_dps_inexistente(resposta, identificador)
+            and confirmacao_head is not None and confirmacao_head.codigo_http == 404)
+
+
+def verificar_ausencia_dps_producao(contexto, base, identificador, resposta=None):
+    """Consulta GET e, somente para E2404 incompleto, HEAD corroborativo."""
+    if base != "/v2" or ambiente.atual() != "PRODUCAO":
+        raise ValueError("Consulta de ausência incompatível com produção.")
+    if resposta is None:
+        resposta = consultar_dps(contexto, base, identificador)
+    head = None
+    if not dps_sem_nfse_producao(resposta, identificador) and _erro_dps_inexistente(resposta, identificador):
+        head = consultar_existencia_dps(contexto, base, identificador)
+    return dps_sem_nfse_producao(resposta, identificador, confirmacao_head=head), resposta, head
+
+
+def resumo_consulta_ausencia(resposta, head=None):
+    """Status e códigos padronizados, nunca XML, CNPJ, identificador ou descrição externa."""
+    obj = resposta.dados
+    dados = obj if isinstance(obj, dict) else {}
+    codigo = resposta.codigo_http
+    tipo = dados.get("tipoAmbiente")
+    tipo = str(tipo) if type(tipo) is int and tipo in (0, 1, 2) else "não informado"
+    erros = ", ".join(codigos_fiscais(dados)) or "nenhum"
+    get_http = str(codigo) if type(codigo) is int and 100 <= codigo <= 599 else "sem resposta"
+    head_http = "não executado"
+    if head is not None:
+        valor = head.codigo_http
+        head_http = str(valor) if type(valor) is int and 100 <= valor <= 599 else "sem resposta"
+    return (f"GET: {get_http}; JSON: {'sim' if isinstance(obj, dict) else 'não'}; "
+            f"ambiente: {tipo}; códigos: {erros}; HEAD: {head_http}.")
 
 def rota_reconhecida(resposta):
     if resposta.codigo_http not in (400, 422) or not isinstance(resposta.dados, dict):
