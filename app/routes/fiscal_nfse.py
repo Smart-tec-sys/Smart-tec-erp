@@ -7,6 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from pydantic import ValidationError
 
 from app.database import get_db
+from app.admin.dependencies import get_current_platform_member
+from app.admin.service import PlatformMemberContext
 from app.routes.fiscal_infra import RotaFiscalProtegida
 from app.schemas.fiscal_nfse import PreparacaoNfse, RevisaoNfseInput, PerfilServicoInput, PerfilServicoNfse, DpsPrevia, DpsPreviaInput, ParametrosNfseEmpresa, ParametrosNfsePeriodoInput, ControleNfse, NumeracaoDpsInput, DpsLocal, DpsLocalInput, DiagnosticoConexaoNfse, DiagnosticoConexaoNfseInput, ConsultaDpsNfse, ConsultaDpsNfseInput, ConsultaAliquotaNfse, ConsultaAliquotaNfseInput
 from app.schemas.fiscal_nfse import EnsaioNfse, EnsaioNfseInput, EnsaioAssinaturaA1Nfse, EnsaioAssinaturaA1NfseInput
@@ -300,8 +302,13 @@ def processar_emissao_producao(pedido_id: Venda, dados: EmissaoNfseProducaoInput
 
 
 @router.post("/nfse/diagnostico-contrato-producao", response_model=ContratoApiNfse)
-def diagnosticar_contrato_producao(dados: ContratoApiNfseInput, db: Db, tenant: Tenant):
+def diagnosticar_contrato_producao(
+    dados: ContratoApiNfseInput, db: Db, tenant: Tenant,
+    member: Annotated[PlatformMemberContext, Depends(get_current_platform_member)],
+):
     _exigir_ambiente("PRODUCAO")
+    if not (member.is_platform_owner or member.is_platform_administrator):
+        raise HTTPException(403, "Diagnóstico reservado à administração da plataforma.")
     return _controle_local(db, lambda: fiscal_nfse_contrato.consultar_contrato_ambiente(db, tenant))
 
 
