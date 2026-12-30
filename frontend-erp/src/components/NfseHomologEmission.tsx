@@ -125,7 +125,8 @@ export function NfseHomologEmission({ record, enabled = false, initialStatus = n
     </details>
     {error && <p role="alert" className="api-message error">{error}</p>}
     {canSend ? <button type="button" className="fiscal-v1-save" disabled={busy || parentBusy} onClick={() => void run('ENVIAR')}>Emitir</button>
-      : (uncertain || sendUncertain || status?.tentativas_envio === 1 && status.status !== 'RETORNO_COMPATIVEL') ?
+      : (uncertain || sendUncertain || status?.tentativas_envio === 1 && (status.status !== 'RETORNO_COMPATIVEL' ||
+          production && status.assinatura_retorno !== 'VALIDADA')) ?
         <button type="button" className="fiscal-v1-add" disabled={busy || parentBusy} onClick={() => void run('CONSULTAR')}>Consultar retorno</button>
         : (status?.status !== 'RETORNO_COMPATIVEL' || status?.assinatura_retorno !== 'VALIDADA') &&
         <button type="button" className="fiscal-v1-add" disabled={busy || parentBusy} onClick={() => void run()}>Consultar situação</button>}
