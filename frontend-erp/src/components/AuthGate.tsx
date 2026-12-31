@@ -1,3 +1,4 @@
+import { readVisitaIntent, VisitaIntegrationApproval } from './VisitaIntegrationApproval'
 import { resolveLoginAccess } from '../utils/loginAccess'
 import {
   createContext,
@@ -53,6 +54,7 @@ export function useRefreshAuthSession() {
 type AuthView = 'login' | 'forgot' | 'reset' | 'mfa' | 'access'
 
 export function AuthGate({ children }: Props) {
+  const [visitaIntent] = useState(() => readVisitaIntent(window.location.hash, window.location.search))
   const [checking, setChecking] = useState(authEnabled)
   const [authenticated, setAuthenticated] = useState(!authEnabled)
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
@@ -307,7 +309,9 @@ export function AuthGate({ children }: Props) {
     return (
       <AuthSessionRefreshContext.Provider value={refreshAuthSession}>
         <AuthSessionContext.Provider value={authSession}>
-          {children}
+          {visitaIntent
+            ? <VisitaIntegrationApproval key={authSession.user.id} intent={visitaIntent} companies={authSession.empresas} activeId={authSession.empresa.id} />
+            : children}
         </AuthSessionContext.Provider>
       </AuthSessionRefreshContext.Provider>
     )
