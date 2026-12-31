@@ -1,4 +1,4 @@
-from app.schemas.orcamento import OrcamentoParcelaInput
+from app.schemas.orcamento import OrcamentoParcelaInput, OrcamentoInput
 from pydantic import conint
 from datetime import date, datetime
 from decimal import Decimal
@@ -259,3 +259,14 @@ class PedidoCreate(ClienteFinalRevenda):
     pagamento_primeiro_vencimento: Optional[date] = None
     pagamento_parcelas: Optional[list[OrcamentoParcelaInput]] = None
     itens: list[PedidoItemCreate] = Field(min_items=1)
+
+
+class PedidoEdicaoCompleta(OrcamentoInput):
+    """Edição do documento existente, sem renumerar nem converter novamente."""
+    atualizado_em_esperado: Optional[datetime] = Field(...)
+    data_venda: Optional[date] = None
+    prazo_entrega: Optional[date] = None
+    canal_venda: Optional[str] = Field(default=None, max_length=100)
+    itens_removidos_ids: list[int] = Field(default_factory=list, max_length=500)
+    # O status inicial ABERTO/EM_ABERTO é verificado sob bloqueio no serviço.
+    status: Literal["ABERTO", "EM_ABERTO", "APROVADO", "CONCLUIDO", "CANCELADO", "FATURADO"]

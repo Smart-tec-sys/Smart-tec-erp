@@ -384,6 +384,7 @@ def gerar_conta_receber(
             PedidoDB.id == pedido_id,
             PedidoDB.empresa_id == empresa_id,
         )
+        .with_for_update()
         .first()
     )
 
@@ -542,6 +543,117 @@ def _editar_servicos(db, pedido, tenant, edicao):
     pedido.atualizado_em = datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _mesmo_pagamento(pedido, data):
+    return (
+        pedido.pagamento_modalidade == data.pagamento_modalidade
+        and pedido.pagamento_numero_parcelas == data.pagamento_numero_parcelas
+        and pedido.pagamento_intervalo_dias == data.pagamento_intervalo_dias
+        and pedido.pagamento_primeiro_vencimento == data.pagamento_primeiro_vencimento
+        and [(p.numero, p.tipo, _decimal(p.valor), p.vencimento, p.forma_pagamento_id)
+             for p in pedido.parcelas_pagamento]
+        == [(p.numero, p.tipo, _decimal(p.valor), p.vencimento, p.forma_pagamento_id)
+            for p in (data.pagamento_parcelas or [])]
+    )
+
+
+def editar_completo(db, pedido_id, tenant, data):
+    """Reusa a precificação do orçamento, preservando a identidade da venda e de itens históricos."""
+    from sqlalchemy import text
+    from app.models.produto import ProdutoDB
+    from app.models.pedido import PedidoParcelaDB
+    from app.services.composicao_comercial import calcular_itens, calcular_composicao, MODELOS_POR_AREA, _dinheiro
+    from app.services.orcamento_service import _preencher_pagamento, _validar_pagamento_existente
+    empresa_id = _empresa_id(tenant)
+    try:
+        pedido = _pedido_para_alteracao(db, pedido_id, tenant)
+        if pedido is None:
+            return None
+        if pedido.atualizado_em != data.atualizado_em_esperado:
+            raise ValueError("A venda foi alterada. Reabra a edição antes de salvar.")
+        if str(pedido.status or "").upper() not in {"ABERTO", "EM_ABERTO"}:
+            raise ValueError("A edição completa está disponível para vendas em aberto.")
+        if pedido.producao_aprovado_em or pedido.producao_liberado_em:
+            raise ValueError("Venda com produção aprovada/liberada. Preserve os dados e revise a autorização.")
+        try:
+            _verificar_vinculos_exclusao(db, pedido.id)
+        except ValueError as exc:
+            raise ValueError("A venda possui vínculo financeiro, fiscal ou operacional. Não é possível reprogramar itens ou pagamento por esta tela. " + str(exc)) from exc
+        existentes = {i.id: i for i in pedido.itens}
+        ids = [i.id for i in data.itens if i.id is not None]
+        removidos = data.itens_removidos_ids
+        if (len(ids) != len(set(ids)) or len(removidos) != len(set(removidos)) or
+                set(ids) & set(removidos) or (set(ids) | set(removidos)) != set(existentes)
+                or any(i.empresa_id != empresa_id for i in pedido.itens)):
+            raise ValueError("Identidade de item divergente. Reabra a venda; todos os itens anteriores devem ser mantidos ou removidos explicitamente.")
+        if not data.itens or len(data.itens) > 500:
+            raise ValueError("Inclua de 1 a 500 itens na venda.")
+        cliente_final = {key: getattr(data, key) for key in CLIENTE_FINAL_CAMPOS}
+        validar_origem_comercial(data.cliente_id, data.parceiro_id, cliente_final)
+        if (pedido.representante_id != data.representante_id
+                or bool(pedido.incluir_rt) != bool(data.incluir_rt)
+                or (pedido.tipo_rt or None) != (data.tipo_rt or None)
+                or _decimal(pedido.percentual_rt) != _decimal(data.percentual_rt)
+                or (data.tipo_rt == "VALOR_FIXO" and _decimal(pedido.valor_rt) != _decimal(data.valor_rt))):
+            _validar_rt_representante(data.representante_id, data.incluir_rt, data.percentual_rt, data.valor_rt)
+        for campo, tabela in (("cliente_id", "clientes"), ("vendedor_id", "funcionarios"),
+                              ("parceiro_id", "parceiros_comerciais"), ("representante_id", "representantes")):
+            value = getattr(data, campo)
+            if value is not None and value != getattr(pedido, campo):
+                if not db.execute(text(f"SELECT id FROM {tabela} WHERE id = :id AND empresa_id = :empresa_id FOR SHARE"),
+                                  {"id": value, "empresa_id": empresa_id}).first():
+                    raise ValueError(f"{campo}: vínculo não encontrado na empresa atual.")
+        for item in data.itens:
+            if item.id is not None and not item.recalcular:
+                continue
+            if item.tipo_item == "PRODUTO":
+                if item.produto_id is None:
+                    cortina = (item.dados_tecnicos or {}).get("cortina") or {}
+                    if not (item.modelo_tecnico == "CORTINA" and type(cortina.get("tecidoProdutoId")) is int and cortina["tecidoProdutoId"] > 0):
+                        raise ValueError("Selecione o produto.")
+                else:
+                    produto = db.query(ProdutoDB).filter(ProdutoDB.id == item.produto_id, ProdutoDB.empresa_id == empresa_id).first()
+                    if produto is None:
+                        raise ValueError("Produto não encontrado para a empresa ativa.")
+                    modelo = str(produto.modelo_tecnico or "").strip().upper()
+                    if modelo in MODELOS_POR_AREA:
+                        if item.largura <= 0 or item.altura <= 0 or item.quantidade != int(item.quantidade):
+                            raise ValueError("Confirme as medidas e quantidade inteira do produto por área.")
+                    item.modelo_tecnico = produto.modelo_tecnico or item.modelo_tecnico
+        itens_inalterados = not removidos and all(i.id is not None and not i.recalcular for i in data.itens)
+        mesmas_condicoes = (itens_inalterados and pedido.parceiro_id == data.parceiro_id
+            and all(_decimal(getattr(pedido, c)) == _decimal(getattr(data, c))
+                    for c in ("desconto", "percentual_parceiro", "percentual_rt", "taxa_bancaria_percentual"))
+            and bool(pedido.incluir_rt) == bool(data.incluir_rt)
+            and (pedido.tipo_rt or None) == (data.tipo_rt or None)
+            and bool(pedido.incluir_taxa_bancaria) == bool(data.incluir_taxa_bancaria)
+            and (data.tipo_rt != "VALOR_FIXO" or _decimal(pedido.valor_rt) == _decimal(data.valor_rt)))
+        total_anterior = pedido.total
+        calcular_itens(db, pedido, data, empresa_id, PedidoItemDB)
+        if itens_inalterados:
+            pedido.total = total_anterior
+        if not mesmas_condicoes:
+            calcular_composicao(pedido, data)
+        elif pedido.total_cliente_final is None and data.pagamento_modalidade:
+            # Vendas legadas sem composição conhecida não podem receber uma soma presumida.
+            raise ValueError("Total comercial histórico indisponível. Revise os valores antes de configurar o pagamento.")
+        pedido.desconto = data.desconto
+        for campo in ("cliente_id", "vendedor_id", "parceiro_id", "representante_id", "perfil_comercial",
+                      "status", "data_venda", "prazo_entrega", "canal_venda", "observacao", "observacao_interna", *CLIENTE_FINAL_CAMPOS):
+            setattr(pedido, campo, getattr(data, campo))
+        if _mesmo_pagamento(pedido, data):
+            _validar_pagamento_existente(pedido)
+        else:
+            _preencher_pagamento(db, pedido, data, empresa_id, parcela_model=PedidoParcelaDB)
+        pedido.atualizado_em = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.flush()
+        result = _pedido_dict(pedido)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
+
+
 def atualizar(db, pedido_id, tenant, data):
     from sqlalchemy import text
     pedido = _pedido_para_alteracao(db, pedido_id, tenant)
@@ -630,17 +742,24 @@ def _verificar_vinculos_exclusao(db, pedido_id):
             columns = {c["name"] for c in inspector.get_columns(table, schema=schema)}
             references = {"pedido_id"} if "pedido_id" in columns else set()
             item_references = {name for name in ("pedido_item_id", "pedido_itens_id") if name in columns}
+            parcela_references = {name for name in ("pedido_parcela_id", "pedido_parcelas_id") if name in columns}
             for fk in inspector.get_foreign_keys(table, schema=schema):
                 if fk.get("referred_table") == "pedidos":
                     references.update(fk["constrained_columns"])
                 elif fk.get("referred_table") == "pedidos_itens":
                     item_references.update(fk["constrained_columns"])
+                elif fk.get("referred_table") == "pedido_parcelas":
+                    parcela_references.update(fk["constrained_columns"])
             quote = db.get_bind().dialect.identifier_preparer.quote
             for column in references:
                 sql = f"SELECT 1 FROM {quote(schema)}.{quote(table)} WHERE {quote(column)} = :id LIMIT 1"
                 if db.execute(text(sql), {"id": pedido_id}).first():
                     kind = "lançamento financeiro" if table == "financeiro" else f"registro em {schema}.{table}"
                     raise ValueError(f"Venda não pode ser excluída porque possui {kind} vinculado.")
+            for column in parcela_references:
+                sql = f"SELECT 1 FROM {quote(schema)}.{quote(table)} WHERE {quote(column)} IN (SELECT id FROM pedido_parcelas WHERE pedido_id = :id) LIMIT 1"
+                if db.execute(text(sql), {"id": pedido_id}).first():
+                    raise ValueError(f"Venda possui parcela com registro em {schema}.{table} vinculado.")
             for column in item_references:
                 sql = f"SELECT 1 FROM {quote(schema)}.{quote(table)} WHERE {quote(column)} IN (SELECT id FROM pedidos_itens WHERE pedido_id = :id) LIMIT 1"
                 if db.execute(text(sql), {"id": pedido_id}).first():

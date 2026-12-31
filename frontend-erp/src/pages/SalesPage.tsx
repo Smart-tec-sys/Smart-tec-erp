@@ -67,7 +67,7 @@ function commercialName(
     : `${fallback} #${id}`
 }
 
-export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale: (id: number) => void; onNewSale: () => void; onViewFinance?: (id: number) => void }) {
+export function SalesPage({ onOpenSale, onNewSale, onViewFinance, onEditSale }: { onOpenSale: (id: number) => void; onNewSale: () => void; onViewFinance?: (id: number) => void; onEditSale?: (id: number) => void }) {
   const [statusOrder, setStatusOrder] = useState<ApiOrder | null>(null)
   const [newStatus, setNewStatus] = useState('ABERTO')
   const [statusSaving, setStatusSaving] = useState(false)
@@ -536,7 +536,7 @@ export function SalesPage({ onOpenSale, onNewSale, onViewFinance }: { onOpenSale
           ))
       }
     : undefined
-} onView={() => onOpenSale(order.id)} onEdit={() => setEditingOrder(order)} onChangeStatus={() => {
+} onView={() => onOpenSale(order.id)} onEdit={() => { if (onEditSale && ['ABERTO','EM_ABERTO'].includes(String(order.status || '').toUpperCase()) && !order.producao_aprovado_em && !order.producao_liberado_em) onEditSale(order.id); else setEditingOrder(order) }} onChangeStatus={() => {
           setNewStatus(order.status || 'ABERTO')
           setStatusError('')
           setStatusOrder(order)

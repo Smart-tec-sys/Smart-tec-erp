@@ -182,6 +182,8 @@ function App() {
     const [userMenuOpen, setUserMenuOpen] = useState(false)
     const [budgetId, setBudgetId] = useState<number | null>(null)
     const [selectedSaleId, setSelectedSaleId] = useState<number | null>(null)
+    const [editingSale, setEditingSale] = useState(false)
+    const [salesRefresh, setSalesRefresh] = useState(0)
     const [financeFocus, setFinanceFocus] = useState<FinanceFocus | null>(null)
     const [budgetRefresh, setBudgetRefresh] = useState(0)
     const [budgetSavedToast, setBudgetSavedToast] = useState<{ message: string } | null>(null)
@@ -343,10 +345,16 @@ function App() {
 
     const openSale = (id: number) => {
         if (!Number.isSafeInteger(id) || id <= 0) return
+        setEditingSale(false)
         setSelectedSaleId(id)
         setActivePage('Vendas')
         setView('sale-detail')
         setMobileOpen(false)
+    }
+
+    const openSaleEdit = (id: number) => {
+        openSale(id)
+        setEditingSale(true)
     }
 
     const openNewBudget = () => {
@@ -590,13 +598,17 @@ function App() {
                     {view === 'budgets' && <BudgetsPage onOpenSale={openSale} onNew={openNewBudget} refreshKey={budgetRefresh} onOpen={(id) => { setBudgetId(id); setActivePage('Orçamento'); setView('new-budget') }} />}
                     {(view === 'sales' || view === 'sale-detail') && (
                         <div hidden={view === 'sale-detail' && selectedSaleId !== null}>
-                            <SalesPage onOpenSale={openSale} onViewFinance={id => { setFinanceFocus({ pedidoId: id, nonce: Date.now() }); setActivePage('Financeiro'); setView('finance'); setMobileOpen(false) }} onNewSale={() => { setActivePage('Vendas'); setView('new-sale'); setMobileOpen(false) }} />
+                            <SalesPage key={salesRefresh} onOpenSale={openSale} onEditSale={openSaleEdit} onViewFinance={id => { setFinanceFocus({ pedidoId: id, nonce: Date.now() }); setActivePage('Financeiro'); setView('finance'); setMobileOpen(false) }} onNewSale={() => { setActivePage('Vendas'); setView('new-sale'); setMobileOpen(false) }} />
                         </div>
                     )}
-                    {view === 'sale-detail' && selectedSaleId !== null && (
+                    {view === 'sale-detail' && selectedSaleId !== null && editingSale && (
+                        <NewBudgetPage key={`sale-edit-${selectedSaleId}`} saleId={selectedSaleId} onBack={() => { setEditingSale(false); navigate('Vendas') }} onSaved={() => { setEditingSale(false); setSalesRefresh(v => v + 1); navigate('Vendas'); setBudgetSavedToast({ message: 'Venda atualizada com sucesso.' }) }} />
+                    )}
+                    {view === 'sale-detail' && selectedSaleId !== null && !editingSale && (
                         <SaleDetailPage
                             key={selectedSaleId}
                             saleId={selectedSaleId}
+                            onEdit={() => openSaleEdit(selectedSaleId)}
                             onBack={() => navigate('Vendas')}
                         />
                     )}

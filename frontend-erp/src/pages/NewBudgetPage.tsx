@@ -13,6 +13,7 @@ import { selectZeroOnFocus } from '../utils/selectZeroOnFocus'
 import { CommercialRegistrationDialog, CREATE_COMMERCIAL_VALUE, type CommercialRegistration } from '../components/CommercialRegistrationDialog'
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, PackagePlus, Plus, ReceiptText, Truck, WalletCards, X, Loader2, LayoutDashboard } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import { romanaKind, romanaKey, type RomanaState } from '../types/romana'
 import { romanaTetoKind, romanaTetoKey, romanaTetoPrecoManualPendente, type RomanaTetoState } from '../types/romana_teto'
 import { roloKind, roloKey, normalizeRoloDrive, type RoloState } from '../types/rolo'
@@ -24,17 +25,25 @@ import { RoloAccessoriesPanel } from '../components/RoloAccessoriesPanel'
 import { createRoloAccessoryProduct } from '../utils/roloAccessory'
 import { BudgetServiceRow } from '../components/BudgetServiceRow'
 import { BudgetSummary } from '../components/BudgetSummary'
+import { saleAsBudget } from '../utils/saleEditAdapter'
 import { BudgetPaymentSection, paymentPlanIsConsistent, type BudgetPaymentState } from '../components/BudgetPaymentSection'
-import { createBudget, getAllProducts, getBudget, getClients, updateBudget, createProduct, getProductGroups, getProductUnits, convertBudgetToOrder, getCommercialPartners, getRepresentatives, getFuncionariosCadastro, getCurrentCompany, type ApiOrder, type ApiCommercialPartner, type ApiRepresentative, type CadastroRecord } from '../services/api'
+import { createBudget, getAllProducts, getBudget, getOrder, editOrder, getClients, updateBudget, createProduct, getProductGroups, getProductUnits, convertBudgetToOrder, getCommercialPartners, getRepresentatives, getFuncionariosCadastro, getCurrentCompany, type ApiOrder, type ApiCommercialPartner, type ApiRepresentative, type CadastroRecord } from '../services/api'
 import { listarServicos, precoServicoParaAltura, type Servico } from '../services/servicos'
 import { acionamentoItemFornecedor, precoUnitarioFornecimento, applySuggestedProductPrice, commercialPrice, emptyProduct, parseDecimal, productLineSubtotal, profileLabel, formatClientCompletenessMessage, getClientCompleteness, formatProductCompletenessMessage, getProductCompleteness, type ApiBudget, type ApiClient, type ApiProduct, type BudgetPayload, type BudgetProduct, type BudgetService, type CommercialProfile } from '../types/budget'
 import type { CurtainState } from '../types/budget'
 
-type Props={onBack:()=>void; budgetId?:number|null; onSaved:(id:number,mode:'created'|'updated')=>void; onConverted?:()=>void}
+const SaleEditDialog = lazy(() => import('../components/SaleEditDialog').then(module => ({default:module.SaleEditDialog})))
+
+type Props={onBack:()=>void; budgetId?:number|null; saleId?:number; onSaved:(id:number,mode:'created'|'updated')=>void; onConverted?:()=>void}
 const CREATE_CLIENT_VALUE = '__CREATE_CLIENT__'
 const CREATE_PRODUCT_VALUE = '__CREATE_PRODUCT__'
 
-export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
+export function NewBudgetPage({onBack,budgetId,saleId,onSaved,onConverted}:Props){
+  const editingSale = saleId != null
+  const editingExisting = editingSale || budgetId != null
+  const [originalSale,setOriginalSale]=useState<ApiOrder|null>(null)
+  const [limitedEdit,setLimitedEdit]=useState(false)
+  const [saleDate,setSaleDate]=useState(''),[deadline,setDeadline]=useState(''),[saleChannel,setSaleChannel]=useState('')
   const [today] = useState(localToday())
   const [catalog,setCatalog]=useState<ApiProduct[]>([]),[clients,setClients]=useState<ApiClient[]>([])
   const [serviceCatalog,setServiceCatalog]=useState<Servico[]>([]),[serviceCatalogError,setServiceCatalogError]=useState('')
@@ -113,12 +122,12 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
   const [paymentAlternative,setPaymentAlternative]=useState<NonNullable<ApiBudget['pagamento_alternativo']>|null>(null)
   const paymentAlternativeTouched=useRef(false)
   const paymentCompanyId=useRef<number|null>(null)
-  const [companyDefaultsReady,setCompanyDefaultsReady]=useState(Boolean(budgetId))
+  const [companyDefaultsReady,setCompanyDefaultsReady]=useState(editingExisting)
 
   const selectedClient = clients.find(c => c.id === clientId)
   const completeness = selectedClient ? getClientCompleteness(selectedClient) : null
   useEffect(()=>{
-    if(budgetId)return
+    if(editingExisting)return
     let active=true
     void getCurrentCompany().then(company=>{
       if(active){
@@ -130,7 +139,7 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
       if(active)setError(`Não foi possível carregar os padrões de pagamento da empresa: ${error instanceof Error?error.message:String(error)}`)
     })
     return ()=>{active=false}
-  },[budgetId])
+  },[editingExisting])
 
   useEffect(()=>{
     void (async()=>{
@@ -153,11 +162,7 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
     })()
   },[])
 
-  useEffect(()=>{
-    if(!budgetId)return
-
-    void getBudget(budgetId)
-      .then(b=>{
+  const carregarCabecalho=(b:ApiBudget)=>{
         setPartnerFinalClient(b.cliente_final_nome ?? '')
         setPartnerFinalDocument(b.cliente_final_documento ?? '')
         setPartnerFinalPhone(b.cliente_final_telefone ?? '')
@@ -212,35 +217,40 @@ export function NewBudgetPage({onBack,budgetId,onSaved,onConverted}:Props){
         setBankFeePercent(
           Number(b.taxa_bancaria_percentual ?? 0)
         )
-      })
-      .catch(()=>undefined)
-  },[budgetId])
+  }
  useEffect(()=>{let cancelado=false;void listarServicos('',false).then(items=>{if(!cancelado)setServiceCatalog(items)}).catch(e=>{if(!cancelado)setServiceCatalogError(e instanceof Error?e.message:String(e))});return()=>{cancelado=true}},[])
  const carregarItens=(b:ApiBudget,p:ApiProduct[])=>{
-if(b.itens.some(i=>!i.id))throw new Error('Orçamento contém item sem identidade persistida; não é possível editá-lo com segurança.');
+if(b.itens.some(i=>!i.id))throw new Error('Documento contém item sem identidade persistida; não é possível editá-lo com segurança.');
 const pp=b.itens.filter(i=>i.tipo_item==='PRODUTO').map((i,index)=>{const found=p.find(x=>x.id===i.produto_id);
 return{...emptyProduct(index+1),historico:i,instalacaoRolo:i.dados_tecnicos?.instalacao_rolo,ofertaFornecedor:found?.oferta_fornecedor,substituicaoTecido:i.dados_tecnicos?.tipo_fornecimento==='SUBSTITUICAO_TECIDO',romanaKind:found?romanaKind(found):undefined,romanaTetoKind:found?romanaTetoKind(found):undefined,roloKind:found?roloKind(found):undefined,doubleVisionKind:found?doubleVisionKind(found):undefined,environment:i.ambiente??'',comandoManual:i.dados_tecnicos?.rolo?.comando_manual,motorProdutoId:i.dados_tecnicos?.rolo?.motor_produto_id??undefined,kitProdutoId:i.dados_tecnicos?.rolo?.kit_produto_id??undefined,incluirKitInstalacao:i.dados_tecnicos?.rolo?.incluir_kit_instalacao??true,motorPrice:i.dados_tecnicos?.comercial?.preco_unitario_motor_negociado??i.dados_tecnicos?.comercial?.preco_unitario_motor_sugerido,motorPriceManual:i.dados_tecnicos?.comercial?.preco_unitario_motor_manual??false,motorSuggestedPrice:i.dados_tecnicos?.comercial?.preco_unitario_motor_sugerido,acessorioRolo:i.dados_tecnicos?.acessorio_rolo?.vinculo==='AMBIENTE',productId:i.produto_id||null,product:found?.nome||i.descricao,code:i.codigo_interno||'',family:found?.familia_tecnica||'',groupTechnical:i.grupo_tecnico||'',modelTechnical:i.modelo_tecnico||'',unit:i.unidade||'',color:i.cor||'',details:i.observacao_item||'',quantity:Number(i.quantidade),width:String(i.largura).replace('.',','),height:String(i.altura).replace('.',','),price:Number(i.preco_unitario),priceManual:i.preco_unitario_manual??true,suggestedPrice:i.preco_unitario_sugerido??undefined,discount:Number(i.desconto),acionamento:found?.oferta_fornecedor || i.dados_tecnicos?.tipo_fornecimento === 'FORNECEDOR_SOB_MEDIDA' || i.dados_tecnicos?.tipo_fornecimento === 'FORNECEDOR_PRONTO' ? i.acionamento || undefined : found && roloKind(found) ? normalizeRoloDrive(i.acionamento ?? (roloKind(found)==='MOTORIZADA'?'motorizado':'manual')) : undefined,acao_acionamento:i.dados_tecnicos?.romana_teto?.acionamento,lado_comando:i.dados_tecnicos?.romana_teto?.lado_comando,comprimento_bastao:i.dados_tecnicos?.romana_teto?.comprimento_bastao_m?.toString(),comprimento_corrente_sem_fim:i.dados_tecnicos?.romana_teto?.comprimento_corrente_sem_fim_m?.toString(),curtain:i.dados_tecnicos?.cortina ? {...i.dados_tecnicos.cortina,simulationKey:undefined,result:undefined,error:undefined} : undefined}});
 setProducts(pp.length?pp:[emptyProduct(1)]);
 setServices(b.itens.filter(i=>i.tipo_item==='SERVICO').map((i,index)=>({id:index+1,historico:i,serviceId:i.servico_id??null,service:i.descricao,details:i.observacao_item||'',quantity:Number(i.quantidade),unit:i.unidade||'UN',heightCm:Number(i.altura||0)*100,value:Number(i.preco_unitario),priceManual:i.dados_tecnicos?.comercial?.preco_unitario_manual??!i.servico_id,discount:Number(i.desconto)})));
  }
- useEffect(()=>{void(async()=>{try{const [p,c,b,g,u]=await Promise.all([getAllProducts(),getClients(),budgetId?getBudget(budgetId):Promise.resolve(null),getProductGroups(),getProductUnits()]);
+ useEffect(()=>{let active=true;setLoading(true);void(async()=>{try{const [p,c,source,g,u]=await Promise.all([getAllProducts(),getClients(),editingSale?getOrder(saleId!):budgetId?getBudget(budgetId):Promise.resolve(null),getProductGroups(),getProductUnits()]);
+if(!active)return;
+const sale=editingSale?source as ApiOrder:null;
+if(sale){
+  if(sale.id!==saleId || !['ABERTO','EM_ABERTO'].includes(String(sale.status||'').toUpperCase()) || sale.producao_aprovado_em || sale.producao_liberado_em)throw new Error('A venda não permite edição completa neste estado.');
+  setOriginalSale(sale);setSaleDate(sale.data_venda||'');setDeadline(sale.prazo_entrega||'');setSaleChannel(sale.canal_venda||'');
+}
+const b=sale?saleAsBudget(sale):source as ApiBudget|null;
 setCatalog(p);
 setClients(c);
 setProductGroups(g);
 setProductUnits(u);
 setInternalObservation(b?.observacao_interna??'');
-if(!budgetId)setClientId(0);
-if(b){if(b.perfil_comercial){setProfile(b.perfil_comercial);
+if(!editingExisting)setClientId(0);
+if(b){carregarCabecalho(b);if(b.perfil_comercial){setProfile(b.perfil_comercial);
 setProfileConfirmed(true)}else{setProfileConfirmed(false);
 setError('Orçamento sem tabela comercial. Selecione a tabela antes de salvar.')}setClientId(b.cliente_id ?? 0);
 setStatus(b.status);
 setValidity(b.validade||today);
 setObservation(b.observacao||'');
 setDiscount(Number(b.desconto));
-setPayment({mode:b.pagamento_modalidade??'',count:b.pagamento_numero_parcelas??2,intervalDays:b.pagamento_intervalo_dias??30,firstDueDate:b.pagamento_primeiro_vencimento??today,defaultPaymentMethodId:b.pagamento_parcelas?.[0]?.forma_pagamento_id??0,installments:b.pagamento_parcelas??[]});
+setPayment({mode:b.pagamento_modalidade??'',count:b.pagamento_numero_parcelas??2,intervalDays:b.pagamento_intervalo_dias??30,firstDueDate:b.pagamento_parcelas?.[0]?.vencimento??b.pagamento_primeiro_vencimento??today,defaultPaymentMethodId:b.pagamento_parcelas?.[0]?.forma_pagamento_id??0,saldoPaymentMethodId:b.pagamento_modalidade==='ENTRADA_SALDO'?b.pagamento_parcelas?.[1]?.forma_pagamento_id:undefined,saldoDueDate:b.pagamento_modalidade==='ENTRADA_SALDO'?b.pagamento_parcelas?.[1]?.vencimento:undefined,installments:b.pagamento_parcelas??[]});
 setPaymentAlternative(b.pagamento_alternativo??null);
 carregarItens(b,p);
-setSaved(b)}}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setLoading(false)}})()},[budgetId])
+setSaved(b)}}catch(e){if(active)setError(e instanceof Error?e.message:String(e))}finally{if(active)setLoading(false)}})();return()=>{active=false}},[budgetId,saleId])
   useEffect(()=>{
     setProducts(rows=>rows.map(row=>{
       const found=catalog.find(p=>p.id===row.productId)
@@ -535,14 +545,12 @@ const payload=useMemo<BudgetPayload>(()=>({
       : null,
 
   percentual_rt:
-    saleType==='PARCEIRO'&&
     includeRt&&
     rtType==='PERCENTUAL'
       ? rtPercent
       : 0,
 
   valor_rt:
-    saleType==='PARCEIRO'&&
     includeRt&&
     rtType==='VALOR_FIXO'
       ? rtValue
@@ -557,7 +565,7 @@ const payload=useMemo<BudgetPayload>(()=>({
   pagamento_modalidade:payment.mode||null,
   pagamento_numero_parcelas:payment.mode?(payment.mode==='AVISTA'?1:payment.mode==='ENTRADA_SALDO'?2:payment.count):null,
   pagamento_intervalo_dias:payment.mode?payment.intervalDays:null,
-  pagamento_primeiro_vencimento:payment.mode?payment.firstDueDate:null,
+  pagamento_primeiro_vencimento:payment.mode?(payment.installments[0]?.vencimento||payment.firstDueDate):null,
   pagamento_parcelas:payment.mode?payment.installments.map(({numero,tipo,valor,vencimento,forma_pagamento_id})=>({numero,tipo,valor,vencimento,forma_pagamento_id})):[],
   pagamento_alternativo:paymentAlternative,
 
@@ -746,8 +754,9 @@ const doubleVisionPending = products.some(p => (!p.historico || p.recalcular) &&
     error
   ])
 const save=async()=>{
-  if(!budgetId&&!companyDefaultsReady){setError('Aguarde ou recarregue os padrões de pagamento da empresa antes de salvar.');return}
-  if(!budgetId){
+  if(saving)return;
+  if(!editingExisting&&!companyDefaultsReady){setError('Aguarde ou recarregue os padrões de pagamento da empresa antes de salvar.');return}
+  if(!editingExisting){
     try{
       if((await getCurrentCompany()).id!==paymentCompanyId.current){
         setError('A empresa ativa mudou. Reabra o orçamento antes de salvar.')
@@ -764,7 +773,7 @@ const save=async()=>{
     return
   }
 
-if(budgetId && !saved){setError('Não foi possível carregar o orçamento existente; reabra antes de salvar.');return}
+if(editingExisting && !saved){setError('Não foi possível carregar o documento existente; reabra antes de salvar.');return}
   setValidationAttempted(true)
   if(!profileConfirmed){
     setError('Selecione explicitamente a tabela comercial: Consumidor Final, Varejo ou Decorador.')
@@ -785,7 +794,7 @@ if(budgetId && !saved){setError('Não foi possível carregar o orçamento existe
     !s.service.trim() || !Number.isFinite(s.quantity) || s.quantity <= 0 ||
     !Number.isFinite(s.value) || s.value < 0 || !Number.isFinite(s.discount) || s.discount < 0
   )
-  const lavagemSemAltura = services.some(s => serviceCatalog.find(item => item.id === s.serviceId)?.tipo_calculo === 'FAIXA_ALTURA' && (!Number.isFinite(s.heightCm) || Number(s.heightCm) <= 0))
+  const lavagemSemAltura = services.some(s => (!s.historico||s.recalcular) && serviceCatalog.find(item => item.id === s.serviceId)?.tipo_calculo === 'FAIXA_ALTURA' && (!Number.isFinite(s.heightCm) || Number(s.heightCm) <= 0))
   if (!profile || invalidRequiredProduct || invalidService || lavagemSemAltura) {
     setError(lavagemSemAltura ? 'Informe uma altura válida em centímetros para cada serviço de lavagem.' : invalidService ? 'Informe a descrição, quantidade, preço e desconto válidos para cada serviço.' : 'Preencha os campos obrigatórios destacados.')
     return
@@ -816,7 +825,16 @@ if(!paymentPlanIsConsistent(roundHalfUp(clientTotalPreviewRaw),payment)){
   setError('Gere ou ajuste as parcelas para que a soma corresponda exatamente ao total comercial.')
   return
 }
-setSaving(true);setError('');try{const editing=budgetId!=null;const result=editing?await updateBudget(budgetId,serverPayload):await createBudget(serverPayload,paymentCompanyId.current??undefined);carregarItens(result,catalog);setSaved(result);onSaved(result.id,editing?'updated':'created')}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setSaving(false)}}
+setSaving(true);setError('');try{
+  if(editingSale){
+    if(!originalSale||originalSale.id!==saleId||!originalSale.empresa_id)throw new Error('Venda não carregada. Reabra a edição.');
+    if((await getCurrentCompany()).id!==originalSale.empresa_id)throw new Error('A empresa ativa mudou. Reabra a venda antes de salvar.');
+    const result=await editOrder(saleId!,{...serverPayload,atualizado_em_esperado:originalSale.atualizado_em??null,
+      data_venda:saleDate||null,prazo_entrega:deadline||null,canal_venda:saleChannel.trim()||null,pagamento_alternativo:null},originalSale.empresa_id);
+    onSaved(result.id,'updated');return;
+  }
+  const editing=budgetId!=null;const result=editing?await updateBudget(budgetId,serverPayload):await createBudget(serverPayload,paymentCompanyId.current??undefined);carregarItens(result,catalog);setSaved(result);onSaved(result.id,editing?'updated':'created')
+}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setSaving(false)}}
  const convertToSale=async()=>{
    const sourceBudgetId=budgetId||saved?.id
 
@@ -861,13 +879,15 @@ setSaving(true);setError('');try{const editing=budgetId!=null;const result=editi
  }
 
  const nextId=(items:{id:number}[])=>Math.max(0,...items.map(i=>i.id))+1
-if(loading)return <div className="panel loading-state">Carregando catálogo completo, clientes e orçamento...</div>
+if(loading)return <div className="panel loading-state">Carregando documento, catálogo e clientes...</div>
+if(editingExisting&&!saved)return <div className="panel"><button type="button" className="back-button" onClick={onBack}>Voltar</button><p role="alert" className="api-message error">{error||'Documento indisponível.'}</p></div>
+const paymentSection=<BudgetSection icon={<WalletCards size={17}/>} title="Pagamento" subtitle={editingSale?"Atualize a condição contratada e os vencimentos. Nenhum recebimento é registrado ao salvar.":"Condição estruturada e parcelas do orçamento."}><BudgetPaymentSection total={roundHalfUp(clientTotalPreviewRaw)} value={payment} onChange={setPayment} alternative={editingSale?undefined:paymentAlternative} onAlternativeChange={editingSale?undefined:value=>{paymentAlternativeTouched.current=true;setPaymentAlternative(value)}}/></BudgetSection>
   return (
     <>
-      <div className="new-budget-page budget-edit-page" onFocusCapture={selectZeroOnFocus}><section className="new-budget-heading page-heading"><div><button type="button" className="back-button page-back" onClick={onBack}><ArrowLeft size={15}/> Voltar para orçamentos</button><p className="eyebrow">PROPOSTA COMERCIAL CONECTADA</p><h1 className="commercial-title">{budgetId?'Editar orçamento':'Novo orçamento'} <span className="draft-badge">API real</span></h1><p className="heading-subtitle">Catálogo, clientes, itens, totais e reabertura conectados ao FastAPI.</p></div><div className="budget-number">
+      <div className="new-budget-page budget-edit-page" onFocusCapture={selectZeroOnFocus}><section className="new-budget-heading page-heading"><div><button type="button" className="back-button page-back" onClick={onBack}><ArrowLeft size={15}/> {editingSale?"Voltar para vendas":"Voltar para orçamentos"}</button><p className="eyebrow">{editingSale?"VENDA":"PROPOSTA COMERCIAL"}</p><h1 className="commercial-title">{editingSale?'Editar venda':budgetId?'Editar orçamento':'Novo orçamento'} <span className="draft-badge">API real</span></h1><p className="heading-subtitle">Catálogo, clientes, itens, totais e reabertura conectados ao FastAPI.</p></div><div className="budget-number">
   <span>NÚMERO</span>
   <strong>{saved?`#${saved.numero}`:'Automático'}</strong>
-  {(budgetId||saved?.id)&&status==='APROVADO'&&(
+  {!editingSale&&(budgetId||saved?.id)&&status==='APROVADO'&&(
     <button
       type="button"
       className="primary-button"
@@ -883,10 +903,11 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
     </button>
   )}
 </div></section>
-      {error&&<div className="api-message error" role="alert" style={{position:"fixed",top:16,right:16,zIndex:9999,maxWidth:440,padding:16,boxShadow:"0 8px 32px rgba(0,0,0,.22)"}}>{error}</div>}
+      {error&&<div className="api-message error" role="alert" style={{position:"fixed",top:16,right:16,zIndex:9999,maxWidth:440,padding:16,boxShadow:"0 8px 32px rgba(0,0,0,.22)"}}>{error}{editingSale&&originalSale&&error.includes("vínculo financeiro, fiscal ou operacional")&&<button type="button" className="secondary-button" onClick={()=>{setError("");setLimitedEdit(true)}}>Editar apenas dados permitidos</button>}</div>}
 
       <div className={`new-budget-layout ${isSummaryCollapsed ? 'summary-collapsed' : ''}`}><div className="new-budget-main">
-      <BudgetSection icon={<FileText size={17}/>} title="Perfil comercial" subtitle="A tabela define os preços sugeridos. Valores negociados são exclusivos deste orçamento."><Field label="Tabela de preço"><select value={profileConfirmed?profile:''} onChange={e=>{
+      {editingSale&&paymentSection}
+      <BudgetSection icon={<FileText size={17}/>} title="Perfil comercial" subtitle="A tabela define os preços sugeridos. Valores negociados são exclusivos deste documento."><Field label="Tabela de preço"><select value={profileConfirmed?profile:''} onChange={e=>{
         const selected=e.target.value
         if(selected==='DECORADOR'||selected==='VAREJO'||selected==='CONSUMIDOR_FINAL'){
           if(selected!==profile && products.some(p=>p.priceManual && (!p.historico || p.recalcular)) && !window.confirm('Trocar a tabela restaura os preços sugeridos dos itens em cálculo. Deseja continuar?'))return
@@ -1495,8 +1516,8 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
       </BudgetSection>
       <BudgetSection
         icon={<FileText size={17}/>}
-        title="Dados do orçamento"
-        subtitle="Situação e validade deste orçamento."
+        title={editingSale?"Dados da venda":"Dados do orçamento"}
+        subtitle={editingSale?"Situação, datas e canal de venda.":"Situação e validade deste orçamento."}
       >
         <div className="form-grid general-grid">
 
@@ -1509,21 +1530,20 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
                 )
               }
             >
-              <option value="EM_ABERTO">
-                Em aberto
-              </option>
+              <option value={editingSale?(status==="EM_ABERTO"?"EM_ABERTO":"ABERTO"):"EM_ABERTO"}>Em aberto</option>
 
               <option value="APROVADO">
                 Aprovado
               </option>
 
-              <option value="CANCELADO">
-                Cancelado
-              </option>
+              <option value="CANCELADO">Cancelado</option>
+              {editingSale&&<><option value="CONCLUIDO">Concluído</option><option value="FATURADO">Faturado</option></>}
             </select>
           </Field>
 
-          <Field label="Validade">
+          {editingSale?<><Field label="Data da venda"><input type="date" value={saleDate} onChange={e=>setSaleDate(e.target.value)}/></Field>
+          <Field label="Prazo de entrega"><input type="date" value={deadline} onChange={e=>setDeadline(e.target.value)}/></Field>
+          <Field label="Canal de venda"><input value={saleChannel} onChange={e=>setSaleChannel(e.target.value)}/></Field></>:<Field label="Validade">
             <input
               type="date"
               value={validity}
@@ -1533,7 +1553,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
                 )
               }
             />
-          </Field>
+          </Field>}
 
         </div>
       </BudgetSection>
@@ -1547,7 +1567,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
 
       <BudgetSection icon={<ReceiptText size={17}/>} title="Serviços" subtitle="Selecione um serviço do catálogo ou informe um serviço livre; preços e descontos podem ser negociados." count={`${services.length} itens`}>{serviceCatalogError&&<p className="api-message error" role="alert">Catálogo de serviços indisponível: {serviceCatalogError}. Ainda é possível salvar serviços livres.</p>}<div className="service-rows">{services.map(s=><div key={s.id}>{s.historico && !s.recalcular && <div><span>Serviço salvo: valores preservados.</span><button type="button" className="secondary-button" onClick={()=>recalcularServico(s)}>Recalcular este serviço</button><button type="button" className="secondary-button" onClick={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}>Remover serviço</button></div>}<fieldset disabled={Boolean(s.historico && !s.recalcular)} style={{border:0,padding:0,margin:0,minWidth:0}}><BudgetServiceRow service={s} catalogServices={serviceCatalog} catalogProducts={catalog} commercialType={profileLabel[profile]} onChange={n=>setServices(rows=>rows.map(r=>r.id===n.id?n:r))} onRemove={()=>setServices(rows=>rows.filter(r=>r.id!==s.id))}/></fieldset></div>)}</div><button type="button" className="secondary-button add-product" onClick={()=>setServices(rows=>[...rows,{id:nextId(rows),service:'',details:'',quantity:1,value:0,discount:0,unit:'UN',priceManual:true}])}><Plus size={16}/> Adicionar serviço</button></BudgetSection>
       <BudgetSection icon={<Truck size={17}/>} title="Transporte" subtitle="Ainda sem campos próprios no contrato."><div className="form-grid relationship-grid"><Field label="Frete"><input type="number" value={freight} disabled/><small>Não persistido nesta fase</small></Field><Field label="Transportadora"><input disabled placeholder="Não persistida nesta fase"/></Field></div></BudgetSection>
-      <BudgetSection icon={<WalletCards size={17}/>} title="Pagamento" subtitle="Condição estruturada e parcelas do orçamento."><BudgetPaymentSection total={roundHalfUp(clientTotalPreviewRaw)} value={payment} onChange={setPayment} alternative={paymentAlternative} onAlternativeChange={value=>{paymentAlternativeTouched.current=true;setPaymentAlternative(value)}}/></BudgetSection>
+      {!editingSale&&paymentSection}
       <BudgetSection icon={<FileText size={17}/>} title="Observações" subtitle="Informações para o cliente e anotações internas da equipe."><div className="budget-observations-grid"><Field label="Observações para o cliente"><textarea value={observation} onChange={e=>setObservation(e.target.value)}/></Field><Field label="Observações internas"><textarea value={internalObservation} onChange={e=>setInternalObservation(e.target.value)}/></Field></div></BudgetSection>
       </div><BudgetSummary
         products={productTotal}
@@ -1573,7 +1593,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
         onSave={save}
 
         saving={saving}
-        saveLabel={budgetId != null ? 'Salvar alterações' : 'Salvar orçamento'}
+        saveLabel={editingSale?'Salvar venda':budgetId != null ? 'Salvar alterações' : 'Salvar orçamento'}
         saveError={error}
         isCollapsed={isSummaryCollapsed}
         onToggle={()=>
@@ -1595,6 +1615,7 @@ if(loading)return <div className="panel loading-state">Carregando catálogo comp
         </button>
       )}
 
+      {limitedEdit&&originalSale&&<Suspense fallback={<div role="status">Carregando edição...</div>}><SaleEditDialog order={originalSale} onClose={()=>setLimitedEdit(false)} onSaved={updated=>onSaved(updated.id,"updated")}/></Suspense>}
       {commercialRegistration && <CommercialRegistrationDialog entity={commercialRegistration} onClose={()=>setCommercialRegistration(null)} onCreated={record=>{
         if(commercialRegistration==='revenda'){setPartners(rows=>[record,...rows]);setPartnerId(record.id);setPartnerPercent(Number(record.percentual_padrao??0))}
         else {setRepresentatives(rows=>[record,...rows]);changeRepresentative(record.id)}

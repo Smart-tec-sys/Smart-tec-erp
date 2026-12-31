@@ -631,6 +631,13 @@ export type OrderServiceEdit = {
   desconto?: number
 }
 export type OrderUpdate = Partial<Pick<ApiOrder, 'cliente_id' | 'vendedor_id' | 'parceiro_id' | 'representante_id' | 'status' | 'perfil_comercial' | 'data_venda' | 'prazo_entrega' | 'canal_venda' | 'observacao' | 'observacao_interna' | 'cliente_final_nome' | 'cliente_final_documento' | 'cliente_final_telefone' | 'cliente_final_email' | 'cliente_final_endereco' | 'percentual_parceiro' | 'incluir_rt' | 'tipo_rt' | 'percentual_rt' | 'valor_rt' | 'incluir_taxa_bancaria' | 'taxa_bancaria_percentual' | 'valor_parceiro' | 'valor_taxa_bancaria' | 'total_cliente_final'>> & { servicos_edicao?: { atualizado_em: string | null; itens: OrderServiceEdit[] } }
+export type OrderFullEdit = BudgetPayload & {
+  atualizado_em_esperado: string | null
+  data_venda: string | null
+  prazo_entrega: string | null
+  canal_venda: string | null
+}
+export const editOrder = (id: number, payload: OrderFullEdit, companyId?: number) => request<ApiOrder>(`/pedidos/${id}`, { method: 'PUT', headers: companyId ? { 'X-Empresa-ID': String(companyId) } : undefined, body: JSON.stringify(payload) })
 export const updateOrder = (id: number, payload: OrderUpdate) => request<ApiOrder>(`/pedidos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) })
 export const deleteOrder = (id: number) => request<void>(`/pedidos/${id}`, { method: 'DELETE' })
 

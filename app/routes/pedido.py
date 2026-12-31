@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.database import get_db
-from app.schemas.pedido import ConverterOrcamentoInput, GerarContaReceberInput, PedidoUpdate, PedidoCreate
+from app.schemas.pedido import ConverterOrcamentoInput, GerarContaReceberInput, PedidoUpdate, PedidoCreate, PedidoEdicaoCompleta
 from app.services import pedido_service
 from app.tenant.dependencies import (
     TenantContext,
@@ -102,6 +102,22 @@ def gerar_conta_receber(
     except Exception:
         db.rollback()
         raise
+
+@router.put("/{pedido_id}")
+def editar_completo(pedido_id: int, data: PedidoEdicaoCompleta,
+                   db: Session = Depends(get_db), tenant: TenantContext = Depends(get_current_tenant)):
+    try:
+        result = pedido_service.editar_completo(db, pedido_id, tenant, data)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Venda/pedido não encontrado.")
+        return result
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception:
+        db.rollback()
+        raise
+
 
 @router.patch("/{pedido_id}")
 def atualizar(pedido_id: int, data: "PedidoUpdate", db: Session = Depends(get_db),

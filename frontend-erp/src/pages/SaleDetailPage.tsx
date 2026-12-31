@@ -20,7 +20,7 @@ import { prepareSavedSalePdf } from '../services/salePdf'
 import { downloadBudgetPdf } from '../services/budgetPdf'
 import type { BudgetPdfMode } from '../services/budgetPdfData'
 
-type Props = { saleId: number; onBack: () => void }
+type Props = { saleId: number; onBack: () => void; onEdit?: () => void }
 
 function text(value: unknown): string {
   return typeof value === 'string' && value.trim() ? value.trim() : '—'
@@ -107,7 +107,7 @@ function SaleItems({ items, services = false }: { items: ApiOrder['itens']; serv
   ))}</div>
 }
 
-export function SaleDetailPage({ saleId, onBack }: Props) {
+export function SaleDetailPage({ saleId, onBack, onEdit }: Props) {
   const [order, setOrder] = useState<ApiOrder | null>(null)
   const [clients, setClients] = useState<ApiClient[]>([])
   const [sellers, setSellers] = useState<CadastroRecord[]>([])
@@ -227,6 +227,7 @@ export function SaleDetailPage({ saleId, onBack }: Props) {
           <div className="budget-number"><span>NÚMERO</span><strong>{order.numero || `#${order.id}`}</strong></div>
         </section>
         <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:16}}>
+          {onEdit && ['ABERTO','EM_ABERTO'].includes(String(order.status || '').toUpperCase()) && !order.producao_aprovado_em && !order.producao_liberado_em && <button type="button" className="secondary-button" onClick={onEdit}>Editar venda</button>}
           {order.parceiro_id != null ? <>
             <button type="button" className="secondary-button"
               disabled={pdfLoading}
