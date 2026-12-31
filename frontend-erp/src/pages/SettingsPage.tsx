@@ -261,6 +261,10 @@ export function SettingsPage() {
         </div>
       </div>
 
+      {authEnabled && (authSession?.empresa.papel === 'OWNER' || authSession?.empresa.papel === 'ADMIN') && <div className="settings-card">
+        <div className="settings-card-header"><div><h2 className="commercial-title">Visita Técnica</h2><p>Gerencie as autorizações de consulta comercial.</p></div></div>
+        <a className="profile-secondary-button" href="?integracao_visita=gerenciar">Gerenciar conexão</a>
+      </div>}
       <div className="settings-card">
         <div className="settings-card-header"><div><h2 className="commercial-title">Opções auxiliares</h2><p>Cadastros gerais reutilizáveis do ERP.</p></div></div>
         <button type="button" className="profile-secondary-button" onClick={() => setShowGrades(true)}>Grades/Variações</button>

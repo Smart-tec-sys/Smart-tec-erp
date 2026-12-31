@@ -34,6 +34,7 @@ from app.routes.representante import router as router_representante
 from app.routes.consultas_cadastro import router as router_consultas_cadastro
 from app.routes.diagnostico import router as router_diagnostico
 from app.routes.auth import router as router_auth
+from app.routes.integracao_visita import router as router_integracao_visita
 from app.routes.admin import router as router_admin
 from app.routes.equivalencia_tecnica import router as router_equivalencia_tecnica
 from app.routes.empresa import router as router_empresa
@@ -175,6 +176,7 @@ if (
 
     app.include_router(router_classificacao_comercial)
 app.include_router(router_auth, prefix="/auth", tags=["Autenticação"])
+app.include_router(router_integracao_visita, prefix="/integracoes/visita", tags=["Integração comercial Visita Técnica"])
 app.include_router(router_admin, prefix="/admin", tags=["Administração Smart-tec"])
 app.include_router(router_empresa, prefix="/empresa", tags=["Empresa"])
 app.include_router(router_agenda_evento, prefix="/agenda", tags=["Agenda"])
